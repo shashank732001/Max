@@ -1,0 +1,56 @@
+// maxapp: build the real graph (vault -> voice/ears -> brain -> MaxApp) from a config and run it.  max.exe and a future
+// window both drive Max through AppRunner: Prompts for every question, on_state for status, request_stop() to end it.
+#pragma once
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "app/app.hpp"
+#include "app/interfaces.hpp"
+#include "core/config.hpp"
+
+namespace max::app {
+
+struct RunOptions {
+  bool text_mode = false;
+  Prompts* prompts = nullptr;                             // null = the console
+  StateFn on_state;                                       // observer (any thread)
+  std::optional<std::filesystem::path> data_dir;          // overrides [memory] data_dir (must be a folder named "data")
+  /// Voice mode without a human: "delay_s=file.wav" entries are played into the ears as a microphone, in real time.
+  std::vector<std::pair<double, std::string>> input_wavs;
+  bool print_status = true;                               // "[idle]" lines on stdout (console); a window sets false
+  /// Voice mode only: stop by itself this many seconds after the ears start (0 = never); for scripted verification.
+  double auto_stop_after_s = 0;
+  /// Print start-up stage timings and, this many seconds after idle, the memory of max.exe and its claude.exe child.
+  bool timing_report = false;
+  double report_memory_after_s = 0;
+};
+
+class AppRunner {
+ public:
+  AppRunner(Json cfg, RunOptions opts) : cfg_(std::move(cfg)), opts_(std::move(opts)) {}
+  /// Blocking.  Returns the process exit code (0 ok, 1 vault/setup failure, 2 config problem, 130 cancelled).
+  int run();
+  /// Any thread: ask Max to shut down cleanly.
+  void request_stop();
+
+ private:
+  Json cfg_;
+  RunOptions opts_;
+  std::mutex mu_;
+  bool stop_ = false;
+  MaxApp* app_ = nullptr;
+};
+
+/// The security rules of check_data_dir / resolve_cwd / safe_tools; throws brain::ConfigRefused / max::ConfigError.
+/// Returns the folder the gate treats as Max's own (its "data" child holds the vault).
+std::filesystem::path check_security_config(const Json& cfg, const std::optional<std::filesystem::path>& data_dir_override);
+/// The data folder: the override, else [memory] data_dir.
+std::filesystem::path effective_data_dir(const Json& cfg, const std::optional<std::filesystem::path>& data_dir_override);
+
+}  // namespace max::app

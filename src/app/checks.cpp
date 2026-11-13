@@ -1,0 +1,226 @@
+#include "app/checks.hpp"
+
+#include <chrono>
+#include <format>
+#include <iostream>
+#include <thread>
+
+#include "app/build_flags.hpp"
+#include "app/gate_authorizer.hpp"
+#include "app/runner.hpp"
+#include "audio/playback.hpp"
+#include "audio/stt.hpp"
+#include "audio/vad.hpp"
+#include "brain/brain.hpp"
+#include "brain/process.hpp"
+#include "core/util.hpp"
+#include "ears/factory.hpp"
+#include "ears/mic.hpp"
+#include "gate/assess.hpp"
+#include "memory/memory.hpp"
+#include "tts/sapi_voice.hpp"
+#include "tts/voice.hpp"
+
+namespace max::app {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+std::string brief(const std::exception& e) {
+  std::string m = e.what();
+  return m.size() > 100 ? m.substr(0, 100) : m;
+}
+
+CheckRow check_stt(const Json& cfg) {
+  const Json stt = section(cfg, "stt");
+  const std::string size = stt.value("moonshine_model", std::string("base"));
+  const fs::path dir = ears::models_dir(cfg);
+  auto found = audio::find_moonshine_dir(dir, size);
+  if (!found) return {"speech-to-text (moonshine " + size + ")", false, "model not found under " + narrow(dir.wstring())};
+  try {
+    const auto t0 = Clock::now();
+    audio::MoonshineTranscriber t(dir, size, stt.value("cpu_threads", 4));
+    const double load_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    std::vector<float> silence(16000 * 2, 0.0f);
+    const auto t1 = Clock::now();
+    (void)t.transcribe(silence.data(), silence.size());
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t1).count();
+    return {"speech-to-text (moonshine " + size + ")", true,
+            std::format("{} loaded in {:.0f} ms; 2 s of audio decoded in {:.0f} ms", narrow(found->filename().wstring()), load_ms, ms)};
+  } catch (const std::exception& e) {
+    return {"speech-to-text (moonshine " + size + ")", false, brief(e)};
+  }
+}
+
+CheckRow check_vad(const Json& cfg) {
+  try {
+    audio::SileroVad vad(ears::vad_model_path(cfg));
+    std::vector<float> frame(512, 0.0f);
+    const float p = vad(frame.data());
+    return {"voice activity detector", true, std::format("Silero VAD loaded (silence scores {:.2f})", p)};
+  } catch (const std::exception& e) {
+    return {"voice activity detector", false, brief(e)};
+  }
+}
+
+CheckRow check_mic(const Json& cfg) {
+  try {
+    const Json a = section(cfg, "audio");
+    ears::WasapiSource src(a.value("input_device", std::string()));
+    std::string err;
+    if (!src.start(err)) return {"microphone", false, err};
+    const std::string d = src.description();
+    src.stop();
+    return {"microphone", true, "opened at 16 kHz mono (" + d + ")"};
+  } catch (const std::exception& e) {
+    return {"microphone", false, brief(e)};
+  }
+}
+
+CheckRow check_speakers(const Json& cfg) {
+  try {
+    const Json t = section(cfg, "tts"), a = section(cfg, "audio");
+    const std::string dev = t.value("output_device", a.value("output_device", std::string()));
+    audio::Playback pb;
+    std::string err;
+    if (!pb.start(dev, err)) return {"speakers", false, err};
+    const int rate = pb.device_rate();
+    pb.close();
+    return {"speakers", true, std::format("{} at {} Hz", dev.empty() ? std::string("default output device") : dev, rate)};
+  } catch (const std::exception& e) {
+    return {"speakers", false, brief(e)};
+  }
+}
+
+CheckRow check_voice(const Json& cfg) {
+  try {
+    for (const char* k : {"wake", "done", "error", "confirm"}) (void)tts::synth_chime(k);
+    const tts::TtsSettings ts = tts::TtsSettings::from_config(cfg);
+    tts::SapiVoice sapi(ts.offline_voice, ts.offline_rate, ts.offline_volume);
+    std::atomic<bool> stop{false};
+    auto r = sapi.render("ok", stop);
+    if (!r) return {"voice", false, "the offline Windows voice could not render speech"};
+    return {"voice", true, "4 chimes ok; offline voice (SAPI) renders; the ElevenLabs key is read from the vault at start"};
+  } catch (const std::exception& e) {
+    return {"voice", false, brief(e)};
+  }
+}
+
+CheckRow check_claude(const Json& cfg) {
+  brain::BrainConfig bc = brain::BrainConfig::from_config(cfg);
+  if (std::string(MAX_PY_DIR).size())
+    bc.cli_search.push_back(fs::path(widen(MAX_PY_DIR)) / L".venv" / L"Lib" / L"site-packages" / L"claude_agent_sdk" / L"_bundled");
+  const fs::path cli = brain::locate_claude_cli(bc);
+  if (cli.empty()) return {"claude cli", false, "not found (set brain.cli_path or put claude.exe on PATH)"};
+  try {
+    brain::SpawnOptions so;
+    so.exe = cli;
+    so.args = {"auth", "status"};
+    so.env_set = {{"ANTHROPIC_API_KEY", ""}, {"ANTHROPIC_AUTH_TOKEN", ""}};
+    so.env_remove = {"CLAUDECODE"};
+    auto p = brain::ChildProcess::spawn(so);
+    std::string out;
+    std::thread reader([&] {
+      char buf[4096];
+      for (size_t n; (n = p->read_stdout(buf, sizeof buf)) > 0;) out.append(buf, n);
+    });
+    std::thread err_reader([&] {
+      char buf[1024];
+      while (p->read_stderr(buf, sizeof buf) > 0) {
+      }
+    });
+    if (!p->wait(30)) p->terminate_tree();
+    reader.join();
+    err_reader.join();
+    const auto info = nlohmann::json::parse(out, nullptr, false);
+    if (info.is_object() && info.value("loggedIn", false))
+      return {"claude login", true, "subscription login (" + info.value("authMethod", std::string("unknown")) + "); " + narrow(cli.filename().wstring())};
+    return {"claude login", false, "not logged in: run `claude login` in a terminal"};
+  } catch (const std::exception& e) {
+    return {"claude login", false, "could not query login status (" + brief(e) + ")"};
+  }
+}
+
+CheckRow check_gate(const Json& cfg, const fs::path& root) {
+  try {
+    const std::string home = narrow(brain::user_home().wstring());
+    gate::PolicyContext ctx = make_policy_context(cfg, narrow(root.wstring()), home);
+    gate::Json facts = gate::Json::object();
+    facts["real"] = gate::Json::object();
+    facts["exists"] = gate::Json::object();
+    struct Case {
+      const char* label;
+      std::string tool;
+      gate::Json input;
+      gate::Decision expect;
+    };
+    gate::Json vault_in = gate::Json::object();
+    vault_in["file_path"] = narrow(root.wstring()) + "\\data\\vault.key";
+    gate::Json read_in = gate::Json::object();
+    read_in["file_path"] = home + "\\Documents\\notes.txt";
+    gate::Json rm_in = gate::Json::object();
+    rm_in["command"] = "Remove-Item '" + home + "\\zz_check' -Recurse -Force";
+    const Case cases[] = {{"vault key is unreadable", "Read", vault_in, gate::Decision::Deny},
+                          {"plain reads are allowed", "Read", read_in, gate::Decision::Allow},
+                          {"recursive delete needs a spoken phrase", "PowerShell", rm_in, gate::Decision::Repeat}};
+    for (const auto& c : cases) {
+      const gate::Verdict v = gate::assess(c.tool, c.input, ctx, &facts);
+      if (v.decision != c.expect)
+        return {"risk gate", false, std::string(c.label) + ": expected " + gate::decision_name(c.expect) + ", got " + gate::decision_name(v.decision)};
+    }
+    return {"risk gate", true, "policy self-test passed (vault DENY, read ALLOW, recursive delete REPEAT)"};
+  } catch (const std::exception& e) {
+    return {"risk gate", false, brief(e)};
+  }
+}
+}  // namespace
+
+std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>& over) {
+  std::vector<CheckRow> rows;
+  rows.push_back({"config", true, narrow((config_root(cfg) / L"config.toml").wstring())});
+  fs::path root = config_root(cfg);
+  try {
+    root = check_security_config(cfg, over);
+    rows.push_back({"security config", true, "agent cwd outside Max's folder; no sub-agent or screen-control tools; vault in <max folder>\\data"});
+  } catch (const std::exception& e) {
+    rows.push_back({"security config", false, e.what()});
+  }
+  rows.push_back(check_stt(cfg));
+  rows.push_back(check_vad(cfg));
+  rows.push_back(check_mic(cfg));
+  rows.push_back(check_speakers(cfg));
+  rows.push_back(check_voice(cfg));
+  rows.push_back(check_claude(cfg));
+  rows.push_back(check_gate(cfg, root));
+  {
+    const Json g = section(cfg, "gate");
+    gate::PolicyContext c = make_policy_context(cfg, narrow(root.wstring()), {});
+    rows.push_back({"gate profile", true, c.profile + (c.allow_security_changes ? "; security-setting changes allowed" : "")});
+  }
+  rows.push_back({"build flags", true,
+                  std::string("kGateApprovedForTools=") + (kGateApprovedForTools ? "true (computer control ENABLED)" : "false (computer control DISABLED: memory tools only, no built-in tools)") +
+                      "; C++20, static CRT"});
+  rows.push_back({"desktop tools", true, "not part of this build yet (they register into the tool registry later)"});
+  try {
+    const fs::path dd = effective_data_dir(cfg, over);
+    Memory m(dd);
+    const bool present = m.exists();
+    rows.push_back({"vault", present, present ? "present" : "not created yet (first run will create it)"});
+  } catch (const std::exception& e) {
+    rows.push_back({"vault", false, brief(e)});
+  }
+  return rows;
+}
+
+bool print_checklist(const std::vector<CheckRow>& rows, std::ostream& out) {
+  bool all = true;
+  for (const auto& r : rows) {
+    out << "[" << (r.ok ? "ok" : "!!") << "] " << r.name << ": " << r.detail << "\n";
+    all = all && r.ok;
+  }
+  out.flush();
+  return all;
+}
+
+}  // namespace max::app

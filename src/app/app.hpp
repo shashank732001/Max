@@ -1,0 +1,131 @@
+// maxapp: Max's orchestrator, a port of MaxApp in app.py: the wake -> think -> speak -> follow-up loop around fake-able
+// components (ears, voice, brain, memory).  Threads: run() is the app thread; each turn runs the model on a producer thread
+// (joined before the turn ends) while the app thread speaks the sentences it queues, preparing the next one's audio while
+// the current one plays.  The risk gate's say / listen / chime come in from the brain's worker threads and are serialised
+// with the app's own speech by `io_lock`; `dialog_lock` keeps model speech and gate prompts from ever interleaving
+// (the gate holds it for its whole dialogue; barge-in is only armed under it).
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "app/interfaces.hpp"
+#include "app/timing.hpp"
+#include "core/config.hpp"
+
+namespace max::app {
+
+enum class State { Idle, Listening, Thinking, Speaking, Followup };
+const char* state_text(State s);  // "idle", "listening", "thinking", "speaking", "follow-up"
+
+/// The owner talked over Max: what they said (nullopt = nothing intelligible) and what Max had already said.
+struct Interruption {
+  std::optional<std::string> text;
+  std::vector<std::string> spoken;
+};
+
+struct AppOptions {
+  bool text_mode = false;
+  std::function<void(const std::string&)> status;  // "[idle]" lines; default: stdout; set to a no-op for a GUI
+  std::function<void(const std::string&)> notify;  // user-visible notes; default: stdout
+  StateFn on_state;                                // observer; never allowed to break the app
+  std::function<int()> today_ymd;                  // default: local date as yyyymmdd
+  std::function<void()> gate_begin_turn;           // once per owner utterance (clears the gate's taint flag)
+  std::function<void()> gate_clear_grants;         // at shutdown
+  std::mutex* dialog_lock = nullptr;               // the gate adapter shares this lock; null = the app owns one
+};
+
+class MaxApp {
+ public:
+  MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> voice, std::shared_ptr<IBrain> brain,
+         std::shared_ptr<IMemory> memory, AppOptions options = {});
+  ~MaxApp();
+  MaxApp(const MaxApp&) = delete;
+  MaxApp& operator=(const MaxApp&) = delete;
+
+  /// Run until a spoken exit command or request_stop(); always shuts down cleanly.  Returns 0.
+  int run();
+  /// Any thread: shut down cleanly (unblocks the ears, the voice and the model turn; run() then returns).
+  void request_stop();
+  bool exit_requested() const { return exit_requested_.load(); }
+
+  // One conversation: the name (and maybe the request) was heard; talk until the owner is done.
+  void converse(const std::string& first_text);
+  /// Send `text` to the brain and speak the reply sentence by sentence.  An Interruption if the owner talked over Max.
+  std::optional<Interruption> turn(const std::string& text, const std::string& note = {});
+
+  // ---- the gate's callbacks (any thread); `gate` = true reports "confirming" instead of "speaking"
+  void say(const std::string& text, bool gate = false);
+  std::optional<std::string> listen(double timeout_s, bool gate = false);
+  /// Chime for the risk gate with the mic off; throws on failure so the gate can fall back.
+  void play_chime(const std::string& kind);
+  /// Held by the gate for its whole prompt/dialogue and by every model sentence; take it only via the gate adapter.
+  std::mutex& dialog_lock() { return *dialog_; }
+  bool dialog_locked();
+
+  State state() const;
+  /// Test access: the timer of the last turn.
+  std::shared_ptr<TurnTimer> last_timer() const;
+
+ private:
+  void emit(const std::string& state, const std::string& detail = {});
+  void set_state(State s, bool announce = true);
+  void startup();
+  void shutdown();
+  void cycle();
+  void maybe_rollover(bool force);
+  std::optional<std::string> answer_to_name();
+  std::optional<std::string> listen_followup();
+  void local(const std::string& action);
+  std::optional<Interruption> say_model(const std::string& sentence, const Prepared& prepared);
+  std::optional<Interruption> speak_reply(const std::string& sentence, const Prepared& prepared);
+  bool arm_barge_in();
+  void chime_if_enabled(const std::string& kind);
+  void on_capture();
+  void log_turn(const std::string& request, const std::vector<std::string>& spoken, bool failed);
+  std::string ack();
+  std::string progress_line();
+  void begin_turn_timer();
+  std::shared_ptr<TurnTimer> timer() const;
+  Prepared prepare(const std::string& sentence);
+
+  Json cfg_, acfg_;
+  std::shared_ptr<IEars> ears_;
+  std::shared_ptr<IVoice> voice_;
+  std::shared_ptr<IBrain> brain_;
+  std::shared_ptr<IMemory> memory_;
+  AppOptions opt_;
+
+  mutable std::mutex state_mu_;
+  State state_ = State::Idle;
+  std::atomic<bool> exit_requested_{false};
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> shutdown_done_{false};
+  std::mutex io_mu_;      // one speaker / listener at a time
+  std::mutex dialog_own_;  // model speech vs gate dialogue (used unless AppOptions::dialog_lock is given)
+  std::mutex* dialog_ = &dialog_own_;
+  std::mutex turn_mu_;
+  std::condition_variable turn_cv_;
+  mutable std::mutex timer_mu_;
+  std::shared_ptr<TurnTimer> timer_;
+
+  int last_ymd_ = 0;
+  bool text_mode_;
+  double followup_s_;
+  bool barge_in_;
+  bool chimes_;
+  bool ack_active_ = false;
+  double progress_after_s_;
+  std::string last_ack_, last_progress_;
+  std::mutex ack_mu_;
+  std::thread ack_thread_;
+};
+
+}  // namespace max::app

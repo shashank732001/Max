@@ -1,0 +1,317 @@
+#include "app/runner.hpp"
+
+#include <windows.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <format>
+#include <thread>
+
+#include "app/adapters.hpp"
+#include "app/computer_control.hpp"
+#include "app/gate_authorizer.hpp"
+#include "app/setup.hpp"
+#include "app/wiring.hpp"
+#include "brain/brain.hpp"
+#include "core/log.hpp"
+#include "core/scrub.hpp"
+#include "core/util.hpp"
+#include "desktop/desktop.hpp"
+#include "ears/factory.hpp"
+#include "tts/voice.hpp"
+
+#ifndef MAX_PY_DIR
+#define MAX_PY_DIR ""
+#endif
+
+namespace max::app {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+/// Milliseconds since this process was created.
+double process_age_ms() {
+  FILETIME c, e, k, u, now;
+  if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return -1;
+  GetSystemTimeAsFileTime(&now);
+  auto v = [](FILETIME f) { return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime); };
+  return (v(now) - v(c)) / 1e4;
+}
+
+/// The folder holding the running executable (max.exe or MaxApp.exe).
+fs::path exe_folder() {
+  wchar_t buf[MAX_PATH * 2];
+  const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH * 2);
+  return n ? fs::path(std::wstring(buf, n)).parent_path() : fs::path();
+}
+
+fs::path canon(const fs::path& p) {
+  std::error_code ec;
+  fs::path c = fs::weakly_canonical(p, ec);
+  return ec ? p : c;
+}
+
+/// A background thread that waits `seconds` (or until destroyed) and then runs `fn`.
+class DelayedAction {
+ public:
+  DelayedAction() = default;
+  ~DelayedAction() { cancel(); }
+  void start(double seconds, std::function<void()> fn) {
+    thread_ = std::thread([this, seconds, fn = std::move(fn)] {
+      std::unique_lock lk(mu_);
+      if (!cv_.wait_for(lk, std::chrono::duration<double>(seconds), [&] { return cancelled_; })) {
+        lk.unlock();
+        fn();
+      }
+    });
+  }
+  void cancel() {
+    {
+      std::lock_guard lk(mu_);
+      cancelled_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+  }
+
+ private:
+  std::mutex mu_;
+  std::condition_variable cv_;
+  bool cancelled_ = false;
+  std::thread thread_;
+};
+}  // namespace
+
+fs::path effective_data_dir(const Json& cfg, const std::optional<fs::path>& over) { return over ? *over : data_dir(cfg); }
+
+fs::path check_security_config(const Json& cfg, const std::optional<fs::path>& over) {
+  brain::BrainConfig bc = brain::BrainConfig::from_config(cfg);
+  (void)brain::resolve_cwd(bc);  // throws ConfigRefused inside Max's own folder
+  (void)brain::safe_tools(bc.tools);
+  fs::path root = config_root(cfg);
+  const fs::path dd = canon(effective_data_dir(cfg, over));
+  if (over) {
+    if (dd.filename() != fs::path(L"data"))
+      throw ConfigError("--data-dir must name a folder called 'data': the safety system only protects <max folder>\\data.");
+    root = dd.parent_path();
+  } else if (dd != canon(root / L"data")) {
+    throw ConfigError("memory.data_dir must be the 'data' folder inside Max's folder: the safety system only protects the vault there.");
+  }
+  return root;
+}
+
+void AppRunner::request_stop() {
+  std::lock_guard lk(mu_);
+  stop_ = true;
+  if (app_) app_->request_stop();
+}
+
+int AppRunner::run() {
+  ConsolePrompts console;
+  Prompts& io = opts_.prompts ? *opts_.prompts : static_cast<Prompts&>(console);
+  const auto t_begin = Clock::now();
+  std::atomic<double> idle_ms{-1};
+  std::atomic<double> vault_ms{0}, models_ms{0};
+  auto emit = [&](const std::string& state, const std::string& detail = {}) {
+    if (!opts_.on_state) return;
+    try {
+      opts_.on_state(state, detail);
+    } catch (const std::exception&) {
+    }
+  };
+  emit("starting");
+
+  // ---- checks that must fail before any passphrase prompt
+  fs::path root, ddir;
+  try {
+    root = check_security_config(cfg_, opts_.data_dir);
+    ddir = effective_data_dir(cfg_, opts_.data_dir);
+    std::error_code ec;
+    fs::create_directories(ddir, ec);
+    LogOptions lo;
+    const Json acfg = section(cfg_, "app");
+    lo.file = opts_.data_dir ? ddir / L"max.log" : resolve_path(cfg_, acfg.value("log_file", std::string("data/max.log")));
+    lo.max_bytes = static_cast<uint64_t>(acfg.value("log_max_bytes", 1000000));
+    lo.backups = acfg.value("log_backups", 3);
+    lo.level = parse_log_level(acfg.value("log_level", std::string("INFO")));
+    log_configure(lo);
+    log_info("app", "Max starting (text_mode={})", opts_.text_mode);
+  } catch (const brain::ConfigRefused& e) {
+    io.tell(std::string("Config problem: ") + e.what());
+    emit("error", std::string("Config problem: ") + e.what());
+    return 2;
+  } catch (const ConfigError& e) {
+    io.tell(std::string("Config problem: ") + e.what());
+    emit("error", std::string("Config problem: ") + e.what());
+    return 2;
+  } catch (const std::exception&) {
+    const std::string m = "Could not open Max's data folder.";
+    io.tell(m);
+    emit("error", m);
+    return 1;
+  }
+
+  // ---- vault
+  auto audit = std::make_shared<AuditLog>(ddir);
+  MemoryOptions mo;
+  mo.audit = [audit](const nlohmann::ordered_json& r) { (*audit)(r); };
+  std::unique_ptr<Memory> memory;
+  try {
+    memory = std::make_unique<Memory>(ddir, std::move(mo));
+    emit("locked", memory->exists() ? "Waiting for your passphrase" : "First-time setup");
+    const auto t_vault = Clock::now();
+    open_vault(*memory, io);
+    vault_ms = ms_since(t_vault);
+  } catch (const StartupAbort& e) {
+    io.tell("Max's memory was not unlocked, so Max did not start.");
+    emit("locked", "Could not unlock Max's memory");
+    return e.code;
+  } catch (const VaultError& e) {
+    io.tell(vault_message(e));
+    emit("error", vault_message(e));
+    return 1;
+  } catch (const std::exception&) {
+    io.tell("Could not open Max's data folder.");
+    emit("error", "Could not open Max's data folder.");
+    return 1;
+  }
+  struct LockOnExit {
+    Memory& m;
+    ~LockOnExit() {
+      try {
+        m.lock();
+      } catch (const std::exception&) {
+      }
+    }
+  } lock_on_exit{*memory};
+
+  // ---- voice and ears
+  std::optional<std::string> api_key;
+  if (!opts_.text_mode) {
+    try {
+      api_key = memory->get_secret(kElevenSecret);
+      if (api_key) register_secret(*api_key);
+    } catch (const std::exception&) {
+      api_key.reset();
+    }
+  }
+  std::shared_ptr<IEars> ears;
+  std::shared_ptr<IVoice> voice;
+  if (opts_.text_mode) {
+    ears = std::make_shared<TextEars>();
+    voice = std::make_shared<TextVoice>();
+  } else {
+    try {
+      emit("loading_models", "Loading speech models");
+      io.tell("Loading speech models...");
+      const auto t_models = Clock::now();
+      auto v = std::make_shared<tts::Voice>(tts::TtsSettings::from_config(cfg_), api_key);
+      std::unique_ptr<ears::IFrameSource> source;
+      if (!opts_.input_wavs.empty()) source = ears::make_file_source(opts_.input_wavs);
+      ears = ears::make_ears(cfg_, std::move(source));
+      voice = std::make_shared<VoiceAdapter>(std::move(v));
+      models_ms = ms_since(t_models);
+    } catch (const std::exception& e) {
+      io.tell(std::string("Could not start the speech models: ") + e.what());
+      emit("error", "Could not start the speech models");
+      return 1;
+    }
+  }
+  if (api_key && !api_key->empty()) secure_zero(api_key->data(), api_key->size());
+  api_key.reset();
+
+  // ---- brain: the authorizer and the tool list are a compile-time decision (build_flags.hpp)
+  std::mutex dialog_mu;
+  std::atomic<MaxApp*> app_ref{nullptr};
+  auto registry = std::make_shared<brain::SimpleToolRegistry>();
+  brain::register_memory_tools(*registry, *memory);
+  brain::BrainConfig bc = brain::BrainConfig::from_config(cfg_);
+  bc.max_root = root;
+  if (std::string(MAX_PY_DIR).size())
+    bc.cli_search.push_back(fs::path(widen(MAX_PY_DIR)) / L".venv" / L"Lib" / L"site-packages" / L"claude_agent_sdk" / L"_bundled");
+  ComputerControlHost host;
+  host.say = [&](const std::string& t) {
+    if (MaxApp* a = app_ref.load()) a->say(t, true);
+  };
+  host.listen = [&](double timeout) -> std::optional<std::string> {
+    MaxApp* a = app_ref.load();
+    return a ? a->listen(timeout, true) : std::nullopt;
+  };
+  host.chime = [&](const std::string& k) {
+    if (MaxApp* a = app_ref.load()) a->play_chime(k);
+  };
+  host.audit = [audit](const gate::Json& r) { (*audit)(r); };
+  host.dialog_lock = &dialog_mu;
+  if (!opts_.text_mode)
+    host.console_confirm = [&io](const std::string& summary) {
+      io.tell("\nMax wants to " + summary + ". Press Enter in this window to allow, or type anything to refuse.");
+      const std::string a = io.ask_visible("> ");
+      return a.find_first_not_of(" \t\r\n") == std::string::npos;
+    };
+  host.root = root;
+  host.exe_dir = exe_folder();
+  host.py_dir = fs::path(widen(MAX_PY_DIR));
+  BrainWiring wiring = wire_computer_control<kGateApprovedForTools>(cfg_, bc, *registry, host);
+  auto brain_obj = std::make_shared<brain::Brain>(bc, wiring.authorizer, registry, [m = memory.get()] { return m->context(); });
+  auto brain_adapter = std::make_shared<BrainAdapter>(brain_obj);
+  if (!wiring.computer_control) io.tell(kComputerControlDisabledLine);
+  log_info("app", "computer control: {}", wiring.computer_control ? "enabled (gate approved)" : "disabled in this build");
+
+  // ---- the app
+  AppOptions ao;
+  ao.text_mode = opts_.text_mode;
+  const bool custom = opts_.prompts != nullptr;
+  if (custom || !opts_.print_status) ao.status = [](const std::string&) {};
+  if (custom) ao.notify = [&io](const std::string& m) { io.tell(m); };
+  ao.dialog_lock = &dialog_mu;
+  ao.on_state = [&](const std::string& s, const std::string& d) {
+    if (s == "idle" && idle_ms.load() < 0) {
+      idle_ms = ms_since(t_begin);
+      const double age = process_age_ms();
+      log_info("app", "ready: {:.0f} ms after the run began, {:.0f} ms after process start", idle_ms.load(), age);
+      if (opts_.timing_report)
+        io.tell(std::format("[startup] process start to idle {:.0f} ms (run began {:.0f} ms before idle; vault {:.0f} ms, models {:.0f} ms)", age,
+                            idle_ms.load(), vault_ms.load(), models_ms.load()));
+    }
+    emit(s, d);
+  };
+  if (wiring.gate) {
+    ao.gate_begin_turn = [g = wiring.gate] { g->begin_turn(); };
+    ao.gate_clear_grants = [g = wiring.gate] { g->clear_grants(); };
+  }
+  MaxApp app(cfg_, ears, voice, brain_adapter, std::make_shared<MemoryAdapter>(*memory, [b = brain_obj](const std::string& t) { return b->summarize(t); }), ao);
+  app_ref = &app;
+
+  DelayedAction stopper, reporter;
+  io.tell(std::string("Max is ready. ") + (opts_.text_mode ? "Type a request." : "Just say 'Max'.") + " Ctrl+C to quit.");
+  if (opts_.report_memory_after_s > 0)
+    reporter.start(opts_.report_memory_after_s, [&] {
+      MemoryInfo me = process_memory();
+      std::string line = std::format("[memory] max.exe working set {:.1f} MiB, private {:.1f} MiB, peak working set {:.1f} MiB", me.working_set_mb,
+                                     me.private_mb, me.peak_working_set_mb);
+      if (auto s = brain_obj->session(); s && s->process())
+        line += std::format("; claude.exe working set {:.1f} MiB, process tree {:.1f} MiB", s->process()->working_set_mb(),
+                            s->process()->tree_working_set_mb());
+      io.tell(line);
+    });
+  if (opts_.auto_stop_after_s > 0) stopper.start(opts_.auto_stop_after_s, [&] { request_stop(); });
+  {
+    std::lock_guard lk(mu_);
+    app_ = &app;
+    if (stop_) app.request_stop();
+  }
+  app.run();
+  {
+    std::lock_guard lk(mu_);
+    app_ = nullptr;
+  }
+  app_ref = nullptr;
+  stopper.cancel();
+  reporter.cancel();
+  return 0;
+}
+
+}  // namespace max::app

@@ -1,0 +1,39 @@
+// Icons and the application manifest of MaxApp.exe (per-monitor DPI v2, Common Controls 6, Windows 10/11).
+#include <windows.h>
+#include "gui/gui_resource.h"
+
+IDI_MAX_APP ICON "..\\..\\assets\\max.ico"
+IDI_TRAY_IDLE ICON "..\\..\\assets\\tray_idle.ico"
+IDI_TRAY_LISTENING ICON "..\\..\\assets\\tray_listening.ico"
+IDI_TRAY_BUSY ICON "..\\..\\assets\\tray_busy.ico"
+IDI_TRAY_CONFIRM ICON "..\\..\\assets\\tray_confirm.ico"
+IDI_TRAY_OFF ICON "..\\..\\assets\\tray_off.ico"
+IDI_TRAY_ERROR ICON "..\\..\\assets\\tray_error.ico"
+
+IDR_APP_MANIFEST RT_MANIFEST "MaxApp.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Max voice assistant"
+      VALUE "InternalName", "MaxApp"
+      VALUE "OriginalFilename", "MaxApp.exe"
+      VALUE "ProductName", "Max"
+      VALUE "ProductVersion", "0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

@@ -1,0 +1,60 @@
+// maxaudio: utterance segmentation, a port of wake.py Segmenter / SegmenterConfig (same state machine and defaults).
+#pragma once
+#include <deque>
+#include <functional>
+#include <optional>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "audio/capture.hpp"
+
+namespace max::audio {
+
+struct SegmenterConfig {
+  double threshold = 0.5;          // probability to count a frame as speech
+  double neg_threshold = 0.35;     // probability below which a frame counts as silence
+  int start_frames = 3;            // consecutive speech frames needed to open an utterance
+  double silence_ms = 500.0;       // trailing silence that closes an utterance
+  double short_silence_ms = 900.0; // utterance with little speech (just "Hey Max") waits this long (only while hold_short)
+  double short_utterance_ms = 1000.0;
+  double preroll_ms = 300.0;
+  double max_utterance_s = 20.0;
+  double min_speech_ms = 250.0;    // shorter bursts (clicks, coughs) are discarded
+
+  /// From the config's [wake] section (vad_threshold, vad_neg_threshold, start_frames, silence_ms, ...).
+  static SegmenterConfig from_config(const nlohmann::json& cfg);
+};
+
+class Segmenter {
+ public:
+  using VadFn = std::function<float(const float*)>;
+  using ResetFn = std::function<void()>;
+  Segmenter(VadFn vad, SegmenterConfig cfg = {}, ResetFn reset_vad = {});
+
+  /// Feed one 512-sample frame.  Returns the utterance (pre-roll + speech + trailing silence) when one ends.
+  std::optional<std::vector<float>> feed(const float* frame);
+  void reset();
+  bool speaking() const { return speaking_; }
+
+  bool hold_short = false;   // waiting for the wake phrase: short utterances then wait longer before closing
+  double last_silence_s = 0; // trailing silence of the utterance most recently returned (or discarded)
+  std::optional<double> last_speech_db;  // level of the loudest half of its frames
+
+ private:
+  std::optional<std::vector<float>> finish();
+  size_t frames_to_close() const;
+  void reset_state();
+
+  VadFn vad_;
+  ResetFn reset_vad_;
+  SegmenterConfig cfg_;
+  size_t start_frames_, preroll_max_, silence_frames_, short_silence_frames_, short_speech_frames_, max_frames_,
+      min_speech_frames_;
+  std::deque<std::vector<float>> preroll_;
+  std::vector<std::vector<float>> buffer_;
+  bool speaking_ = false;
+  size_t candidate_run_ = 0, silence_run_ = 0, speech_frames_ = 0;
+};
+
+}  // namespace max::audio

@@ -1,0 +1,68 @@
+// maxaudio: WASAPI shared-mode microphone capture, converted to 16 kHz mono float and pushed into a lock-free ring.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include "audio/ringbuffer.hpp"
+
+namespace max::audio {
+
+inline constexpr int kSampleRate = 16000;
+inline constexpr size_t kFrameSamples = 512;  // 32 ms: the frame Silero VAD expects
+
+/// How the capture stream is opened (set before start()).
+struct CaptureOptions {
+  /// Open in the communications category so Windows' echo cancellation and noise suppression can apply.
+  bool communications = false;
+  /// Windows 11: give the system echo canceller the default render endpoint as its reference.
+  bool system_echo_reference = false;
+};
+
+class CaptureStream {
+ public:
+  /// `ring_seconds` of 16 kHz audio can be buffered before samples are dropped.
+  explicit CaptureStream(double ring_seconds = 12.8);
+  ~CaptureStream();
+  CaptureStream(const CaptureStream&) = delete;
+  CaptureStream& operator=(const CaptureStream&) = delete;
+
+  /// Open the device ("" = default, name fragment, or index) and start the capture thread.
+  bool start(std::string_view device, std::string& err);
+  void stop();
+  bool running() const { return running_.load(); }
+
+  /// Non-blocking: copy up to n samples out of the ring.
+  size_t read(float* out, size_t n) { return ring_.pop(out, n); }
+  size_t available() const { return ring_.size(); }
+  uint64_t dropped_samples() const { return dropped_.load(); }
+  uint64_t captured_samples() const { return captured_.load(); }
+  /// Device description after start() ("name, 48000 Hz, 2 ch, float").
+  std::string description() const { return description_; }
+  void set_options(const CaptureOptions& o) { options_ = o; }
+  /// True when Windows reports the acoustic echo cancellation effect active on this stream (after start()).
+  bool system_aec_active() const { return aec_active_.load(); }
+  /// One line on what the system echo cancellation did ("active", or why it is not); empty when not requested.
+  std::string aec_note() const { return aec_note_; }
+
+ private:
+  void run();
+  SpscRing<float> ring_;
+  std::atomic<bool> running_{false};
+  std::atomic<bool> stop_{false};
+  std::atomic<uint64_t> dropped_{0};
+  std::atomic<uint64_t> captured_{0};
+  std::string device_;
+  std::string description_;
+  std::string start_error_;
+  CaptureOptions options_;
+  std::atomic<bool> aec_active_{false};
+  std::string aec_note_;
+  std::atomic<int> start_state_{0};  // 0 starting, 1 ok, 2 failed
+  std::thread thread_;
+};
+
+}  // namespace max::audio

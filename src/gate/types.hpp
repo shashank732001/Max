@@ -1,0 +1,72 @@
+// maxgate: public data model of the risk gate (port of the public types in maxbot/riskgate.py).
+#pragma once
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace max::gate {
+
+/// Tool inputs / facts are JSON with the key order preserved (Python dicts iterate in insertion order and the gate's
+/// rule order depends on it).
+using Json = nlohmann::ordered_json;
+
+constexpr int ALLOW = 0, CONFIRM = 1, REPEAT = 2, DENY = 3;
+
+enum class Decision { Allow = 0, Confirm = 1, Repeat = 2, Deny = 3 };
+const char* decision_name(Decision d);
+
+struct Verdict {
+  Decision decision = Decision::Deny;
+  std::string reason;
+  std::string spoken_summary;
+  std::optional<std::string> challenge;
+  std::vector<std::string> rules;
+};
+
+struct PolicyContext {
+  std::string home, max_root, cwd, python_base;
+  /// C++-ONLY (no Python counterpart): further program folders protected exactly like `max_root` (the running executable's
+  /// folder, DLLs, models; the Python Max folder whose models are used in place).  Under one: writes DENY (P-SELF); a
+  /// `data` folder directly below one is a vault folder (P-VAULT).  Empty = identical to the Python gate (parity corpus).
+  std::vector<std::string> self_roots;
+  std::vector<std::pair<std::string, std::string>> env;  // insertion order, like a Python dict
+  std::vector<std::string> extra_confirm_tools;
+  std::string profile = "strict";  // "strict" | "relaxed"
+  bool allow_security_changes = false;
+
+  /// ctx.env.get(key) (exact-case lookup)
+  const std::string* env_get(const std::string& key) const;
+};
+
+struct Hit {
+  int tier = 0;
+  std::string rule, summary;
+  int seg = -1;
+  std::string cls, mode;
+  std::optional<std::string> path;
+  std::string tag;
+  bool operator==(const Hit&) const = default;
+};
+
+struct Fg {
+  int64_t hwnd = 0;
+  std::string process, title, cls;
+  int64_t pid = 0;
+};
+
+struct RelaxState {
+  bool tainted = false;
+  std::string taint_src;
+  std::set<std::string> created;
+  std::optional<std::pair<std::string, int64_t>> last_input;
+  std::optional<Fg> fg;
+  std::set<std::string> downloaded;
+};
+
+}  // namespace max::gate

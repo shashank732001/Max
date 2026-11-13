@@ -163,7 +163,8 @@ void MicStream::feed(const float* frame, double ts) {
   if (paused_.load() || now < ignore_until_.load()) return;
   Frame f;
   f.samples.assign(frame, frame + kFrame);
-  if (gate_) gate_->apply(f.samples.data(), kFrame, ts);  // the speaker's own sound is silenced here
+  // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_).
+  if (gate_ && !gate_bypass_.load()) gate_->apply(f.samples.data(), kFrame, ts);
   f.ts = ts;
   push(std::move(f));
 }
@@ -198,18 +199,21 @@ void MicStream::flush() {
 
 void MicStream::pause() {
   paused_ = true;
+  gate_bypass_ = false;
   flush();
 }
 
 void MicStream::resume() {
   flush();
   ignore_until_ = clock_() + guard_s_;
+  gate_bypass_ = false;
   paused_ = false;
 }
 
 void MicStream::monitor() {
   flush();
   ignore_until_ = 0.0;
+  gate_bypass_ = true;
   paused_ = false;
 }
 

@@ -126,8 +126,15 @@ class MicStream {
   uint64_t dropped_frames() const { return dropped_.load(); }
   void pause();
   void resume();
-  /// Open the mic while Max speaks (barge-in): flush, no resume guard, frames queue as usual.
+  /// Open the mic while Max speaks (barge-in): flush, no resume guard, frames queue as usual.  The loopback gate is
+  /// bypassed meanwhile (see set_gate_bypass): the barge-in monitor must hear the owner, not the gate's cleaned signal.
   void monitor();
+  /// While on, the loopback gate does not silence frames (the barge-in monitor and its pre-roll get the raw microphone).
+  /// monitor() turns it on; pause()/resume() turn it off; barge-in turns it off again once the owner's speech is captured.
+  void set_gate_bypass(bool on) { gate_bypass_ = on; }
+  bool gate_bypass() const { return gate_bypass_.load(); }
+  /// True when Windows' echo cancellation is confirmed active on the capture stream.
+  bool system_aec_active() const { return source_ && source_->system_aec_active(); }
   /// Drop mic frames for the next `seconds`.
   void mute_for(double seconds);
   /// Enqueue one frame as if captured (drops the oldest if full), honouring pause and the guard.
@@ -143,6 +150,7 @@ class MicStream {
   size_t max_frames_;
   double guard_s_;
   std::atomic<bool> paused_{false};
+  std::atomic<bool> gate_bypass_{false};
   std::atomic<double> ignore_until_{0.0};
   std::atomic<uint64_t> dropped_{0};
   std::atomic<bool> started_{false};

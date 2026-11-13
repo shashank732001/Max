@@ -163,7 +163,7 @@ int AppRunner::run() {
     memory = std::make_unique<Memory>(ddir, std::move(mo));
     emit("locked", memory->exists() ? "Waiting for your passphrase" : "First-time setup");
     const auto t_vault = Clock::now();
-    open_vault(*memory, io);
+    open_vault(*memory, io, remember_options(cfg_, ddir));
     vault_ms = ms_since(t_vault);
   } catch (const StartupAbort& e) {
     io.tell("Max's memory was not unlocked, so Max did not start.");

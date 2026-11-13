@@ -238,15 +238,39 @@ double EchoReference::end_time() const {
 // ---------------------------------------------------------------- config
 
 BargeInConfig BargeInConfig::from_config(const Json& cfg) {
-  BargeInConfig d;
+  // Presets for [app] barge_in_sensitivity.  "normal" is the tuned default (the values the detector was verified with).
+  struct Preset {
+    double vad, min_speech_ms, margin_db, band_fraction, direct_margin_db;
+  };
   const Json sec = section(cfg, "barge_in");
   const Json app = section(cfg, "app");
   BargeInConfig c;
   if (app.contains("barge_in") && app["barge_in"].is_boolean()) c.enabled = app["barge_in"].get<bool>();
+  if (app.contains("barge_in_sensitivity") && app["barge_in_sensitivity"].is_string())
+    c.sensitivity = app["barge_in_sensitivity"].get<std::string>();
+  Preset p{0.6, 300.0, 3.0, 0.375, 6.0};  // normal
+  if (c.sensitivity == "low") {
+    p = Preset{0.7, 400.0, 6.0, 0.5, 10.0};
+  } else if (c.sensitivity == "high") {
+    p = Preset{0.5, 250.0, 2.0, 0.25, 4.0};
+  } else if (c.sensitivity != "normal") {
+    log_warn("bargein", "[app] barge_in_sensitivity is not low, normal or high; using normal");
+    c.sensitivity = "normal";
+  }
+  BargeInConfig d;
+  d.vad_threshold = p.vad;
+  d.min_speech_ms = p.min_speech_ms;
+  d.margin_db = p.margin_db;
+  d.band_fraction = p.band_fraction;
+  d.direct_margin_db = p.direct_margin_db;
+  if (sec.is_object() && sec.contains("level_fallback") && sec["level_fallback"].is_boolean())
+    c.level_fallback = sec["level_fallback"].get<bool>();
   c.vad_threshold = getd(sec, "vad_threshold", d.vad_threshold);
   c.min_speech_ms = getd(sec, "min_speech_ms", d.min_speech_ms);
   c.margin_db = getd(sec, "margin_db", d.margin_db);
   c.band_fraction = getd(sec, "band_fraction", d.band_fraction);
+  c.direct_margin_db = getd(sec, "direct_margin_db", d.direct_margin_db);
+  c.direct_warm_ms = getd(sec, "direct_warm_ms", d.direct_warm_ms);
   c.preroll_ms = getd(sec, "preroll_ms", d.preroll_ms);
   c.learn_s = getd(sec, "learn_s", d.learn_s);
   c.gain_percentile = getd(sec, "gain_percentile", d.gain_percentile);
@@ -261,6 +285,7 @@ const char* to_string(BargeState s) {
   switch (s) {
     case BargeState::Learning: return "learning";
     case BargeState::Ready: return "ready";
+    case BargeState::Direct: return "direct";
     case BargeState::Clean: return "clean";
     case BargeState::Disabled: return "disabled";
   }
@@ -348,9 +373,11 @@ BargeInDetector::BargeInDetector(BargeInConfig cfg, VadFn vad, EchoReference& re
     : cfg_(cfg), vad_(std::move(vad)), reset_vad_(std::move(reset_vad)), reference_(&reference), delay_(&reference) {
   noise_.fill(1e-9);
   margin_ = std::pow(10.0, cfg_.margin_db / 10.0);
+  direct_margin_ = std::pow(10.0, cfg_.direct_margin_db / 10.0);
   need_ = static_cast<size_t>(std::max(1.0, std::ceil(cfg_.min_speech_ms / (kFrameS * 1000.0))));
   window_max_ = need_ + std::max<size_t>(2, need_ / 3);
   hist_max_ = static_cast<size_t>(cfg_.learn_s / kFrameS) + 24;
+  warm_max_ = static_cast<size_t>(std::max(3.0, std::ceil(cfg_.direct_warm_ms / (kFrameS * 1000.0))));
 }
 
 void BargeInDetector::set_reference(EchoReference& reference) {
@@ -358,9 +385,43 @@ void BargeInDetector::set_reference(EchoReference& reference) {
   delay_.set_reference(&reference);
 }
 
+void BargeInDetector::set_direct(bool on) {
+  direct_ = on;
+  if (on && state_ == BargeState::Learning)
+    enter_direct(BargeState::Direct, "Windows echo cancellation is active on the microphone; the level detector is used");
+}
+
 void BargeInDetector::begin() {
   window_.clear();
   reset_vad();
+}
+
+void BargeInDetector::fall_back(BargeState s, const std::string& why) {
+  if (cfg_.level_fallback) {
+    enter_direct(s, why);
+  } else {
+    disable(why);  // the Python version's behaviour: an echo that cannot be modelled turns barge-in off
+  }
+}
+
+void BargeInDetector::enter_direct(BargeState s, const std::string& why) {
+  // Seed the residual level from the playback frames already heard (Learning keeps them), then arm.
+  warm_levels_.clear();
+  warmed_ = false;
+  baseline_ready_ = false;
+  for (const auto& h : hist_) {
+    if (!h.playing || warmed_) continue;
+    const Bands e = band_energies(h.frame.data());
+    double level = 0;
+    for (double v : e) level += v;
+    warm_levels_.push_back(level);
+    warmed_ = warm_levels_.size() >= warm_max_;
+  }
+  if (warm_levels_.size() >= 3) {
+    baseline_ = median(warm_levels_);
+    baseline_ready_ = true;
+  }
+  arm(s, why);
 }
 
 void BargeInDetector::reset_vad() {
@@ -382,6 +443,8 @@ std::optional<BargeEvent> BargeInDetector::feed(const float* frame, double ts) {
   const double t0 = ts - kFrameS;
   const bool playing = reference_->playing_between(t0 - delay_s() - 0.15, t0);
   track_noise(energies, playing, prob);
+  if (state_ == BargeState::Direct || (cfg_.level_fallback && state_ == BargeState::Clean))
+    return feed_level(energies, prob, playing, ts);
   if (state_ == BargeState::Learning) {
     HistItem h{ts, {}, prob, playing};
     std::copy(frame, frame + kFrame, h.frame.begin());
@@ -393,6 +456,9 @@ std::optional<BargeEvent> BargeInDetector::feed(const float* frame, double ts) {
       since_look_ = 0;
       calibrate();
     }
+    // Until the echo model is ready the level detector guards the first sentence (no blind first second).  A frame that
+    // calibrated the detector is not judged here: the next frame is judged by the new state.
+    if (state_ == BargeState::Learning && cfg_.level_fallback) return feed_level(energies, prob, playing, ts);
     return std::nullopt;
   }
   const bool owner = is_owner(energies, prob, t0, playing);
@@ -400,6 +466,33 @@ std::optional<BargeEvent> BargeInDetector::feed(const float* frame, double ts) {
   if (playing) refine_delay(frame, ts);
   window_.emplace_back(ts, owner);
   if (window_.size() > window_max_) window_.pop_front();
+  return check_fire();
+}
+
+std::optional<BargeEvent> BargeInDetector::feed_level(const Bands& e, double prob, bool playing, double ts) {
+  // Level detector: no echo model.  The residual level of Max's own voice is the median over the first `warm_max_`
+  // playback frames (any VAD), then follows slowly on non-speech playback frames.  The owner is a frame that is clearly
+  // louder than that residual AND that the VAD calls speech, sustained for `need_` frames (see check_fire).
+  double level = 0;
+  for (double v : e) level += v;
+  if (playing) {
+    if (!warmed_) {
+      warm_levels_.push_back(level);
+      warmed_ = warm_levels_.size() >= warm_max_;
+      if (warm_levels_.size() >= 3) {
+        baseline_ = median(warm_levels_);
+        baseline_ready_ = true;
+      }
+    } else if (prob < 0.3) {
+      baseline_ = 0.97 * baseline_ + 0.03 * level;
+    }
+  }
+  const bool owner = baseline_ready_ && prob >= cfg_.vad_threshold &&
+                     level > direct_margin_ * std::max(baseline_, 1e-10);
+  // Sustained = at least need_ owner frames (about min_speech_ms) within the last 2 * need_ frames: the gaps between words
+  // do not restart the count (the echo model's stricter 10-of-13 window would wait for a gap-free stretch).
+  window_.emplace_back(ts, owner);
+  while (window_.size() > 2 * need_) window_.pop_front();
   return check_fire();
 }
 
@@ -536,12 +629,16 @@ void BargeInDetector::calibrate() {
   const double floor_db = 10.0 * std::log10(noise_sum + kEps);
   if (typical_db < floor_db + 10.0 * std::log10(cfg_.inaudible_ratio)) {
     gain_.fill(0.0);
-    arm(BargeState::Clean, "speakers are not audible at the microphone");
+    if (cfg_.level_fallback) {
+      enter_direct(BargeState::Clean, "speakers are not audible at the microphone; the level detector is used");
+    } else {
+      arm(BargeState::Clean, "speakers are not audible at the microphone");
+    }
     return;
   }
   if (!lock_delay()) {
     if (static_cast<double>(playing_frames_) * kFrameS > kMaxLearnS)
-      disable("the echo timing could not be found (the room is too noisy while Max speaks)");
+      fall_back(BargeState::Direct, "the echo timing could not be found; the level detector is used");
     return;
   }
   std::vector<Bands> refs;
@@ -575,10 +672,11 @@ void BargeInDetector::calibrate() {
   std::optional<double> headroom;
   if (owner_level_db) headroom = *owner_level_db - ceiling_db;
   if (frac > cfg_.max_flag_fraction) {
-    disable(std::format("the echo cannot be separated from a voice ({:.0f}% of Max's own frames look foreign)", frac * 100.0));
+    fall_back(BargeState::Direct, std::format("the echo cannot be separated from a voice ({:.0f}% of Max's own frames "
+                                              "look foreign); the level detector is used", frac * 100.0));
   } else if (headroom && *headroom < cfg_.min_headroom_db) {
-    disable(std::format("the microphone hears the speakers nearly as loudly as you speak (only {:.0f} dB of headroom; "
-                        "headphones would fix this)", *headroom));
+    fall_back(BargeState::Direct, std::format("the speakers are nearly as loud at the microphone as you ({:.0f} dB "
+                                              "headroom); the level detector is used", *headroom));
   } else {
     const std::string note = headroom ? std::format(", {:.0f} dB headroom", *headroom) : std::string();
     arm(BargeState::Ready, std::format("echo modelled (delay {:.0f} ms, correlation {:.2f}{})", delay_s() * 1000.0,

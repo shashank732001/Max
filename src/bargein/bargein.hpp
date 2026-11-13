@@ -2,11 +2,16 @@
 // parameters, defaults and decision logic.
 //
 // * EchoReference keeps the exact PCM sent to the speakers on a 16 kHz timeline (monotonic seconds).
-// * BargeInDetector learns per band how loud the speakers are at the microphone (echo gain) and how late (delay)
-//   from Max's own first second or two of speech, then flags a frame as "the owner" only when the microphone has
-//   clearly more energy than the echo model predicts in several bands at once and a strict VAD agrees.  A few
-//   hundred milliseconds of that, sustained, fires.  Headphones (inaudible echo) leave the guard off; an echo that
-//   cannot be modelled turns barge-in off for the session.
+// * Two detectors share one decision (a VAD probability threshold plus a sustained run of frames):
+//   - Level detector (Direct, Clean, and Learning until the echo model is ready): the owner is a frame whose energy is
+//     `direct_margin_db` above the residual level of Max's own voice, measured over the first playback frames.  It needs
+//     no echo model, so it works from the first frame of speech; with Windows' echo cancellation on the microphone it is
+//     the only detector used.
+//   - Echo-model detector (Ready): BargeInDetector learns per band how loud the speakers are at the microphone (echo gain)
+//     and how late (delay) from Max's own speech, then flags a frame as "the owner" only when the microphone has clearly
+//     more energy than the echo model predicts in several bands and a strict VAD agrees.
+//   An echo model that cannot be learned falls back to the level detector; barge-in is only switched off for the session
+//   after repeated empty triggers (see Ears).
 // No frame ever leaves this module and nothing is logged except counts and decisions.
 #pragma once
 #include <array>
@@ -79,12 +84,20 @@ class EchoReference {
 };
 
 /// `[barge_in]` section of config.toml (`app.barge_in` switches the feature).
+/// `[app] barge_in_sensitivity = "low" | "normal" | "high"` sets the defaults of the decision thresholds below; any key
+/// given explicitly in `[barge_in]` overrides its preset.  "normal" is the tuned default.
 struct BargeInConfig {
   bool enabled = true;
+  std::string sensitivity = "normal";
+  /// true (default): the level detector guards Learning, Clean, and any echo model that cannot be learned.  false: the
+  /// echo model alone, with the Python version's decisions (used by the parity tests; [barge_in] level_fallback).
+  bool level_fallback = true;
   double vad_threshold = 0.6;
   double min_speech_ms = 300.0;
-  double margin_db = 3.0;
-  double band_fraction = 0.375;
+  double margin_db = 3.0;        // echo-model detector: owner energy above the predicted echo
+  double band_fraction = 0.375;  // echo-model detector: share of the 8 bands that must be over
+  double direct_margin_db = 6.0;  // level detector: owner energy above the residual level of Max's own voice
+  double direct_warm_ms = 300.0;  // level detector: the residual is measured over the first this much of playback
   double preroll_ms = 300.0;
   double learn_s = 1.2;
   double gain_percentile = 80.0;
@@ -102,10 +115,11 @@ struct BargeEvent {
 };
 
 enum class BargeState {
-  Learning,  // collecting Max's own speech to learn the echo; cannot fire yet
-  Ready,     // echo modelled; the guard is active
-  Clean,     // speakers are inaudible at the mic (headphones); no echo to guard against
-  Disabled,  // echo present but cannot be separated: barge-in is off for the session
+  Learning,  // echo model not learned yet: the level detector runs meanwhile, so barge-in is armed from the first frame
+  Ready,     // echo modelled; the echo-model guard is active
+  Direct,    // level detector: Windows' echo cancellation is active, or the echo could not be modelled
+  Clean,     // speakers are inaudible at the mic (headphones): the level detector runs with the room's level as baseline
+  Disabled,  // barge-in is off for the session (only after repeated empty triggers)
 };
 const char* to_string(BargeState s);
 
@@ -139,6 +153,12 @@ class BargeInDetector {
   void begin();
   void set_reference(EchoReference& reference);
   void disable(const std::string& reason);
+  /// Windows' echo cancellation is active on the microphone: Max's voice is already largely removed, so the level
+  /// detector runs from the first frame of playback and the echo model is never learned.  Set once per session.
+  void set_direct(bool on);
+  bool direct() const { return direct_; }
+  /// Level detector: the residual level of Max's own playback (sum of band energies); 0 until measured.
+  double baseline_level() const { return baseline_ready_ ? baseline_ : 0.0; }
 
   BargeState state() const { return state_; }
   double delay_s() const { return delay_.delay_s(); }
@@ -157,6 +177,9 @@ class BargeInDetector {
     bool playing;
   };
   void track_noise(const Bands& e, bool playing, double prob);
+  std::optional<BargeEvent> feed_level(const Bands& e, double prob, bool playing, double ts);
+  void enter_direct(BargeState s, const std::string& why);
+  void fall_back(BargeState s, const std::string& why);
   Bands reference_energy(double t0) const;
   bool is_owner(const Bands& e, double prob, double t0, bool playing) const;
   void adapt(const Bands& e, double t0);
@@ -178,8 +201,13 @@ class BargeInDetector {
   Bands gain_{};
   Bands noise_{};
   double margin_;
+  double direct_margin_;  // linear power ratio of direct_margin_db
   size_t need_;
-  size_t window_max_, hist_max_;
+  size_t window_max_, hist_max_, warm_max_;
+  bool direct_ = false;
+  bool warmed_ = false, baseline_ready_ = false;
+  std::vector<double> warm_levels_;  // level detector: residual level of playback (sum of band energies)
+  double baseline_ = 0.0;
   std::deque<std::pair<double, bool>> window_;
   std::deque<HistItem> hist_;
   std::deque<std::array<double, kBands>> ratios_;  // NaN where the reference was silent

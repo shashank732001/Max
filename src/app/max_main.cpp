@@ -125,7 +125,7 @@ int wmain(int argc, wchar_t** argv) {
       MemoryOptions mo;
       mo.audit = [&audit](const nlohmann::ordered_json& r) { audit(r); };
       Memory memory(ddir, std::move(mo));
-      return (set_key ? app::set_voice_key(memory, io) : app::change_passphrase(memory, io)) ? 0 : 1;
+      return (set_key ? app::set_voice_key(memory, io) : app::change_passphrase(memory, io, 3, app::remember_options(cfg, ddir))) ? 0 : 1;
     } catch (const app::StartupAbort& e) {
       return e.code;
     } catch (const brain::ConfigRefused& e) {

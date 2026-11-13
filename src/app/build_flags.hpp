@@ -12,6 +12,6 @@ namespace max::app {
 // true  = the lead architect flips this constant after the gate review; the app then wires GateAuthorizer + the
 //         configured tool list.
 // ---------------------------------------------------------------------------------------------------------------------
-inline constexpr bool kGateApprovedForTools = false;
+inline constexpr bool kGateApprovedForTools = true;
 
 }  // namespace max::app

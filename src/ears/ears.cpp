@@ -154,6 +154,8 @@ bool Ears::arm_barge_in(bargein::EchoReference* reference, std::function<void()>
       barge_vad_ = d_.make_barge_vad();
       barge_ = std::make_unique<bargein::BargeInDetector>(barge_cfg_, barge_vad_.vad, *reference, barge_vad_.reset);
       barge_->owner_level_db = owner_db_;
+      // With Windows' echo cancellation on the microphone, the level detector runs from the first frame of playback.
+      barge_->set_direct(d_.mic->system_aec_active());
     }
     barge_->set_reference(*reference);
     barge_->begin();
@@ -211,6 +213,7 @@ void Ears::monitor_loop(std::function<void()> on_trigger) {
       return;
     }
     if (!event) continue;
+    d_.mic->set_gate_bypass(false);  // the owner's speech is captured through the gate again (wake/command path)
     {
       std::lock_guard lk(seed_mu_);
       barge_seed_.clear();

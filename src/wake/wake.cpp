@@ -1,0 +1,284 @@
+#include "wake/wake.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <set>
+#include <tuple>
+
+#include <nlohmann/json.hpp>
+
+#include "core/text.hpp"
+#include "core/util.hpp"
+
+namespace max::wake {
+
+using namespace max::text;
+
+const std::vector<std::string> kDefaultAliases = {"hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx",
+                                                  "hi max",  "ok max",  "okay max", "yo max",     "hello max", "hey mac"};
+const std::vector<std::string> kDefaultNames = {"max", "maxx", "maks"};
+
+namespace {
+
+const std::set<std::wstring> kLeadFillers = {L"uh", L"um", L"er", L"so", L"well", L"oh", L"and", L"but", L"then", L"yeah", L"hmm", L"right"};
+
+std::set<std::wstring> words(std::wstring_view s) {
+  std::set<std::wstring> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    while (i < s.size() && s[i] == L' ') ++i;
+    size_t j = i;
+    while (j < s.size() && s[j] != L' ') ++j;
+    if (j > i) out.emplace(s.substr(i, j - i));
+    i = j;
+  }
+  return out;
+}
+
+const std::set<std::wstring> kNotAddressedNext = words(
+    L"is was has had said says always never loves likes wants got just also and who whose out volume speed level "
+    L"power capacity size value brightness setting settings heart rate payne planck headroom limit length weight "
+    L"temperature score points damage");
+const std::set<std::wstring> kNotVocativePrev = words(
+    L"to the a an at of for on in up full mad my his her its their our your with by from as than is was are were be "
+    L"that this and or but too so very hey hi hello ok okay yo it's its volume speed level power brightness capacity "
+    L"setting size value out");
+const std::set<std::wstring> kDangling = words(
+    L"open close to the a an and for search play switch show set turn increase decrease my of with into at type "
+    L"write click select choose pick put start launch about is whats find watch make or but if your our his their "
+    L"from by as than");
+constexpr std::wstring_view kVocativePunct = L",?!.;:";
+constexpr std::wstring_view kLeadingJunk = L",.;:!?-–—…";
+
+struct Token {
+  std::wstring tok;
+  size_t start, end;
+};
+
+bool token_char(wchar_t c) { return c == L'\'' || c == 0x2019 || is_word_char(c); }
+
+std::vector<Token> tokenize(std::wstring_view s) {
+  std::vector<Token> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    if (!token_char(s[i])) {
+      ++i;
+      continue;
+    }
+    size_t j = i;
+    while (j < s.size() && token_char(s[j])) ++j;
+    std::wstring t;
+    for (size_t k = i; k < j; ++k) {
+      wchar_t c = s[k];
+      if (c == L'\'' || c == 0x2019 || c == L'_') continue;
+      t.push_back(lower(c));
+    }
+    if (!t.empty()) out.push_back({t, i, j});
+    i = j;
+  }
+  return out;
+}
+
+bool leading_junk(wchar_t c) { return is_space_char(c) || kLeadingJunk.find(c) != std::wstring_view::npos; }
+
+// _LEADING_JUNK_RE.sub("", transcript[end:]).strip()
+std::wstring remainder_after(std::wstring_view s, size_t end_char) {
+  std::wstring_view rest = s.substr(end_char);
+  size_t a = 0;
+  while (a < rest.size() && leading_junk(rest[a])) ++a;
+  return strip(rest.substr(a));
+}
+
+struct M {
+  bool matched = false;
+  std::wstring remainder;
+  int words = 0;
+  bool trailing = false;
+};
+
+std::wstring join_tokens(const std::vector<Token>& t, size_t a, size_t b) {
+  std::wstring s;
+  for (size_t i = a; i < b; ++i) s += t[i].tok;
+  return s;
+}
+
+M match_alias(std::wstring_view transcript, const std::vector<Token>& tokens, const std::vector<std::string>& aliases,
+              double threshold, int max_lead_words) {
+  std::vector<std::vector<std::wstring>> alias_tokens;
+  std::set<std::wstring> seen;
+  for (const auto& alias : aliases) {
+    auto toks = tokenize(widen(alias));
+    if (toks.empty()) continue;
+    std::wstring key;
+    std::vector<std::wstring> ts;
+    for (size_t i = 0; i < toks.size(); ++i) {
+      key += (i ? L" " : L"") + toks[i].tok;
+      ts.push_back(toks[i].tok);
+    }
+    if (seen.insert(key).second) alias_tokens.push_back(std::move(ts));
+  }
+  std::optional<std::pair<double, size_t>> best;
+  long last_start = std::min<long>(max_lead_words, static_cast<long>(tokens.size()) - 1);
+  for (long start = 0; start <= last_start; ++start) {
+    for (const auto& toks : alias_tokens) {
+      std::wstring flat;
+      for (const auto& t : toks) flat += t;
+      // Python iterates the set {len(toks), 1} in ascending order (small ints hash to themselves).
+      std::vector<size_t> sizes{toks.size()};
+      if (flat.size() >= 6 && toks.size() > 1) sizes.insert(sizes.begin(), 1);
+      for (size_t size : sizes) {
+        if (static_cast<size_t>(start) + size > tokens.size()) continue;
+        std::wstring window = join_tokens(tokens, static_cast<size_t>(start), static_cast<size_t>(start) + size);
+        double score = fuzzy_ratio(window, flat);
+        if (score >= threshold && (!best || score > best->first)) best = {score, static_cast<size_t>(start) + size};
+      }
+    }
+    if (best) break;
+  }
+  if (!best) return {};
+  size_t end_index = best->second;
+  M m;
+  m.matched = true;
+  m.remainder = remainder_after(transcript, tokens[end_index - 1].end);
+  m.words = static_cast<int>(end_index);
+  return m;
+}
+
+bool explicit_vocative(std::wstring_view t, size_t end_char) {
+  return end_char < t.size() && kVocativePunct.find(t[end_char]) != std::wstring_view::npos;
+}
+
+bool in_names(const std::wstring& tok, const std::vector<std::wstring>& names) {
+  return std::find(names.begin(), names.end(), tok) != names.end();
+}
+
+M match_leading_name(std::wstring_view transcript, const std::vector<Token>& tokens, const std::vector<std::wstring>& names,
+                     int max_lead_words) {
+  long last = std::min<long>(max_lead_words, static_cast<long>(tokens.size()) - 1);
+  for (long lead = 0; lead <= last; ++lead) {
+    bool bad = false;
+    for (long i = 0; i < lead; ++i)
+      if (!kLeadFillers.count(tokens[static_cast<size_t>(i)].tok)) bad = true;
+    if (bad) break;
+    const Token& t = tokens[static_cast<size_t>(lead)];
+    if (!in_names(t.tok, names)) continue;
+    if (static_cast<size_t>(lead) + 1 < tokens.size() && !explicit_vocative(transcript, t.end)) {
+      if (kNotAddressedNext.count(tokens[static_cast<size_t>(lead) + 1].tok)) return {};
+    }
+    M m;
+    m.matched = true;
+    m.remainder = remainder_after(transcript, t.end);
+    m.words = static_cast<int>(lead) + 1;
+    return m;
+  }
+  return {};
+}
+
+M match_trailing_name(std::wstring_view transcript, const std::vector<Token>& tokens,
+                      const std::vector<std::wstring>& names, int max_words) {
+  if (tokens.size() < 2 || tokens.size() > static_cast<size_t>(std::max(max_words, 0)) || !in_names(tokens.back().tok, names))
+    return {};
+  const Token& prev = tokens[tokens.size() - 2];
+  size_t name_start = tokens.back().start;
+  bool comma = transcript.substr(prev.end, name_start - prev.end).find(L',') != std::wstring_view::npos;
+  if (prev.tok == L"mad" || (kNotVocativePrev.count(prev.tok) && !comma)) return {};
+  M m;
+  m.matched = true;
+  m.remainder = strip(rstrip_chars(transcript.substr(0, name_start), L" \t,;:-–—…"));
+  m.words = static_cast<int>(tokens.size());
+  m.trailing = true;
+  return m;
+}
+
+}  // namespace
+
+double fuzzy_ratio(std::wstring_view a, std::wstring_view b) {
+  size_t la = a.size(), lb = b.size();
+  size_t lensum = la + lb;
+  if (lensum == 0) return 100.0;
+  std::vector<size_t> prev(lb + 1, 0), cur(lb + 1, 0);
+  for (size_t i = 1; i <= la; ++i) {
+    for (size_t j = 1; j <= lb; ++j) cur[j] = a[i - 1] == b[j - 1] ? prev[j - 1] + 1 : std::max(prev[j], cur[j - 1]);
+    std::swap(prev, cur);
+  }
+  size_t lcs = prev[lb];
+  size_t dist = lensum - 2 * lcs;
+  double norm_dist = static_cast<double>(dist) / static_cast<double>(lensum);
+  return (1.0 - norm_dist) * 100.0;
+}
+
+std::string normalize(std::string_view text) {
+  std::wstring out;
+  for (const auto& t : tokenize(widen(text))) {
+    if (!out.empty()) out.push_back(L' ');
+    out += t.tok;
+  }
+  return narrow(out);
+}
+
+WakeMatch match_wake_detail(std::string_view transcript_utf8, const std::vector<std::string>& aliases, double threshold,
+                            int max_lead_words, const std::vector<std::string>& names, int trailing_max_words) {
+  std::wstring transcript = widen(transcript_utf8);
+  auto tokens = tokenize(transcript);
+  WakeMatch out;
+  if (tokens.empty()) return out;
+  std::vector<std::wstring> wnames;
+  for (const auto& n : names) wnames.push_back(widen(n));
+  M m = match_alias(transcript, tokens, aliases, threshold, max_lead_words);
+  if (!m.matched && !names.empty()) {
+    m = match_leading_name(transcript, tokens, wnames, max_lead_words);
+    if (!m.matched) m = match_trailing_name(transcript, tokens, wnames, trailing_max_words);
+  }
+  out.matched = m.matched;
+  out.remainder = narrow(m.remainder);
+  out.words = m.words;
+  out.trailing = m.trailing;
+  return out;
+}
+
+bool ends_with_dangling_word(std::string_view text, const std::vector<std::string>& extra) {
+  auto tokens = tokenize(widen(text));
+  if (tokens.empty()) return false;
+  const std::wstring& last = tokens.back().tok;
+  if (kDangling.count(last)) return true;
+  for (const auto& e : extra)
+    if (widen(e) == last) return true;
+  return false;
+}
+
+std::string strip_leading_words(std::string_view text_utf8, int n) {
+  std::wstring text = widen(text_utf8);
+  auto tokens = tokenize(text);
+  if (n <= 0) return narrow(strip(text));
+  if (static_cast<size_t>(n) >= tokens.size()) return {};
+  return narrow(remainder_after(text, tokens[static_cast<size_t>(n) - 1].end));
+}
+
+WakeMatcher WakeMatcher::from_config(const nlohmann::json& cfg) {
+  WakeMatcher m;
+  nlohmann::json wake = nlohmann::json::object();
+  if (cfg.is_object() && cfg.contains("wake") && cfg["wake"].is_object()) wake = cfg["wake"];
+  bool has_aliases = wake.contains("aliases") && wake["aliases"].is_array() && !wake["aliases"].empty();
+  if (has_aliases) m.aliases = wake["aliases"].get<std::vector<std::string>>();
+  std::vector<std::string> default_names = has_aliases ? std::vector<std::string>{} : kDefaultNames;
+  std::vector<std::string> names = default_names;
+  if (wake.contains("names")) {
+    names.clear();
+    if (wake["names"].is_array())
+      for (const auto& n : wake["names"]) names.push_back(narrow(lower(widen(n.get<std::string>()))));
+  } else {
+    names.clear();
+    for (const auto& n : default_names) names.push_back(narrow(lower(widen(n))));
+  }
+  m.names = names;
+  m.threshold = wake.value("threshold", kDefaultThreshold);
+  m.max_lead_words = wake.value("max_lead_words", kDefaultMaxLeadWords);
+  m.trailing_max_words = wake.value("trailing_max_words", kDefaultTrailingMaxWords);
+  return m;
+}
+
+WakeMatch WakeMatcher::match(std::string_view transcript) const {
+  return match_wake_detail(transcript, aliases, threshold, max_lead_words, names, trailing_max_words);
+}
+
+}  // namespace max::wake

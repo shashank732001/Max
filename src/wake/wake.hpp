@@ -1,0 +1,53 @@
+// maxwake: wake-phrase matching, a port of the matching half of maxbot/wake.py (names, greetings, fuzzy score).
+#pragma once
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace max::wake {
+
+extern const std::vector<std::string> kDefaultAliases;
+extern const std::vector<std::string> kDefaultNames;
+inline constexpr double kDefaultThreshold = 88.0;
+inline constexpr int kDefaultMaxLeadWords = 1;
+inline constexpr int kDefaultTrailingMaxWords = 8;
+
+struct WakeMatch {
+  bool matched = false;
+  std::string remainder;  // UTF-8
+  int words = 0;
+  bool trailing = false;
+};
+
+struct WakeMatcher {
+  std::vector<std::string> aliases = kDefaultAliases;
+  double threshold = kDefaultThreshold;
+  int max_lead_words = kDefaultMaxLeadWords;
+  std::vector<std::string> names = kDefaultNames;
+  int trailing_max_words = kDefaultTrailingMaxWords;
+
+  /// From the config's [wake] section (same rules as WakeMatcher.from_config in Python).
+  static WakeMatcher from_config(const nlohmann::json& cfg);
+  WakeMatch match(std::string_view transcript) const;
+};
+
+/// Lowercase, drop punctuation/apostrophes, collapse whitespace.
+std::string normalize(std::string_view text);
+
+/// rapidfuzz fuzz.ratio: 100 * (1 - Indel distance / (len a + len b)).
+double fuzzy_ratio(std::wstring_view a, std::wstring_view b);
+
+WakeMatch match_wake_detail(std::string_view transcript, const std::vector<std::string>& aliases = kDefaultAliases,
+                            double threshold = kDefaultThreshold, int max_lead_words = kDefaultMaxLeadWords,
+                            const std::vector<std::string>& names = kDefaultNames,
+                            int trailing_max_words = kDefaultTrailingMaxWords);
+
+/// True if the text stops on a word that normally continues ("open", "to", "and", ...).
+bool ends_with_dangling_word(std::string_view text, const std::vector<std::string>& extra = {});
+
+/// Drop the first n words (used when only the wake model matched).
+std::string strip_leading_words(std::string_view text, int n);
+
+}  // namespace max::wake

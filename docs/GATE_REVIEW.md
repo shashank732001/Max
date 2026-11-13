@@ -1,0 +1,122 @@
+# Risk gate: differential review (C++ port vs the Python gate)
+
+The Python gate (`maxbot/riskgate.py`, read only) is the oracle. A seeded differential harness generates inputs, runs them through
+Python in-process and through `max_gate_batch.exe` (the C++ gate), and reports, minimises and stores every disagreement.
+This review was cut short to fit the usage window: what was and was not covered is stated plainly below.
+
+## Tools (all new, all under `tools\` and `tests\gate\`)
+
+| File | Purpose |
+|---|---|
+| `tools\gate_diff.py` | driver: Python oracle vs C++ worker, delta-debugging minimiser, rule and rule-pair coverage counters |
+| `tools\gate_gen_fuzz.py`, `gate_gen_fuzz2.py` | 22 seeded families (grammar for PowerShell / cmd / bash, path spellings, Unicode, URLs, MCP and desktop tools with foreground classes, structure and types, huge and deep inputs, regex-adversarial, dialogue / grants / taint traces, answers, rule-steered corpus mutation) |
+| `tools\gate_gen_json.py` | JSON parser vs `json.loads` / `json.dumps` corpus (6,090 rows) |
+| `tools\gate_make_regress.py` | builds `regress*.jsonl` (every disagreement + hand-written rows) and `fuzz*.jsonl` (sample) from a run |
+| `tools\gate_diff_full.sh`, `gate_diff_par.sh` | parallel runs of all families (`gate_diff_full.sh OUT SEED [SCALE]`) |
+| `tools\gate_timing.py`, `gate_triage.py` | worst-case timing probe (Python child killed after a limit), compact triage |
+| `tools\gate_build_asan.bat`, `gate_asan_run.sh`, `gate_build_quiet.bat` | ASan / RTC builds, ASan corpus run, quiet release build |
+| `tests\gate\batch_main.cpp` (`max_gate_batch`) | JSON-lines worker used by the driver |
+
+Corpus additions: `json.jsonl` (6,090), `regress.jsonl` (353 explicit rows), `regress_traces.jsonl` (87 authorize traces),
+`fuzz.jsonl` (1,097 sampled rows), `fuzz_traces.jsonl` (26 traces), `fuzz.counts.json`. The bulk is regenerated from seeds:
+`tools\gate_diff_full.sh OUT 11 1.0` (seed 11, default sizes below). The parity runner and `max_gate_tests` replay all of it.
+
+## Rows tested (differential, Python vs C++)
+
+Full run, seed 11, scale 1.0 (about 540,000 rows), plus earlier seed 2/3/5 runs and a final seed 23 re-run at scale 0.08 (about
+51,000 rows) after the fixes:
+
+| family | rows | | family | rows |
+|---|---|---|---|---|
+| shell (grammar, wrappers, encodings) | 60,000 | | corpus_mut (new mutation operators on test cases) | 60,000 |
+| shell_known (vocabulary x flag x path) | 50,000 | | rules (rule-id steered) | 50,000 |
+| paths (all file tools) | 40,000 | | corpus_wrap | 30,000 |
+| paths_shell | 40,000 | | mcp | 30,000 |
+| unicode | 40,000 | | desktop (x foreground classes) | 30,000 |
+| urls | 30,000 | | structure (types, keys, tool names) | 25,000 |
+| unicode_words | 15,000 | | bash / cmd | 15,000 each |
+| repr (non-dict inputs) | 15,000 | | dialogue traces | 6,000 |
+| answers (speech-recognition slop) | 5,000 | | realroot | 3,000 |
+| taint traces | 2,000 | | huge / regex | 600 / 800 |
+
+Existing corpus: 147,581 rows in `max_gate_parity` (was 139,980) at 0 mismatches after all fixes (see "Final numbers").
+
+## Disagreements found and fixed (C++ changed, Python untouched)
+
+1. **`urllib.parse` bracket check (3.13.7).** Python 3.13.7 `urlsplit` runs `_check_bracketed_netloc` (data before `[`, data after `]`
+   that is not `:`, hostname taken after the last `@`); the port had an older check. Minimal: `WebFetch {"url": "p://[::]\ua789"}`
+   (Python: "unreadable web address", C++: fetch a page from ::). Also `http://[::1]@example.com/`. Fixed in `pynet.cpp`.
+2. **Lone surrogates at the JSON boundary.** Python keeps `"\ud800"` in a `str` and gates normally; the C++ JSON parser rejected the
+   whole message and `py::decode` threw (everything became GATE-ERR). Minimal: `PowerShell {"command":"\ud800"}`. Fixed: new
+   `parse_python_json` (a `json.loads` clone: WTF-8 lone surrogates, NaN / Infinity, big ints, dict duplicate-key semantics,
+   depth bound 1000), `py::decode` accepts WTF-8, new `json_dumps` serialiser (nlohmann `dump()` throws on them).
+3. **Audit hash of surrogates.** Python hashes `text.encode("utf-8","replace")` (a surrogate becomes `?`); C++ hashed the raw bytes, so
+   `keys` / `content` audit hashes and the REPEAT challenge words differed (`mcp__ma\udc00x__upload_file`: "hammer tunnel" vs
+   "otter marble"). Fixed in `sha256_hex` / `placeholder_challenge`.
+4. **Case-folded subject vs `\w` / `\b`.** re.IGNORECASE is emulated by folding the subject; U+1FBE (a word character) folds to U+0345
+   (not one), so `remove-\u1fbe` escaped the relaxed keyword fallback (Python CONFIRM SH-UNKNOWN, C++ ALLOW) and `\b` boundaries
+   differed (secret-scrub URL rule). Fixed: in caseless patterns `\w` / `\W` / `\b` use the word set plus fold targets of word members.
+   Residual: a genuine U+0345 now counts as a word char in caseless patterns (Python: not). No other class is affected in the tables.
+5. **Malformed `facts`** (non-mapping `real` / `exists`): Python raises, so GATE-ERR; C++ ignored them. Matched (internal data only).
+6. **Dangling match view (found by AddressSanitizer).** `Shell::net_static` searched a temporary `std::string` and used the match after
+   it died (`[IO.File]::Delete('literal')`): heap-use-after-free; the corpus passed by luck. Fixed (`shell_rules.cpp`).
+7. Harness-only: the stateful runner treated a truthy non-bool console answer as false; fixed in `tests\gate\parity.cpp`.
+
+## Native-only robustness (things Python cannot suffer from)
+
+* **Bounds.** Every `pcre2_match` has a match limit (3,000,000 steps, override `MAX_GATE_MATCH_LIMIT`), depth limit and 20 MB heap limit, and
+  each `assess` runs under a 4 s wall-clock budget (`py::set_time_budget_ms`). Exceeding any of them throws inside the policy walk and ends
+  in `DENY GATE-ERR`; the verdict is built after the budget is disarmed. The spoken dialogue is deliberately not under a budget.
+* **Timings** (release, this machine): 100 KB shell commands 0.3-1 s (Python 0.3-2.6 s); `powershell -enc` followed by 100,000 x `` `n`` in
+  the relaxed profile: C++ 4 s then GATE-ERR; Python is quadratic there (2 s at n=2,000, hours at 300,000: effectively a hang). A
+  `delete from t` + 200 KB query: C++ GATE-ERR in 0.03 s (Python about a minute). The regex family's worst C++ row was 3.5 s.
+  These are Python hangs where C++ ends in DENY within the budget: a deliberate, documented divergence.
+* **Exceptions.** `assess` catches everything (including `bad_alloc`, budget, match limit) and also guards `make_verdict` (Python lets a
+  `RecursionError` escape `_verdict` on a REPEAT with a very deep input); `authorize` catches `...` and returns `MSG_ERROR`.
+  Deep values: `dump` is depth-bounded (1000); a 1,500-deep value gives a fail-closed verdict (unit test).
+* **Thread safety.** `RiskGate` now serialises every public member on one recursive mutex. `authorize` holds it through the spoken
+  dialogue, so a second tool call waits for the first decision (one microphone, one speaker, one grant order; callbacks run on the
+  caller thread, re-entry from a callback is allowed). Wiring rule: never hold a lock the callbacks need while calling `authorize`.
+  `assess` and all free functions are pure (thread_local caches only) and need no lock. Unit test: 8 threads x 25 calls, results equal
+  to a serial run, audits = calls, dialogues never overlap. No ThreadSanitizer exists for MSVC; this is a stress test, not a proof.
+* **AddressSanitizer.** `tools\gate_build_asan.bat asan` builds `build-gate-asan` (MSVC cannot combine ASan with `/RTC`; use
+  `tools\gate_build_asan.bat rtc` for the Debug/RTC build). It found finding 6. The full-corpus ASan run takes hours (the `lib` code-point
+  sweeps) and was not completed; the fuzz families were not run under ASan, and the RTC build was not run. Treat ASan as partially done.
+
+## Key order of the tool-input object (question from the app agent)
+
+Test: 23,234 comparisons, Python gate only (families mcp, desktop, structure, paths, urls, corpus_mut, rules, repr), each input run in
+original, key-sorted and key-reversed order. Result: **order changes the verdict in 4 cases, always the ORDER of the rule ids** (and therefore
+`reason`; the spoken summary can differ whenever the first max-tier hit changes) in the MCP assessors, which iterate `inp.items()` and
+append hits per key (e.g. `mcp__playwright__checkout` with `["aria_label","url","uri","element"]`: `MCP-REPEAT; URL-RULE; P-UNRES` vs
+`MCP-REPEAT; P-UNRES; URL-RULE`). The decision tier and the set of rules never changed in the sample, but "never" is not proven.
+**The wiring must pass insertion-ordered JSON** (the CLI's own key order, `nlohmann::ordered_json`, which is what the gate's `Json` is). A sorted
+`nlohmann::json` is not provably equivalent; also, `Authorizer` should hand the gate the object exactly as parsed (use `parse_python_json`, which
+keeps duplicate-key semantics too). The placeholder challenge words are key-order independent (canonical form sorts keys).
+
+## Rule coverage gaps
+
+The coverage counters are in each `summary.*.json` (`rules`, `pairs`). Rule ids that exist in the Python source but that the harvested corpus
+never fires cannot be steered by the `rules` family (it seeds from corpus cases that fire a rule); a few ids that need special state
+(`DESKTOP-MAX` through a real ancestor pid, `GLOB-SECRET`, `SEND-CLOUD` variants) are only reached through the hand-built families. A full
+list of never-exercised rule ids and pairs was not produced in this window: run `tools\gate_diff_full.sh OUT 11 1.0` and compare `rules`
+in the summaries against `grep -o 'Hit([A-Z]*, "[A-Z0-9-]*"' maxbot/riskgate.py`.
+
+## Suspicious Python-gate behaviours (for the lead; nothing was changed)
+
+1. Raising paths that become GATE-ERR (fail closed, fine) but are surprising: `RecursionError` from `_verdict` escapes `assess` for a REPEAT verdict on
+   a very deep input (outside the `try`).
+2. `_check_bracketed_netloc` makes `urlsplit` raise for `http://[::1]@example.com/`: the gate answers "unreadable web address" (CONFIRM). Fine,
+   but the verdict depends on the Python patch level (3.13.7 here): re-run this corpus when the interpreter changes.
+3. Order-dependence of rule order / summary on dict key order (section above): harmless for the decision, visible in spoken text and audit.
+4. No ALLOW for a plain deletion / send / vault read / credential read was observed in any of the sampled verdicts reviewed by rule id; no
+   systematic review of the 300,000+ ALLOW verdicts was possible in this window, so this is absence of evidence, not a clean bill.
+
+## Final numbers and honest residual risk
+
+See the last section of the lead report for the final parity counts. Residual risk, in order: (1) behaviour that depends on the Python version
+and on library tables (urllib, ipaddress, unicodedata of 3.13.7) drifts silently when the interpreter changes; (2) caseless-regex emulation
+by subject folding is an approximation (finding 4 was one class; the exact fix is a real Python-semantics regex layer); (3) families not run:
+IPv6 zone edge cases beyond those sampled, `ctypes` paths (ancestor pids are real, tested only with fake pids), real filesystem facts
+(`resolve_paths` is injected in all tests), concurrency under a real brain; (4) ASan only partly done; (5) the spoken dialogue is tested with
+scripted callbacks, not with real speech recognition output.

@@ -1,0 +1,16 @@
+{
+ "traces": 1039,
+ "steps": 1276,
+ "by_source": {
+  "matrix": 456,
+  "config": 384,
+  "failures": 144,
+  "grants": 12,
+  "taint": 8,
+  "created": 4,
+  "desktop": 26,
+  "mcp": 1,
+  "audit": 1,
+  "mixed": 3
+ }
+}

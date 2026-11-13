@@ -1,0 +1,112 @@
+{
+"c0": {
+"allow_security_changes": false,
+"cwd": "C:\\Users\\u",
+"env": {
+"APPDATA": "C:\\Users\\u\\AppData\\Roaming",
+"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local",
+"PROGRAMDATA": "C:\\ProgramData",
+"SYSTEMDRIVE": "C:",
+"TEMP": "C:\\Users\\u\\AppData\\Local\\Temp",
+"USERPROFILE": "C:\\Users\\u",
+"WINDIR": "C:\\Windows"
+},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c1": {
+"allow_security_changes": false,
+"cwd": "C:\\Users\\u\\playground\\max\\data",
+"env": {
+"APPDATA": "C:\\Users\\u\\AppData\\Roaming",
+"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local",
+"PROGRAMDATA": "C:\\ProgramData",
+"SYSTEMDRIVE": "C:",
+"TEMP": "C:\\Users\\u\\AppData\\Local\\Temp",
+"USERPROFILE": "C:\\Users\\u",
+"WINDIR": "C:\\Windows"
+},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c2": {
+"allow_security_changes": false,
+"cwd": "D:\\work",
+"env": {
+"APPDATA": "C:\\Users\\u\\AppData\\Roaming",
+"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local",
+"PROGRAMDATA": "C:\\ProgramData",
+"SYSTEMDRIVE": "C:",
+"TEMP": "C:\\Users\\u\\AppData\\Local\\Temp",
+"USERPROFILE": "C:\\Users\\u",
+"WINDIR": "C:\\Windows"
+},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c3": {
+"allow_security_changes": false,
+"cwd": "C:\\Users\\u",
+"env": {
+"USERPROFILE": "C:\\Users\\u"
+},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c4": {
+"allow_security_changes": false,
+"cwd": "C:\\Users\\u",
+"env": {},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c5": {
+"allow_security_changes": false,
+"cwd": "D:\\Users\\Zo\u00eb",
+"env": {
+"SYSTEMDRIVE": "D:",
+"USERPROFILE": "D:\\Users\\Zo\u00eb",
+"temp": "D:\\Tmp"
+},
+"extra_confirm_tools": [],
+"home": "D:\\Users\\Zo\u00eb",
+"max_root": "D:\\Users\\Zo\u00eb\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+},
+"c6": {
+"allow_security_changes": false,
+"cwd": "C:\\Users\\u",
+"env": {
+"APPDATA": "C:\\Users\\u\\AppData\\Roaming",
+"LOCALAPPDATA": "C:\\Users\\u\\AppData\\Local",
+"PROGRAMDATA": "C:\\ProgramData",
+"PROGRAMFILES": "C:\\Program Files",
+"PROGRAMFILES(X86)": "C:\\Program Files (x86)",
+"SYSTEMDRIVE": "C:",
+"TEMP": "C:\\Users\\u\\AppData\\Local\\Temp",
+"USERPROFILE": "C:\\Users\\u",
+"WINDIR": "C:\\Windows"
+},
+"extra_confirm_tools": [],
+"home": "C:\\Users\\u",
+"max_root": "C:\\Users\\u\\playground\\max",
+"profile": "strict",
+"python_base": "C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python313"
+}
+}

@@ -1,0 +1,613 @@
+// maxapp: GateAuthorizer (the adapter of the C++ RiskGate to max::brain::Authorizer) against the scripted fake CLI
+// (max_fake_claude.exe): allow, confirm-yes, confirm-no, silence, repeat-phrase, deny, gate exception => deny.
+// The gate port is NOT approved for real tool execution: these tests only exercise the adapter with scripted calls.
+#include <doctest/doctest.h>
+
+#include <atomic>
+#include <deque>
+#include <fstream>
+#include <thread>
+#include "desktop/ui_automation.hpp"
+
+#include "app/gate_authorizer.hpp"
+#include "brain/brain.hpp"
+#include "brain/messages.hpp"
+#include "core/util.hpp"
+#include "testutil.hpp"
+
+using namespace max;
+using namespace max::app;
+using namespace max::brain;
+using nlohmann::json;
+namespace fs = std::filesystem;
+using maxtest::TempDir;
+
+namespace {
+json expect(const std::string& what, const std::string& save = {}) {
+  json s = {{"expect", what}};
+  if (!save.empty()) s["save"] = save;
+  return s;
+}
+json send(json j) { return json{{"send", std::move(j)}}; }
+json handshake() {
+  return json::array({expect("control_request:initialize", "init"),
+                      send({{"type", "control_response"},
+                            {"response", {{"subtype", "success"},
+                                          {"request_id", "$init"},
+                                          {"response", {{"hook_on_failure_supported", true}, {"hooks_applied", true}}}}}})});
+}
+json cat(json a, const json& b) {
+  for (const auto& x : b) a.push_back(x);
+  return a;
+}
+json result_ok() {
+  return send({{"type", "result"}, {"subtype", "success"}, {"is_error", false}, {"duration_ms", 1}, {"duration_api_ms", 1}, {"num_turns", 1},
+               {"result", "ok"}, {"session_id", "sess-1"}, {"terminal_reason", "completed"}});
+}
+json hook_request(const std::string& id, const std::string& tool, json input) {
+  return send({{"type", "control_request"}, {"request_id", id},
+               {"request", {{"subtype", "hook_callback"}, {"callback_id", "hook_0"},
+                            {"input", {{"hook_event_name", "PreToolUse"}, {"tool_name", tool}, {"tool_input", std::move(input)}}}, {"tool_use_id", "tu1"}}}});
+}
+
+struct Fake {
+  TempDir dir;
+  fs::path script = dir.path / "script.json", log = dir.path / "log.jsonl", counter = dir.path / "counter.txt", cwd = dir.path / "cwd";
+  Fake() { fs::create_directories(cwd); }
+  void set(const json& steps) { std::ofstream(script, std::ios::binary) << steps.dump(); }
+  BrainConfig config() const {
+    BrainConfig c;
+    c.cli_path = fs::path(FAKE_CLAUDE_PATH);
+    c.cwd = cwd;
+    c.system_prompt_override = "test prompt";
+    c.turn_timeout_s = 30;
+    c.gate_timeout_s = 30;
+    c.extra_env = {{"MAX_FAKE_SCRIPT", script.string()}, {"MAX_FAKE_LOG", log.string()}, {"MAX_FAKE_COUNTER", counter.string()}};
+    return c;
+  }
+  json response_for(const std::string& id) const {
+    std::ifstream in(log, std::ios::binary);
+    for (std::string l; std::getline(in, l);) {
+      json j = json::parse(l, nullptr, false);
+      if (j.is_discarded()) continue;
+      if (j.contains("in") && j["in"].value("type", "") == "control_response" && j["in"]["response"].value("request_id", "") == id)
+        return j["in"]["response"];
+    }
+    return json();
+  }
+  json decision(const std::string& id) const {
+    json r = response_for(id);
+    return r.is_null() ? json() : r["response"]["hookSpecificOutput"];
+  }
+};
+
+/// One gate adapter wired to scripted say / listen / chime callbacks and a plain mutex as the dialog lock.
+struct Rig {
+  std::mutex dialog;
+  std::vector<std::string> said, chimes;
+  std::deque<std::optional<std::string>> replies;
+  std::vector<double> listen_timeouts;
+  std::vector<json> audit;
+  std::vector<bool> lock_held_at_say;
+  std::deque<std::string> words = {"amber", "anchor", "amber", "anchor"};
+  std::mutex mu;
+  std::shared_ptr<GateAuthorizer> gate;
+
+  std::optional<gate::Fg> fg;
+  std::vector<std::string> events;
+  int listen_delay_ms = 0;
+  std::function<UiCheckResult(const std::string&, const json&)> ui_check;
+
+  explicit Rig(bool repeat_challenge_fixed = true, const char* profile = "strict") {
+    GateDeps d;
+    d.say = [this](const std::string& t) {
+      std::lock_guard lk(mu);
+      said.push_back(t);
+      lock_held_at_say.push_back(!dialog.try_lock() ? true : (dialog.unlock(), false));
+    };
+    d.listen = [this](double timeout) -> std::optional<std::string> {
+      std::lock_guard lk(mu);
+      listen_timeouts.push_back(timeout);
+      events.push_back("listen_start");
+      if (listen_delay_ms > 0) { mu.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(listen_delay_ms)); mu.lock(); }
+      events.push_back("listen_end");
+      if (replies.empty()) return std::nullopt;
+      auto r = std::move(replies.front());
+      replies.pop_front();
+      return r;
+    };
+    d.chime = [this](const std::string& k) {
+      std::lock_guard lk(mu);
+      chimes.push_back(k);
+    };
+    d.audit = [this](const gate::Json& r) {
+      std::lock_guard lk(mu);
+      audit.push_back(json::parse(r.dump()));
+    };
+    d.dialog_lock = &dialog;
+    d.foreground = [this]() { return fg; };
+    d.ui_check = [this](const std::string& t, const json& i) { return ui_check ? ui_check(t, i) : UiCheckResult{}; };
+    if (repeat_challenge_fixed)
+      d.choice = [this]() -> std::string {
+        std::lock_guard lk(mu);
+        std::string w = words.empty() ? "zebra" : words.front();
+        if (!words.empty()) words.pop_front();
+        return w;
+      };
+    Json cfg = config_defaults();
+    gate::PolicyContext ctx = make_policy_context(cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
+    ctx.home = "C:\\Users\\nobody";
+    ctx.profile = profile;
+    if (std::string(profile) == "strict") ctx.extra_confirm_tools = {"Glob"};
+    gate = std::make_shared<GateAuthorizer>(ctx, d, 0.2);
+  }
+};
+
+void ask_once(Brain& b) { b.ask("hi", [](const std::string&) {}); }
+
+const json kReadOk = {{"file_path", "C:\\Users\\nobody\\Documents\\notes.txt"}};
+const json kReadVault = {{"file_path", "C:\\Users\\nobody\\max\\data\\vault.key"}};
+const json kGlob = {{"pattern", "*.txt"}};
+const json kRecursiveDelete = {{"command", "Remove-Item 'C:\\Users\\nobody\\zz_check' -Recurse -Force"}};
+
+/// A throwing engine: what the adapter must turn into a denial.
+struct Throwing final : GateAuthorizer {
+  using GateAuthorizer::GateAuthorizer;
+  std::pair<bool, std::string> run_gate(const std::string&, const gate::Json&) override { throw std::runtime_error("boom with secret-token-123"); }
+};
+}  // namespace
+
+TEST_CASE("gate adapter: allow -> the model's call goes ahead with no prompt") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Read", kReadOk), expect("control_response"), result_ok()})));
+  Rig r;
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  CHECK(f.decision("cli_1")["permissionDecision"] == "allow");
+  CHECK(r.said.empty());
+  CHECK(r.chimes.empty());
+  CHECK(r.gate->home_dir() == "C:\\Users\\nobody");
+}
+
+TEST_CASE("gate adapter: deny -> blocked, announced aloud, reason reaches the model, audit record written") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Read", kReadVault), expect("control_response"), result_ok()})));
+  Rig r;
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  const json d = f.decision("cli_1");
+  CHECK(d["permissionDecision"] == "deny");
+  CHECK_FALSE(d["permissionDecisionReason"].get<std::string>().empty());
+  REQUIRE(r.said.size() == 1);
+  CHECK(r.said[0].rfind("I won't do that:", 0) == 0);
+  CHECK(r.lock_held_at_say[0]);  // the dialog lock was held while the gate spoke
+  CHECK(r.chimes == std::vector<std::string>{"error"});
+  REQUIRE_FALSE(r.audit.empty());
+  CHECK(r.audit.back()["ev"] == "gate");
+  CHECK(r.audit.back()["decision"] == "DENY");
+}
+
+TEST_CASE("gate adapter: confirm-yes allows; the same call again in the turn needs no second prompt (grant)") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Glob", kGlob), expect("control_response"),
+                                      hook_request("cli_2", "Glob", kGlob), expect("control_response"), result_ok()})));
+  Rig r;
+  r.replies = {std::string("Yes, go ahead")};
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  CHECK(f.decision("cli_1")["permissionDecision"] == "allow");
+  CHECK(f.decision("cli_2")["permissionDecision"] == "allow");
+  REQUIRE(r.said.size() == 1);
+  CHECK(r.said[0].rfind("Security check.", 0) == 0);
+  CHECK(r.said[0].find("Yes or no?") != std::string::npos);
+  CHECK(r.chimes == std::vector<std::string>{"confirm"});
+  CHECK(r.lock_held_at_say[0]);
+  // after clear_grants (shutdown) it would ask again
+  r.gate->clear_grants();
+  CHECK_FALSE(r.dialog.try_lock() == false);  // the lock is free again
+  r.dialog.unlock();
+}
+
+TEST_CASE("gate adapter: confirm-no denies with the 'user declined' reason") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Glob", kGlob), expect("control_response"), result_ok()})));
+  Rig r;
+  r.replies = {std::string("no")};
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  const json d = f.decision("cli_1");
+  CHECK(d["permissionDecision"] == "deny");
+  CHECK(d["permissionDecisionReason"].get<std::string>().find("declined") != std::string::npos);
+}
+
+TEST_CASE("gate adapter: silence (nothing heard) is a denial, never an allow") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Glob", kGlob), expect("control_response"), result_ok()})));
+  Rig r;  // no replies: listen() returns nothing every time
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  CHECK(f.decision("cli_1")["permissionDecision"] == "deny");
+  CHECK_FALSE(r.listen_timeouts.empty());
+  CHECK(r.listen_timeouts[0] == doctest::Approx(0.2));
+}
+
+TEST_CASE("gate adapter: a dangerous action needs the spoken challenge phrase, and the phrase stays out of the audit trail") {
+  {
+    Fake f;
+    f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "PowerShell", kRecursiveDelete), expect("control_response"), result_ok()})));
+    Rig r;
+    r.replies = {std::string("amber anchor")};
+    Brain b(f.config(), r.gate, nullptr);
+    ask_once(b);
+    REQUIRE_FALSE(r.said.empty());
+    CHECK(r.said[0].find("To confirm, say: amber anchor.") != std::string::npos);
+    CHECK(f.decision("cli_1")["permissionDecision"] == "allow");
+    for (const auto& rec : r.audit) CHECK(rec.dump().find("amber anchor") == std::string::npos);
+  }
+  {  // a wrong phrase
+    Fake f;
+    f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "PowerShell", kRecursiveDelete), expect("control_response"), result_ok()})));
+    Rig r;
+    r.replies = {std::string("yes please"), std::string("sure do it")};
+    Brain b(f.config(), r.gate, nullptr);
+    ask_once(b);
+    CHECK(f.decision("cli_1")["permissionDecision"] == "deny");
+  }
+}
+
+TEST_CASE("gate adapter: an exception inside the gate is a denial, with no tool input or exception text in the reason") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "Read", kReadOk), expect("control_response"), result_ok()})));
+  GateDeps d;
+  d.say = [](const std::string&) {};
+  d.listen = [](double) -> std::optional<std::string> { return std::nullopt; };
+  d.audit = [](const gate::Json&) {};
+  Json cfg = config_defaults();
+  auto thrower = std::make_shared<Throwing>(make_policy_context(cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody"), d);
+  Brain b(f.config(), thrower, nullptr);
+  ask_once(b);
+  const json dec = f.decision("cli_1");
+  CHECK(dec["permissionDecision"] == "deny");
+  const std::string reason = dec["permissionDecisionReason"];
+  CHECK(reason == kMsgGateError);
+  CHECK(reason.find("secret-token") == std::string::npos);
+  // called directly too
+  auto a = thrower->authorize("Read", kReadOk);
+  CHECK_FALSE(a.allow);
+  CHECK(a.message == kMsgGateError);
+}
+
+TEST_CASE("gate adapter: a failing audit write fails closed for calls that need a decision") {
+  GateDeps d;
+  std::vector<std::string> said;
+  d.say = [&](const std::string& t) { said.push_back(t); };
+  d.listen = [](double) -> std::optional<std::string> { return std::string("yes"); };
+  d.audit = [](const gate::Json&) { throw std::runtime_error("disk full"); };
+  Json cfg = config_defaults();
+  gate::PolicyContext ctx = make_policy_context(cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
+  ctx.profile = "strict";
+  ctx.extra_confirm_tools = {"Glob"};
+  GateAuthorizer g(ctx, d, 0.2);
+  CHECK_FALSE(g.authorize("Glob", kGlob).allow);
+}
+
+TEST_CASE("gate adapter: begin_turn, clear_grants and approved_hwnd are callable and safe on a fresh gate") {
+  Rig r;
+  r.gate->begin_turn();
+  r.gate->clear_grants();
+  CHECK_FALSE(r.gate->approved_hwnd("mcp__max__desktop_click", json{{"x", 1}}).has_value());
+}
+
+TEST_CASE("gate adapter: policy context comes from the config (profile, allow_security_changes, extra_confirm_tools)") {
+  Json cfg = config_defaults();
+  cfg["gate"]["profile"] = "strict";
+  cfg["gate"]["allow_security_changes"] = true;
+  cfg["gate"]["extra_confirm_tools"] = nlohmann::json::array({"WebFetch"});
+  auto c = make_policy_context(cfg, "C:\\m", "C:\\w");
+  CHECK(c.profile == "strict");
+  CHECK(c.allow_security_changes);
+  CHECK(c.extra_confirm_tools == std::vector<std::string>{"WebFetch"});
+  CHECK(c.max_root == "C:\\m");
+  CHECK(c.cwd == "C:\\w");
+  Json none = config_defaults();
+  none["gate"].erase("profile");
+  CHECK(make_policy_context(none, "C:\\m", "").profile == "relaxed");  // a missing key means relaxed, like Python
+  none["gate"]["profile"] = "bogus";
+  CHECK(make_policy_context(none, "C:\\m", "").profile == "strict");   // an unknown value means strict
+}
+
+// ------------------------------------------------------------------------------------------ key order (the CLI's order)
+
+namespace {
+/// Records the key order of every input the gate receives; always denies.
+struct KeyCapture final : GateAuthorizer {
+  using GateAuthorizer::GateAuthorizer;
+  std::vector<std::string> keys;
+  std::pair<bool, std::string> run_gate(const std::string&, const gate::Json& in) override {
+    keys.clear();
+    for (auto it = in.begin(); it != in.end(); ++it) keys.push_back(it.key());
+    return {false, "captured"};
+  }
+};
+
+/// Allows every call and asks for the home-folder pin (the session rewrites shell commands on top of it).
+struct AllowAndPin final : brain::Authorizer {
+  AuthDecision authorize(const std::string&, const nlohmann::ordered_json&) override { return AuthDecision{true, {}, std::nullopt}; }
+  std::string home_dir() const override { return "C:/w"; }
+};
+
+const char* const kUnsortedRequest =
+    R"({"type":"control_request","request_id":"cli_1","request":{"subtype":"hook_callback","callback_id":"hook_0",)"
+    R"("input":{"hook_event_name":"PreToolUse","tool_name":"PowerShell","tool_input":{"timeout":5000,"command":"Get-Date","description":"d","zeta":1,"alpha":2}},)"
+    R"("tool_use_id":"tu1"}})";
+const std::vector<std::string> kUnsortedKeys = {"timeout", "command", "description", "zeta", "alpha"};
+}  // namespace
+
+TEST_CASE("key order: the gate receives the tool input keys in the order the CLI sent them (not sorted)") {
+  GateDeps d;
+  d.say = [](const std::string&) {};
+  d.listen = [](double) -> std::optional<std::string> { return std::nullopt; };
+  d.audit = [](const gate::Json&) {};
+  const nlohmann::ordered_json in = nlohmann::ordered_json::parse(
+      R"({"timeout":5000,"command":"Get-Date","description":"d","zeta":1,"alpha":2})");
+  auto direct = std::make_shared<KeyCapture>(make_policy_context(config_defaults(), "C:\\m", "C:\\w"), d, 0.2);
+  CHECK_FALSE(direct->authorize("PowerShell", in).allow);
+  CHECK(direct->keys == kUnsortedKeys);
+
+  // through the session: the raw bytes of the control request are not re-sorted on the way to the gate
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), json{{"send_raw", kUnsortedRequest}}, expect("control_response"), result_ok()})));
+  auto viaCli = std::make_shared<KeyCapture>(make_policy_context(config_defaults(), "C:\\m", "C:\\w"), d, 0.2);
+  Brain b(f.config(), viaCli, nullptr);
+  ask_once(b);
+  CHECK(viaCli->keys == kUnsortedKeys);
+  CHECK(f.decision("cli_1")["permissionDecision"] == "deny");
+}
+
+TEST_CASE("key order: updatedInput for a shell call keeps the key order (the pin only changes the command)") {
+  Fake f;
+  f.set(cat(handshake(), json::array({expect("user"), json{{"send_raw", kUnsortedRequest}}, expect("control_response"), result_ok()})));
+  Brain b(f.config(), std::make_shared<AllowAndPin>(), nullptr);
+  ask_once(b);
+  std::ifstream in(f.log, std::ios::binary);
+  std::string all;  // the exact bytes the CLI received (the log keeps them in "raw")
+  for (std::string l; std::getline(in, l);) {
+    json j = json::parse(l, nullptr, false);
+    if (!j.is_discarded() && j.contains("raw") && j["raw"].is_string()) all += j["raw"].get<std::string>() + "\n";
+  }
+  CHECK(all.find(R"("updatedInput":{"timeout":5000,"command":"Set-Location -LiteralPath 'C:/w'; Get-Date","description":"d","zeta":1,"alpha":2})") !=
+        std::string::npos);
+}
+
+// ------------------------------------------------------------------------------------------ the wired path (relaxed profile, real gate)
+
+namespace {
+json assistant_text(const std::string& t) {
+  return send({{"type", "assistant"}, {"message", {{"content", json::array({{{"type", "text"}, {"text", t}}})}}}});
+}
+const json kDeleteDownload = {{"command", "Remove-Item 'C:\\Users\\nobody\\Downloads\\old.zip'"}};
+json run_one(Fake& f, Rig& r, const std::string& tool, json input) {
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", tool, std::move(input)), expect("control_response"), result_ok()})));
+  Brain b(f.config(), r.gate, nullptr);
+  b.ask("hi", [](const std::string&) {});
+  return f.decision("cli_1");
+}
+}  // namespace
+
+TEST_CASE("wired: an allowed shell call is pinned to the working folder (updatedInput) and asks nothing") {
+  Fake f;
+  Rig r(true, "relaxed");
+  const json d = run_one(f, r, "PowerShell", {{"command", "Get-Date"}});
+  CHECK(d["permissionDecision"] == "allow");
+  REQUIRE(d.contains("updatedInput"));
+  CHECK(d["updatedInput"]["command"].get<std::string>().rfind("Set-Location -LiteralPath", 0) == 0);
+  CHECK(r.said.empty());
+}
+
+TEST_CASE("wired: a delete asks aloud; 'no' and silence both refuse, 'yes' allows") {
+  for (int variant = 0; variant < 3; ++variant) {
+    Fake f;
+    Rig r(true, "relaxed");
+    if (variant == 0) r.replies = {std::string("no")};
+    if (variant == 2) r.replies = {std::string("yes")};
+    const json d = run_one(f, r, "PowerShell", kDeleteDownload);
+    REQUIRE_FALSE(r.said.empty());
+    CHECK(r.said[0].rfind("Security check.", 0) == 0);
+    CHECK(d["permissionDecision"] == (variant == 2 ? "allow" : "deny"));
+  }
+}
+
+TEST_CASE("wired: a vault read is denied without any prompt") {
+  Fake f;
+  Rig r(true, "relaxed");
+  const json d = run_one(f, r, "Read", kReadVault);
+  CHECK(d["permissionDecision"] == "deny");
+  CHECK(r.listen_timeouts.empty());  // nobody was asked
+  for (const auto& s : r.said) CHECK(s.find("Yes or no") == std::string::npos);
+}
+
+TEST_CASE("wired: a desktop tool call is routed through the gate and the approved window is found afterwards") {
+  Fake f;
+  Rig r(true, "relaxed");
+  gate::Fg fg;
+  fg.hwnd = 4242;
+  fg.process = "notepad.exe";
+  fg.title = "Untitled - Notepad";
+  fg.cls = "Notepad";
+  fg.pid = 99999;
+  r.fg = fg;
+  const json in = {{"text", "hello"}};
+  const json d = run_one(f, r, "mcp__max__desktop_type_text", in);
+  CHECK(d["permissionDecision"] == "allow");
+  auto h = r.gate->approved_hwnd("mcp__max__desktop_type_text", nlohmann::ordered_json::parse(in.dump()));
+  REQUIRE(h.has_value());
+  CHECK(*h == 4242);
+  CHECK_FALSE(r.gate->approved_hwnd("mcp__max__desktop_type_text", nlohmann::ordered_json::parse(in.dump())).has_value());  // consumed once
+}
+
+TEST_CASE("wired: UI click on 'Send' asks, on 'Bold' does not; an unresolved target is denied with advice") {
+  auto checker = [](const std::string& tool, const json& in) {
+    if (in.value("ref", "") == "gone") return UiCheckResult{UiCheckResult::Kind::Unresolved, "", ""};
+    max::desktop::UiElementInfo el;
+    el.name = in.value("name", "");
+    el.window_title = "Mail";
+    el.process = "mail.exe";
+    max::desktop::Foreground w;
+    w.title = el.window_title;
+    UiCheckResult r;
+    r.element = el.name;
+    r.window = "Mail";
+    switch (max::desktop::classify_ui_action(tool, el, w)) {
+      case max::desktop::UiActionRisk::Send: r.kind = UiCheckResult::Kind::Send; break;
+      case max::desktop::UiActionRisk::Delete: r.kind = UiCheckResult::Kind::Delete; break;
+      default: break;
+    }
+    return r;
+  };
+  {  // Send + yes
+    Fake f;
+    Rig r(true, "relaxed");
+    r.ui_check = checker;
+    r.replies = {std::string("yes")};
+    const json d = run_one(f, r, "mcp__max__desktop_ui_click", {{"name", "Send"}});
+    REQUIRE(r.said.size() == 1);
+    CHECK(r.said[0] == "Security check. I'm about to press Send in Mail. Yes or no?");
+    CHECK(r.chimes == std::vector<std::string>{"confirm"});
+    CHECK(d["permissionDecision"] == "allow");
+    CHECK(r.lock_held_at_say[0]);
+    REQUIRE_FALSE(r.audit.empty());
+    CHECK(r.audit.back()["rules"] == json::array({"UI-SEND"}));
+  }
+  for (int silent = 0; silent < 2; ++silent) {  // Send + no, Send + silence
+    Fake f;
+    Rig r(true, "relaxed");
+    r.ui_check = checker;
+    if (!silent) r.replies = {std::string("no")};
+    CHECK(run_one(f, r, "mcp__max__desktop_ui_click", {{"name", "Send"}})["permissionDecision"] == "deny");
+  }
+  {  // Bold: no question
+    Fake f;
+    Rig r(true, "relaxed");
+    r.ui_check = checker;
+    CHECK(run_one(f, r, "mcp__max__desktop_ui_click", {{"name", "Bold"}})["permissionDecision"] == "allow");
+    CHECK(r.said.empty());
+    CHECK(r.listen_timeouts.empty());
+  }
+  {  // unresolved
+    Fake f;
+    Rig r(true, "relaxed");
+    r.ui_check = checker;
+    const json d = run_one(f, r, "mcp__max__desktop_ui_click", {{"ref", "gone"}});
+    CHECK(d["permissionDecision"] == "deny");
+    CHECK(d["permissionDecisionReason"].get<std::string>().find("desktop_ui_tree") != std::string::npos);
+    CHECK(r.said.empty());
+  }
+}
+
+TEST_CASE("wired: model speech never overlaps a gate prompt (held until the dialogue is over)") {
+  Fake f;
+  Rig r(true, "relaxed");
+  r.listen_delay_ms = 400;
+  r.replies = {std::string("yes")};
+  f.set(cat(handshake(), json::array({expect("user"), hook_request("cli_1", "PowerShell", kDeleteDownload), assistant_text("All done now."),
+                                      expect("control_response"), result_ok()})));
+  Brain b(f.config(), r.gate, nullptr);
+  b.ask("hi", [&](const std::string&) {
+    std::lock_guard lk(r.mu);
+    r.events.push_back("model");
+  });
+  std::lock_guard lk(r.mu);
+  auto at = [&](const char* e) { return std::find(r.events.begin(), r.events.end(), e) - r.events.begin(); };
+  REQUIRE(at("model") < static_cast<long>(r.events.size()));
+  REQUIRE(at("listen_end") < static_cast<long>(r.events.size()));
+  CHECK(at("model") > at("listen_end"));
+}
+
+TEST_CASE("wired: an unreadable control request (lone-surrogate escape) is answered with an error, never judged or left hanging") {
+  Fake f;
+  const char* raw =
+      R"({"type":"control_request","request_id":"cli_9","request":{"subtype":"hook_callback","callback_id":"hook_0","input":{"tool_name":"PowerShell","tool_input":{"command":"\ud800"}}}})";
+  f.set(cat(handshake(), json::array({expect("user"), json{{"send_raw", raw}}, expect("control_response"), result_ok()})));
+  Rig r(true, "relaxed");
+  Brain b(f.config(), r.gate, nullptr);
+  ask_once(b);
+  const json resp = f.response_for("cli_9");
+  REQUIRE_FALSE(resp.is_null());
+  CHECK(resp["subtype"] == "error");
+  CHECK(r.audit.empty());
+}
+
+TEST_CASE("protected paths: the config root, the executable's folder (exe, DLLs, models, config) and the vault folders are guarded") {
+  const std::string root = "C:\\Users\\nobody\\cfg", exe = "C:\\Users\\nobody\\apps\\max";
+  Json cfg = config_defaults();
+  gate::PolicyContext ctx = make_policy_context(cfg, root, "C:\\Users\\nobody", {exe});
+  ctx.home = "C:\\Users\\nobody";
+  CHECK(ctx.self_roots == std::vector<std::string>{exe});
+  auto verdict = [&](const std::string& tool, const std::string& path) {
+    return gate::assess(tool, gate::Json::object({{"file_path", path}}), ctx).decision;
+  };
+  for (const std::string& p : {exe + "\\max.exe", exe + "\\MaxApp.exe", exe + "\\onnxruntime.dll", exe + "\\config.toml", root + "\\config.toml"})
+    CHECK(verdict("Write", p) == gate::Decision::Deny);
+  for (const std::string& p : {exe + "\\data\\vault.key", exe + "\\data\\core.mem", root + "\\data\\vault.key", root + "\\data\\secrets.mem"}) {
+    CHECK(verdict("Read", p) == gate::Decision::Deny);
+    CHECK(verdict("Write", p) == gate::Decision::Deny);
+  }
+  const auto roots = protected_program_roots(fs::path(L"C:\\Users\\nobody\\apps\\max"), fs::path(L"C:\\Users\\nobody\\max-py"), "C:\\Users\\nobody");
+  CHECK(roots.size() == 2);
+  CHECK(protected_program_roots(fs::path(L"C:\\"), {}, "C:\\Users\\nobody").empty());
+  CHECK(protected_program_roots(fs::path(L"C:\\Users\\nobody"), {}, "C:\\Users\\nobody").empty());
+  CHECK(protected_program_roots(fs::path(L"C:\\Users"), {}, "C:\\Users\\nobody").empty());
+}
+
+// ------------------------------------------------------------------------------------------ end-to-end test findings
+
+TEST_CASE("gate adapter: the app's policy context hides Max's own audit.log / max.log and the refusal never mentions Python") {
+  Rig r(true, "relaxed");
+  CHECK(make_policy_context(config_defaults(), "C:\\m", "C:\\w").deny_audit_read);
+  for (const char* f : {"audit.log", "max.log", "ask.token", "unlock.dpapi", "core.mem"}) {
+    CAPTURE(f);
+    auto d = r.gate->authorize("Read", json{{"file_path", std::string("C:\\Users\\nobody\\max\\data\\") + f}});
+    CHECK_FALSE(d.allow);
+  }
+  CHECK_FALSE(r.gate->authorize("PowerShell", json{{"command", "Get-Content C:\\Users\\nobody\\max\\data\\audit.log"}}).allow);
+  // a write into Max's own program folder is refused; neither the spoken line nor the message says "Python"
+  r.said.clear();
+  auto d = r.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}});
+  CHECK_FALSE(d.allow);
+  for (const auto& s : r.said) CHECK(s.find("Python") == std::string::npos);
+  CHECK(d.message.find("Python") == std::string::npos);
+  REQUIRE_FALSE(r.said.empty());
+  CHECK(r.said.back().find("Max's own program files") != std::string::npos);
+}
+
+TEST_CASE("gate adapter: only the gate's fixed wording loses 'or Python'; a model-chosen path or name is read out untouched") {
+  Rig r(true, "relaxed");
+  CHECK(make_policy_context(config_defaults(), "C:\\m", "C:\\w").deny_data_reach);
+  r.said.clear();
+  Rig strict;  // the strict profile asks before writing and reads the path out
+  auto d0 = strict.gate->authorize("PowerShell", json{{"command", "Remove-Item 'C:\\Users\\nobody\\Documents\\x or Python.txt'"}});
+  r.said = strict.said;
+  (void)d0;
+  bool spoke_name = false;
+  for (const auto& s : r.said) {
+    INFO(s);
+    spoke_name = spoke_name || s.find("x or python.txt") != std::string::npos;
+  }
+  CHECK(spoke_name);
+  r.said.clear();
+  auto d = r.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}});
+  CHECK_FALSE(d.allow);
+  for (const auto& s : r.said) CHECK(s.find("Python") == std::string::npos);
+}
+
+TEST_CASE("gate adapter: a WebFetch taints the session and the next audit record says tainted") {
+  Rig r(true, "relaxed");
+  CHECK(r.gate->authorize("WebFetch", json{{"url", "https://example.com"}, {"prompt", "summarise"}}).allow);
+  REQUIRE_FALSE(r.audit.empty());
+  CHECK(r.audit.back()["tainted"] == false);  // the record of the fetch itself is the state BEFORE the call
+  CHECK(r.gate->authorize("PowerShell", json{{"command", "echo hi > C:\\Users\\nobody\\note.txt"}}).allow);
+  CHECK(r.audit.back()["tainted"] == true);
+  r.gate->begin_turn();  // the next owner request starts clean (SECURITY_POLICY_V2 section 4)
+  CHECK(r.gate->authorize("PowerShell", json{{"command", "echo hi > C:\\Users\\nobody\\note.txt"}}).allow);
+  CHECK(r.audit.back()["tainted"] == false);
+}

@@ -1,0 +1,31 @@
+{
+ "rows": 11560,
+ "by_function": {
+  "cp_casefold_diff": 1,
+  "cp_isprintable": 1,
+  "cp_isspace": 1,
+  "cp_lower_diff": 1,
+  "cp_nfkc_diff": 1,
+  "cp_re_d": 1,
+  "cp_re_s": 1,
+  "cp_re_w": 1,
+  "difflib_ratio": 8216,
+  "fnmatchcase": 1218,
+  "ipaddress_private": 55,
+  "isprintable": 34,
+  "json_dumps_sorted": 25,
+  "nfkc": 360,
+  "ntpath_dirname": 172,
+  "ntpath_join": 860,
+  "ntpath_normpath": 172,
+  "ntpath_splitdrive": 172,
+  "re_i_match": 29,
+  "split": 34,
+  "str_casefold": 34,
+  "str_lower": 34,
+  "str_upper": 34,
+  "strip": 34,
+  "unquote": 21,
+  "urlsplit": 48
+ }
+}

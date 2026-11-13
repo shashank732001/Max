@@ -1,0 +1,448 @@
+{
+"registered":[
+"hunter2hunter2",
+"sh0rt"
+],
+"cases":[
+{
+"text":"plain text with nothing secret",
+"registered":true,
+"out":"plain text with nothing secret"
+},
+{
+"text":"my password is hunter2 ok",
+"registered":true,
+"out":"my password [REDACTED]"
+},
+{
+"text":"the PIN is 4821",
+"registered":true,
+"out":"the PIN [REDACTED]"
+},
+{
+"text":"api key: sk-abcdefghijklmnop1234",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"Authorization: Bearer abcdefghijklmnopqrstuv",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"xi-api-key=abcdef123456",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"token = abc123",
+"registered":true,
+"out":"token [REDACTED]"
+},
+{
+"text":"secret to the vault is open sesame",
+"registered":true,
+"out":"secret [REDACTED]"
+},
+{
+"text":"curl -H 'x-api-key: AAAAAAAAAAAAAAAAAAAA' https://x.y",
+"registered":true,
+"out":"curl -H '[REDACTED] https://x.y"
+},
+{
+"text":"Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"Connect-AzAccount -password hunter2hunter2",
+"registered":true,
+"out":"Connect-AzAccount [REDACTED]"
+},
+{
+"text":"ConvertTo-SecureString -String abc123 -AsPlainText",
+"registered":true,
+"out":"[REDACTED] -AsPlainText"
+},
+{
+"text":"ConvertTo-SecureString abc123",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"https://user:pass123@example.com/path",
+"registered":true,
+"out":"https://[REDACTED]@example.com/path"
+},
+{
+"text":"ftp://bob:s3cret@host/",
+"registered":true,
+"out":"ftp://[REDACTED]@host/"
+},
+{
+"text":"card 4111 1111 1111 1111 expires",
+"registered":true,
+"out":"card [REDACTED]expires"
+},
+{
+"text":"4111-1111-1111-1111",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"d41d8cd98f00b204e9800998ecf8427e",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"QWxhZGRpbjpvcGVuIHNlc2FtZQQWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"pk_live_abcdefghijklmnopqrstu",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"sk-ant-api03-abcdefghijklmnopqrstuvwx",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"Password: Correct-Horse equals fine",
+"registered":true,
+"out":"Password [REDACTED]"
+},
+{
+"text":"my passcode was 123456 yesterday.",
+"registered":true,
+"out":"my passcode [REDACTED]."
+},
+{
+"text":"cvv is 123",
+"registered":true,
+"out":"cvv [REDACTED]"
+},
+{
+"text":"security code: 998",
+"registered":true,
+"out":"security code [REDACTED]"
+},
+{
+"text":"what is the token for the build? the token is abc",
+"registered":true,
+"out":"what is the token for the build? the token [REDACTED]"
+},
+{
+"text":"no secret here, just words and numbers 12345 and 6789",
+"registered":true,
+"out":"no secret here, just words and numbers 12345 and 6789"
+},
+{
+"text":"Hunter2Hunter2 appears in this line",
+"registered":true,
+"out":"[REDACTED] appears in this line"
+},
+{
+"text":"the registered thing is HUNTER2hunter2 inside",
+"registered":true,
+"out":"the registered thing is [REDACTED] inside"
+},
+{
+"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+"registered":true,
+"out":"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+},
+{
+"text":"password is yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+"registered":true,
+"out":"password [REDACTED]yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+},
+{
+"text":"Éclair password: pässwörd ünïcode ok",
+"registered":true,
+"out":"Éclair password [REDACTED]"
+},
+{
+"text":"tab\tseparated password=abc\tmore",
+"registered":true,
+"out":"tab\tseparated password [REDACTED]"
+},
+{
+"text":"pin number: 9999. then more",
+"registered":true,
+"out":"pin number [REDACTED]. then more"
+},
+{
+"text":"API-KEY: abc",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"api_key=abc",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"apikey = abc",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"authorization: basic dXNlcjpwYXNz",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"proxy-authorization: Bearer abc.def.ghi",
+"registered":true,
+"out":"[REDACTED]"
+},
+{
+"text":"line one\nline two password is zzz\nline three",
+"registered":true,
+"out":"line one\nline two password [REDACTED]\nline three"
+},
+{
+"text":"plain text with nothing secret",
+"registered":false,
+"out":"plain text with nothing secret"
+},
+{
+"text":"my password is hunter2 ok",
+"registered":false,
+"out":"my password [REDACTED]"
+},
+{
+"text":"the PIN is 4821",
+"registered":false,
+"out":"the PIN [REDACTED]"
+},
+{
+"text":"api key: sk-abcdefghijklmnop1234",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"Authorization: Bearer abcdefghijklmnopqrstuv",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"xi-api-key=abcdef123456",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"token = abc123",
+"registered":false,
+"out":"token [REDACTED]"
+},
+{
+"text":"secret to the vault is open sesame",
+"registered":false,
+"out":"secret [REDACTED]"
+},
+{
+"text":"curl -H 'x-api-key: AAAAAAAAAAAAAAAAAAAA' https://x.y",
+"registered":false,
+"out":"curl -H '[REDACTED] https://x.y"
+},
+{
+"text":"Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"Connect-AzAccount -password hunter2hunter2",
+"registered":false,
+"out":"Connect-AzAccount [REDACTED]"
+},
+{
+"text":"ConvertTo-SecureString -String abc123 -AsPlainText",
+"registered":false,
+"out":"[REDACTED] -AsPlainText"
+},
+{
+"text":"ConvertTo-SecureString abc123",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"https://user:pass123@example.com/path",
+"registered":false,
+"out":"https://[REDACTED]@example.com/path"
+},
+{
+"text":"ftp://bob:s3cret@host/",
+"registered":false,
+"out":"ftp://[REDACTED]@host/"
+},
+{
+"text":"card 4111 1111 1111 1111 expires",
+"registered":false,
+"out":"card [REDACTED]expires"
+},
+{
+"text":"4111-1111-1111-1111",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"d41d8cd98f00b204e9800998ecf8427e",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"QWxhZGRpbjpvcGVuIHNlc2FtZQQWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"pk_live_abcdefghijklmnopqrstu",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"sk-ant-api03-abcdefghijklmnopqrstuvwx",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"Password: Correct-Horse equals fine",
+"registered":false,
+"out":"Password [REDACTED]"
+},
+{
+"text":"my passcode was 123456 yesterday.",
+"registered":false,
+"out":"my passcode [REDACTED]."
+},
+{
+"text":"cvv is 123",
+"registered":false,
+"out":"cvv [REDACTED]"
+},
+{
+"text":"security code: 998",
+"registered":false,
+"out":"security code [REDACTED]"
+},
+{
+"text":"what is the token for the build? the token is abc",
+"registered":false,
+"out":"what is the token for the build? the token [REDACTED]"
+},
+{
+"text":"no secret here, just words and numbers 12345 and 6789",
+"registered":false,
+"out":"no secret here, just words and numbers 12345 and 6789"
+},
+{
+"text":"Hunter2Hunter2 appears in this line",
+"registered":false,
+"out":"Hunter2Hunter2 appears in this line"
+},
+{
+"text":"the registered thing is HUNTER2hunter2 inside",
+"registered":false,
+"out":"the registered thing is HUNTER2hunter2 inside"
+},
+{
+"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+"registered":false,
+"out":"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+},
+{
+"text":"password is yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+"registered":false,
+"out":"password [REDACTED]yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+},
+{
+"text":"Éclair password: pässwörd ünïcode ok",
+"registered":false,
+"out":"Éclair password [REDACTED]"
+},
+{
+"text":"tab\tseparated password=abc\tmore",
+"registered":false,
+"out":"tab\tseparated password [REDACTED]"
+},
+{
+"text":"pin number: 9999. then more",
+"registered":false,
+"out":"pin number [REDACTED]. then more"
+},
+{
+"text":"API-KEY: abc",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"api_key=abc",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"apikey = abc",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"authorization: basic dXNlcjpwYXNz",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"proxy-authorization: Bearer abc.def.ghi",
+"registered":false,
+"out":"[REDACTED]"
+},
+{
+"text":"line one\nline two password is zzz\nline three",
+"registered":false,
+"out":"line one\nline two password [REDACTED]\nline three"
+}
+]
+}

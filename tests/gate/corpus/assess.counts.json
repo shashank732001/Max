@@ -1,0 +1,12 @@
+{
+ "assess_rows": 47507,
+ "hits_rows": 5560,
+ "by_source": {
+  "harvest/test_riskgate.py": 2512,
+  "harvest/test_riskgate_hardening.py": 660,
+  "harvest/test_riskgate_relaxed.py": 2110,
+  "harvest/test_riskgate_ruling.py": 238,
+  "harvest/test_riskgate_sweep.py": 40,
+  "variant": 41947
+ }
+}

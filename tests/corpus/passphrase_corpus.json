@@ -1,0 +1,580 @@
+{
+"cases":[
+{
+"pw":"",
+"dpapi":true,
+"reasons":[
+"too short: use at least 8 characters",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)"
+]
+},
+{
+"pw":"",
+"dpapi":false,
+"reasons":[
+"too short: use at least 8 characters",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)"
+]
+},
+{
+"pw":"short",
+"dpapi":true,
+"reasons":[
+"too short: use at least 8 characters",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)"
+]
+},
+{
+"pw":"short",
+"dpapi":false,
+"reasons":[
+"too short: use at least 8 characters",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)"
+]
+},
+{
+"pw":"12345678",
+"dpapi":true,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"12345678",
+"dpapi":false,
+"reasons":[
+"a number-only passphrase needs at least 10 digits",
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"1234567",
+"dpapi":true,
+"reasons":[
+"too short: use at least 8 characters",
+"a number-only passphrase needs at least 8 digits",
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"1234567",
+"dpapi":false,
+"reasons":[
+"too short: use at least 8 characters",
+"a number-only passphrase needs at least 10 digits",
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"0000000000",
+"dpapi":true,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"0000000000",
+"dpapi":false,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abcdefgh",
+"dpapi":true,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"abcdefgh",
+"dpapi":false,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"abcdefghij",
+"dpapi":true,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"abcdefghij",
+"dpapi":false,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"password",
+"dpapi":true,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"password",
+"dpapi":false,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"Password",
+"dpapi":true,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"Password",
+"dpapi":false,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"passw0rd",
+"dpapi":true,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"passw0rd",
+"dpapi":false,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"iloveyou",
+"dpapi":true,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"iloveyou",
+"dpapi":false,
+"reasons":[
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"that passphrase is too common"
+]
+},
+{
+"pw":"correct horse battery staple",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"correct horse battery staple",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"aaaaaaaaaa",
+"dpapi":true,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"aaaaaaaaaa",
+"dpapi":false,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abababababab",
+"dpapi":true,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abababababab",
+"dpapi":false,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abcabcabcabc",
+"dpapi":true,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abcabcabcabc",
+"dpapi":false,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abcdabcdabcd",
+"dpapi":true,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"abcdabcdabcd",
+"dpapi":false,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"9876543210",
+"dpapi":true,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"9876543210",
+"dpapi":false,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"12341234",
+"dpapi":true,
+"reasons":[
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"12341234",
+"dpapi":false,
+"reasons":[
+"a number-only passphrase needs at least 10 digits",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"1q2w3e4r5t",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"1q2w3e4r5t",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"heymaxheymax",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"heymaxheymax",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"Maxmaxmaxmax",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"Maxmaxmaxmax",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"héllo wörld pass",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"héllo wörld pass",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"café café café",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"café café café",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"😀😀😀😀😀😀😀😀",
+"dpapi":true,
+"reasons":[
+"all one character",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"😀😀😀😀😀😀😀😀",
+"dpapi":false,
+"reasons":[
+"all one character",
+"use at least 10 characters (or an all-digit PIN of 8+ digits)",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"😀😁😂😃😄😅😆😇😈😉",
+"dpapi":true,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"😀😁😂😃😄😅😆😇😈😉",
+"dpapi":false,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"dpapi":true,
+"reasons":[
+"too long: at most 256 characters",
+"all one character"
+]
+},
+{
+"pw":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"dpapi":false,
+"reasons":[
+"too long: at most 256 characters",
+"all one character"
+]
+},
+{
+"pw":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"dpapi":true,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"dpapi":false,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+"dpapi":true,
+"reasons":[
+"too long: at most 256 characters",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+"dpapi":false,
+"reasons":[
+"too long: at most 256 characters",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"a b c d e f g h i j",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"a b c d e f g h i j",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"٠١٢٣٤٥٦٧٨٩",
+"dpapi":true,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"٠١٢٣٤٥٦٧٨٩",
+"dpapi":false,
+"reasons":[
+"runs like 12345678 or abcdefgh are not allowed"
+]
+},
+{
+"pw":"12345678901",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"12345678901",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"11111111",
+"dpapi":true,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"11111111",
+"dpapi":false,
+"reasons":[
+"all one character",
+"a number-only passphrase needs at least 10 digits",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"13579135",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"13579135",
+"dpapi":false,
+"reasons":[
+"a number-only passphrase needs at least 10 digits"
+]
+},
+{
+"pw":"AdministratoR",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"AdministratoR",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"letmein123",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"letmein123",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"qwertyuiop",
+"dpapi":true,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"qwertyuiop",
+"dpapi":false,
+"reasons":[
+"that passphrase is too common"
+]
+},
+{
+"pw":"Tr0ub4dor&3",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"Tr0ub4dor&3",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"the quick brown fox",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"the quick brown fox",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"99999999",
+"dpapi":true,
+"reasons":[
+"all one character",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"99999999",
+"dpapi":false,
+"reasons":[
+"all one character",
+"a number-only passphrase needs at least 10 digits",
+"a short block repeated over and over is not allowed"
+]
+},
+{
+"pw":"1234567890",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"1234567890",
+"dpapi":false,
+"reasons":[]
+},
+{
+"pw":"2468246824",
+"dpapi":true,
+"reasons":[]
+},
+{
+"pw":"2468246824",
+"dpapi":false,
+"reasons":[]
+}
+]
+}

@@ -1,0 +1,158 @@
+{
+ "regress_rows": 353,
+ "regress_traces": 87,
+ "fuzz_rows": 1097,
+ "fuzz_traces": 26,
+ "sample_by_family": {
+  "answers": 10,
+  "bash": 30,
+  "cmd": 30,
+  "corpus_mut": 120,
+  "corpus_wrap": 60,
+  "desktop": 60,
+  "dialogue": 12,
+  "huge": 0,
+  "mcp": 60,
+  "paths": 80,
+  "paths_shell": 80,
+  "realroot": 6,
+  "regex": 1,
+  "repr": 30,
+  "rules": 100,
+  "shell": 120,
+  "shell_known": 100,
+  "structure": 50,
+  "taint": 4,
+  "unicode": 80,
+  "unicode_words": 30,
+  "urls": 60,
+  "bulk": {
+   "answers": {
+    "rows": 5000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 5000
+   },
+   "bash": {
+    "rows": 15000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 15000
+   },
+   "cmd": {
+    "rows": 15000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 15000
+   },
+   "corpus_mut": {
+    "rows": 60000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 60000
+   },
+   "corpus_wrap": {
+    "rows": 30000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 30000
+   },
+   "desktop": {
+    "rows": 30000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 30000
+   },
+   "dialogue": {
+    "rows": 6000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 6000
+   },
+   "mcp": {
+    "rows": 30000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 30000
+   },
+   "paths": {
+    "rows": 40000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 40000
+   },
+   "paths_shell": {
+    "rows": 40000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 40000
+   },
+   "realroot": {
+    "rows": 3000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 3000
+   },
+   "regex": {
+    "rows": 800,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 800
+   },
+   "repr": {
+    "rows": 15000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 15000
+   },
+   "rules": {
+    "rows": 50000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 50000
+   },
+   "shell": {
+    "rows": 60000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 60000
+   },
+   "shell_known": {
+    "rows": 50000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 50000
+   },
+   "structure": {
+    "rows": 25000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 25000
+   },
+   "taint": {
+    "rows": 2000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 2000
+   },
+   "unicode": {
+    "rows": 40000,
+    "disagreements": 3,
+    "seed": 11,
+    "n": 40000
+   },
+   "unicode_words": {
+    "rows": 15000,
+    "disagreements": 0,
+    "seed": 11,
+    "n": 15000
+   },
+   "urls": {
+    "rows": 30000,
+    "disagreements": 1,
+    "seed": 11,
+    "n": 30000
+   }
+  }
+ }
+}

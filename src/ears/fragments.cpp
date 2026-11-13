@@ -1,0 +1,93 @@
+#include "ears/fragments.hpp"
+
+#include <regex>
+#include <set>
+#include <sstream>
+#include <vector>
+
+namespace max::ears {
+
+namespace {
+const std::set<std::string>& stop_words() {
+  static const std::set<std::string> s = {"stop", "wait", "hold on", "hang on", "hold up", "one second", "one sec",
+                                          "stop talking", "be quiet", "quiet", "enough", "pause", "shush"};
+  return s;
+}
+const std::set<std::string>& short_reply_ok() {
+  static const std::set<std::string> s = [] {
+    std::set<std::string> r;
+    std::istringstream in(
+        "yes no yeah yep yup nope ok okay sure stop wait please thanks thank more again next back continue go louder "
+        "quieter why how what who when where really right correct exactly cancel repeat skip pause resume play open "
+        "close help show tell read call send search find start turn set and also now then so but");
+    for (std::string w; in >> w;) r.insert(w);
+    return r;
+  }();
+  return s;
+}
+const std::set<std::string>& filler_sounds() {
+  static const std::set<std::string> s = {"uh", "um", "er", "eh", "hm", "hmm", "mm", "mhm", "oh", "ah", "huh"};
+  return s;
+}
+
+std::vector<std::string> split_words(const std::string& s) {
+  std::vector<std::string> out;
+  std::istringstream in(s);
+  for (std::string w; in >> w;) out.push_back(w);
+  return out;
+}
+}  // namespace
+
+std::string normalise_heard(std::string_view text) {
+  std::string t(text);
+  // U+2019 (right single quote) -> '
+  for (size_t p = 0; (p = t.find("\xE2\x80\x99", p)) != std::string::npos;) t.replace(p, 3, "'");
+  std::string s;
+  for (unsigned char c : t) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+    const bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'';
+    s.push_back(keep ? static_cast<char>(c) : ' ');
+  }
+  std::string out;
+  bool space = true;
+  for (char c : s) {
+    if (c == ' ') {
+      if (!space) out.push_back(' ');
+      space = true;
+    } else {
+      out.push_back(c);
+      space = false;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  for (const char* prefix : {"hey max ", "okay max ", "ok max "}) {
+    const std::string p(prefix);
+    if (out.compare(0, p.size(), p) == 0) out = out.substr(p.size());  // in turn, like the Python loop
+  }
+  return out;
+}
+
+bool is_stop_word(std::string_view text) {
+  std::string s = normalise_heard(text);
+  static const std::regex lead(R"(^(please )?(max )?)");
+  static const std::regex tail(R"(( please| max)$)");
+  s = std::regex_replace(s, lead, "");
+  s = std::regex_replace(s, tail, "");
+  return stop_words().count(s) > 0;
+}
+
+bool is_side_talk(std::string_view text) {
+  const auto words = split_words(normalise_heard(text));
+  if (words.empty()) return true;
+  for (const auto& w : words)
+    if (w == "max") return false;
+  bool all_filler = true;
+  for (const auto& w : words) all_filler = all_filler && filler_sounds().count(w) > 0;
+  if (all_filler) return true;
+  if (words.size() > 2) return false;
+  for (const auto& w : words)
+    if (short_reply_ok().count(w)) return false;
+  return true;
+}
+
+}  // namespace max::ears

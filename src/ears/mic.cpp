@@ -1,0 +1,223 @@
+#include "ears/mic.hpp"
+
+#include <algorithm>
+#include <chrono>
+
+#include "audio/resampler.hpp"
+#include "audio/wav.hpp"
+#include "core/log.hpp"
+#include "core/util.hpp"
+
+namespace max::ears {
+
+// ------------------------------------------------------------------------------------------ FileSource
+
+FileSource::FileSource(std::vector<FileSegment> segments, double tail_s) {
+  size_t total = 0;
+  for (const auto& s : segments)
+    total = std::max(total, static_cast<size_t>(std::max(0.0, s.at_s) * kRate) + s.samples.size());
+  total += static_cast<size_t>(std::max(0.0, tail_s) * kRate);
+  timeline_.assign(total, 0.0f);
+  for (const auto& s : segments) {
+    const size_t at = static_cast<size_t>(std::max(0.0, s.at_s) * kRate);
+    std::copy(s.samples.begin(), s.samples.end(), timeline_.begin() + static_cast<std::ptrdiff_t>(at));
+  }
+}
+
+bool FileSource::start(std::string&) {
+  produced_ = 0;
+  t0_ = monotonic_seconds();
+  return true;
+}
+
+size_t FileSource::read(float* out, size_t n) {
+  const double t0 = t0_.load();
+  if (t0 <= 0) return 0;
+  const size_t due = static_cast<size_t>(std::max(0.0, (monotonic_seconds() - t0) * kRate));
+  const size_t have = produced_.load();
+  if (due <= have) return 0;
+  const size_t take = std::min(n, due - have);
+  for (size_t i = 0; i < take; ++i) {
+    const size_t pos = have + i;
+    out[i] = pos < timeline_.size() ? timeline_[pos] : 0.0f;
+  }
+  produced_ = have + take;
+  return take;
+}
+
+size_t FileSource::backlog() const {
+  const double t0 = t0_.load();
+  if (t0 <= 0) return 0;
+  const size_t due = static_cast<size_t>(std::max(0.0, (monotonic_seconds() - t0) * kRate));
+  const size_t have = produced_.load();
+  return due > have ? due - have : 0;
+}
+
+std::unique_ptr<FileSource> make_file_source(const std::vector<std::pair<double, std::string>>& script) {
+  std::vector<FileSegment> segs;
+  for (const auto& [at, path] : script) {
+    audio::WavData w = audio::read_wav(std::filesystem::path(widen(path)));
+    FileSegment s;
+    s.at_s = at;
+    s.samples = w.sample_rate == kRate ? std::move(w.mono) : audio::resample(w.mono, w.sample_rate, kRate);
+    segs.push_back(std::move(s));
+  }
+  return std::make_unique<FileSource>(std::move(segs), 2.0);
+}
+
+// ------------------------------------------------------------------------------------------ MicStream
+
+MicStream::MicStream(std::unique_ptr<IFrameSource> source, size_t max_frames, double guard_ms, Clock clock)
+    : clock_(clock ? std::move(clock) : Clock(monotonic_seconds)),
+      source_(std::move(source)),
+      max_frames_(std::max<size_t>(1, max_frames)),
+      guard_s_(std::max(0.0, guard_ms) / 1000.0) {}
+
+MicStream::~MicStream() { stop(); }
+
+std::unique_ptr<MicStream> MicStream::from_config(const Json& cfg, std::unique_ptr<IFrameSource> source_override) {
+  Json a = section(cfg, "audio");
+  std::string device = a.value("input_device", std::string());
+  size_t frames = static_cast<size_t>(a.value("queue_frames", 400));
+  double guard = a.value("resume_guard_ms", 250.0);
+  bool bad = false;
+  const EchoMode mode = parse_echo_mode(a.value("echo_cancel", std::string("auto")), &bad);
+  if (bad) log_warn("ears", "[audio] echo_cancel is not auto, system, gate or off; using auto");
+  if (source_override) return std::make_unique<MicStream>(std::move(source_override), frames, guard);
+  audio::CaptureOptions opts;
+  opts.communications = mode == EchoMode::Auto || mode == EchoMode::System;
+  opts.system_echo_reference = opts.communications;
+  auto mic = std::make_unique<MicStream>(std::make_unique<WasapiSource>(device, opts), frames, guard);
+  mic->configure_echo(mode, EchoGateConfig::from_config(cfg));
+  return mic;
+}
+
+void MicStream::configure_echo(EchoMode mode, EchoGateConfig cfg) {
+  echo_mode_ = mode;
+  echo_cfg_ = cfg;
+}
+
+std::string MicStream::echo_status() const {
+  std::string s = std::string("echo_cancel ") + echo_mode_name(echo_mode_);
+  if (source_ && (echo_mode_ == EchoMode::Auto || echo_mode_ == EchoMode::System))
+    s += source_->system_aec_active() ? "; system AEC active" : "; system AEC not active";
+  s += (gate_ && gate_->active()) ? "; gate on (" + gate_->status() + ")" : std::string("; gate off");
+  if (!echo_note_.empty()) s += "; " + echo_note_;
+  return s;
+}
+
+void MicStream::start() {
+  if (started_.load()) return;
+  if (source_) {
+    std::string err;
+    if (!source_->start(err)) throw MicError("cannot open microphone: " + err);
+    // Layer 2: the loopback gate.  Plain microphone when it is off, or when it cannot start (one line, never an error).
+    const bool system_ok = source_->system_aec_active();
+    const bool want_gate = echo_mode_ == EchoMode::Gate || echo_mode_ == EchoMode::Auto || (echo_mode_ == EchoMode::System && !system_ok);
+    if (echo_mode_ == EchoMode::System && !system_ok) echo_note_ = "system AEC not active, gate used instead";
+    if (want_gate) {
+      gate_ = std::make_unique<EchoGate>(echo_cfg_);
+      std::string gerr;
+      if (!gate_->start(gerr)) {
+        log_warn("ears", "echo gate unavailable ({}); using the plain microphone", gerr);
+        gate_.reset();
+        echo_note_ = echo_note_.empty() ? "gate unavailable" : echo_note_ + "; gate unavailable";
+      } else {
+        log_info("ears", "echo gate on (margin {:.0f} dB)", echo_cfg_.margin_db);
+      }
+    }
+    stop_ = false;
+    thread_ = std::thread([this] { run(); });
+    log_info("ears", "microphone opened ({})", source_->description());
+  }
+  started_ = true;
+}
+
+void MicStream::stop() {
+  stop_ = true;
+  cv_.notify_all();
+  if (thread_.joinable()) thread_.join();
+  if (source_ && started_.load()) source_->stop();
+  if (gate_) gate_->stop();
+  started_ = false;
+}
+
+void MicStream::run() {
+  std::vector<float> buf(kFrame);
+  size_t filled = 0;
+  while (!stop_.load()) {
+    size_t got = source_->read(buf.data() + filled, kFrame - filled);
+    filled += got;
+    if (filled < kFrame) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+      continue;
+    }
+    filled = 0;
+    const double ts = clock_() - static_cast<double>(source_->backlog()) / kRate;
+    feed(buf.data(), ts);
+  }
+}
+
+void MicStream::feed(const float* frame, double ts) {
+  const double now = clock_();
+  if (paused_.load() || now < ignore_until_.load()) return;
+  Frame f;
+  f.samples.assign(frame, frame + kFrame);
+  if (gate_) gate_->apply(f.samples.data(), kFrame, ts);  // the speaker's own sound is silenced here
+  f.ts = ts;
+  push(std::move(f));
+}
+
+void MicStream::push(Frame f) {
+  {
+    std::lock_guard lk(mu_);
+    while (queue_.size() >= max_frames_) {
+      queue_.pop_front();
+      dropped_.fetch_add(1);
+    }
+    queue_.push_back(std::move(f));
+  }
+  cv_.notify_one();
+}
+
+std::optional<Frame> MicStream::read(double timeout_s) {
+  std::unique_lock lk(mu_);
+  if (!cv_.wait_for(lk, std::chrono::duration<double>(std::max(0.0, timeout_s)),
+                    [&] { return !queue_.empty() || stop_.load(); }))
+    return std::nullopt;
+  if (queue_.empty()) return std::nullopt;
+  Frame f = std::move(queue_.front());
+  queue_.pop_front();
+  return f;
+}
+
+void MicStream::flush() {
+  std::lock_guard lk(mu_);
+  queue_.clear();
+}
+
+void MicStream::pause() {
+  paused_ = true;
+  flush();
+}
+
+void MicStream::resume() {
+  flush();
+  ignore_until_ = clock_() + guard_s_;
+  paused_ = false;
+}
+
+void MicStream::monitor() {
+  flush();
+  ignore_until_ = 0.0;
+  paused_ = false;
+}
+
+void MicStream::mute_for(double seconds) {
+  const double until = clock_() + std::max(0.0, seconds);
+  double cur = ignore_until_.load();
+  while (cur < until && !ignore_until_.compare_exchange_weak(cur, until)) {
+  }
+}
+
+}  // namespace max::ears

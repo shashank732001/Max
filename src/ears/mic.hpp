@@ -1,0 +1,160 @@
+// maxears: the microphone layer of Max's ears (port of audio_io.MicStream).
+//
+// A frame source (WASAPI capture, or a WAV-fed fake for tests) is cut into 512-sample frames (32 ms at 16 kHz) by a
+// reader thread, stamped with a monotonic time (the END of the frame, like the Python MicStream) and put in a bounded
+// queue (oldest dropped on overflow).  While paused, frames are discarded.  After resume() the mic ignores audio for
+// `resume_guard_ms` so the tail of Max's own voice is not picked up.
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "audio/capture.hpp"
+#include "core/config.hpp"
+#include "ears/echo.hpp"
+
+namespace max::ears {
+
+inline constexpr size_t kFrame = audio::kFrameSamples;  // 512
+inline constexpr int kRate = audio::kSampleRate;        // 16000
+
+struct MicError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+/// A source of 16 kHz mono float samples that never blocks.
+class IFrameSource {
+ public:
+  virtual ~IFrameSource() = default;
+  virtual bool start(std::string& err) = 0;
+  virtual void stop() = 0;
+  /// Copy up to n samples that are ready now; returns how many (0 = none yet).
+  virtual size_t read(float* out, size_t n) = 0;
+  /// Samples captured but not yet read (the frame's end time is "now" minus this much audio).
+  virtual size_t backlog() const { return 0; }
+  virtual std::string description() const { return {}; }
+  /// True when Windows' own echo cancellation is confirmed active on this source (WASAPI capture only).
+  virtual bool system_aec_active() const { return false; }
+};
+
+/// The real microphone (WASAPI shared mode through maxaudio).
+class WasapiSource final : public IFrameSource {
+ public:
+  explicit WasapiSource(std::string device, audio::CaptureOptions opts = {}) : device_(std::move(device)) { cap_.set_options(opts); }
+  bool start(std::string& err) override { return cap_.start(device_, err); }
+  void stop() override { cap_.stop(); }
+  size_t read(float* out, size_t n) override { return cap_.read(out, n); }
+  size_t backlog() const override { return cap_.available(); }
+  std::string description() const override { return cap_.description(); }
+  bool system_aec_active() const override { return cap_.system_aec_active(); }
+  std::string aec_note() const { return cap_.aec_note(); }
+
+ private:
+  std::string device_;
+  audio::CaptureStream cap_;
+};
+
+/// One scripted piece of audio: `samples` (16 kHz mono) start `at_s` seconds after the source was started.
+struct FileSegment {
+  double at_s = 0;
+  std::vector<float> samples;
+};
+
+/// A "microphone" fed from WAV files, paced in real time like a device: silence until a segment starts, silence again
+/// after the last one.  Used by the tests and by the live verification (no human, no sound card input).
+class FileSource final : public IFrameSource {
+ public:
+  explicit FileSource(std::vector<FileSegment> segments, double tail_s = 0.0);
+  bool start(std::string& err) override;
+  void stop() override {}
+  size_t read(float* out, size_t n) override;
+  size_t backlog() const override;
+  std::string description() const override { return "file input"; }
+  /// Monotonic time at which the source was started (0 before start()).
+  double started_at() const { return t0_.load(); }
+
+ private:
+  std::vector<float> timeline_;
+  std::atomic<double> t0_{0.0};
+  std::atomic<size_t> produced_{0};
+};
+
+/// Read 16 kHz mono WAV files (any rate is resampled) into a FileSource script: "delay_s=path" entries.
+std::unique_ptr<FileSource> make_file_source(const std::vector<std::pair<double, std::string>>& script);
+
+struct Frame {
+  std::vector<float> samples;  // kFrame samples
+  double ts = 0;               // monotonic seconds at the END of the frame
+};
+
+class MicStream {
+ public:
+  using Clock = std::function<double()>;
+  /// `source` may be null (frames are then only pushed with push(), as in tests).
+  explicit MicStream(std::unique_ptr<IFrameSource> source, size_t max_frames = 400, double guard_ms = 250.0, Clock clock = {});
+  ~MicStream();
+  MicStream(const MicStream&) = delete;
+  MicStream& operator=(const MicStream&) = delete;
+
+  /// [audio] input_device, queue_frames, resume_guard_ms, echo_cancel, echo_margin_db.  With a source override (tests,
+  /// WAV-fed verification) no echo handling is set up.
+  static std::unique_ptr<MicStream> from_config(const Json& cfg, std::unique_ptr<IFrameSource> source_override = {});
+  /// Echo handling for this microphone (call before start()).  Auto / System: Windows' AEC is requested on the capture
+  /// stream (from_config); the gate runs when Gate or Auto, or when System is not confirmed active.
+  void configure_echo(EchoMode mode, EchoGateConfig cfg = {});
+  /// One line on the echo state: which layers run.
+  std::string echo_status() const;
+
+  /// Open the device and start the reader thread (idempotent).  Throws MicError.
+  void start();
+  void stop();
+  bool started() const { return started_.load(); }
+
+  /// Next frame, or nullopt if none arrived within `timeout_s`.
+  std::optional<Frame> read(double timeout_s = 0.5);
+  void flush();
+  bool paused() const { return paused_.load(); }
+  uint64_t dropped_frames() const { return dropped_.load(); }
+  void pause();
+  void resume();
+  /// Open the mic while Max speaks (barge-in): flush, no resume guard, frames queue as usual.
+  void monitor();
+  /// Drop mic frames for the next `seconds`.
+  void mute_for(double seconds);
+  /// Enqueue one frame as if captured (drops the oldest if full), honouring pause and the guard.
+  void feed(const float* frame, double ts);
+  void push(Frame f);
+  std::string description() const { return source_ ? source_->description() : std::string(); }
+  bool echo_gate_active() const { return gate_ && gate_->active(); }
+
+ private:
+  void run();
+  Clock clock_;
+  std::unique_ptr<IFrameSource> source_;
+  size_t max_frames_;
+  double guard_s_;
+  std::atomic<bool> paused_{false};
+  std::atomic<double> ignore_until_{0.0};
+  std::atomic<uint64_t> dropped_{0};
+  std::atomic<bool> started_{false};
+  std::atomic<bool> stop_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::deque<Frame> queue_;
+  std::thread thread_;
+  EchoMode echo_mode_ = EchoMode::Off;
+  EchoGateConfig echo_cfg_;
+  std::unique_ptr<EchoGate> gate_;
+  std::string echo_note_;
+};
+
+}  // namespace max::ears

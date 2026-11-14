@@ -11,6 +11,7 @@ For every row the Python verdict is computed in-process, the same row is sent to
 difference is reported, minimised (delta debugging on every string in the input) and appended to DIR/disagreements.jsonl.
 """
 from __future__ import annotations
+$g
 
 import argparse
 import asyncio

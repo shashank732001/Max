@@ -11,6 +11,7 @@
 Passphrases are throwaway literals; the owner's data folder is never touched (paths containing "max\\\\data" refused).
 """
 from __future__ import annotations
+$g
 
 import base64
 import json

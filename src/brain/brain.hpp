@@ -36,7 +36,7 @@ struct BrainConfig {
   std::string model = "claude-sonnet-5-5";
   std::string cheap_model = "claude-haiku-5-5";
   std::filesystem::path cli_path;                // "" = find it (bundled copy, PATH)
-  std::vector<std::filesystem::path> cli_search;  // extra folders holding claude.exe (e.g. the Python SDK's _bundled)
+  std::vector<std::filesystem::path> cli_search;  // extra folders holding claude.exe (the app adds <exe folder>\claude)
   std::filesystem::path cwd;                     // "" = the user's home folder; never Max's own folder
   std::filesystem::path max_root;                // Max's project folder (cwd may not be inside it); "" = unchecked
   double turn_timeout_s = 240.0;
@@ -60,7 +60,8 @@ struct BrainConfig {
 std::vector<std::string> safe_tools(const std::vector<std::string>& tools);
 /// The session working folder: the user's home by default; throws ConfigRefused inside Max's own folder.
 std::filesystem::path resolve_cwd(const BrainConfig& cfg);
-/// claude.exe: configured path, MAX_CLAUDE_CLI, cfg.cli_search folders, PATH, ~/.local/bin.  Empty when not found.
+/// claude.exe: configured path (relative = under the config root), cfg.cli_search folders (the app adds <exe folder>\claude),
+/// MAX_CLAUDE_CLI, PATH, ~/.local/bin.  Empty when not found.
 std::filesystem::path locate_claude_cli(const BrainConfig& cfg);
 std::filesystem::path user_home();
 

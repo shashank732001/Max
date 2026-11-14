@@ -1,3 +1,4 @@
+$g
 """Latency of the Python desktop operations on this machine (same operations as the C++ live check).
 Usage: <max venv python> tools/desktop_bench_py.py <MAXPY dir>.  Read-only: lists windows, re-focuses the window already
 in front, takes screenshots in memory (only sizes are printed)."""

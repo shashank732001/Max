@@ -24,9 +24,6 @@ using namespace max;
 using namespace max::brain;
 using Clock = std::chrono::steady_clock;
 
-#ifndef MAX_PY_DIR
-#define MAX_PY_DIR ""
-#endif
 
 int main(int argc, char** argv) {
   std::vector<std::string> once;
@@ -77,7 +74,6 @@ int main(int argc, char** argv) {
 
   BrainConfig cfg;
   if (!cli.empty()) cfg.cli_path = widen(cli);
-  if (std::string(MAX_PY_DIR).size()) cfg.cli_search.push_back(std::filesystem::path(widen(MAX_PY_DIR)) / L".venv/Lib/site-packages/claude_agent_sdk/_bundled");
   if (timeout_s > 0) cfg.turn_timeout_s = timeout_s;
   Brain brain(cfg, authorizer, registry, [&] { return memory.context(); });
 

@@ -12,6 +12,7 @@ coloured noise, all built with numpy.  The Python detector (real Silero VAD) run
 stored so the C++ detector can be checked with exactly the same VAD input, and the C++ test also runs the C++ VAD.
 """
 from __future__ import annotations
+$g
 
 import json
 import pathlib

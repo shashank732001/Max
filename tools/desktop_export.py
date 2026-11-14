@@ -13,6 +13,7 @@ All values are synthetic (window titles, texts); nothing is read from the live d
 """
 
 from __future__ import annotations
+$g
 
 import asyncio
 import base64

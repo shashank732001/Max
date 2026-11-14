@@ -8,6 +8,7 @@
 Exits non-zero on any mismatch.
 """
 from __future__ import annotations
+$g
 
 import os
 import shutil

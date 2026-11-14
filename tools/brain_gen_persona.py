@@ -1,3 +1,4 @@
+$g
 """Generate src/brain/persona_text.hpp from the Python persona.PERSONA (read only), so the C++ system prompt is the
 same text.  Run: python.exe -B -I tools\brain_gen_persona.py [MAX_DIR]"""
 import sys

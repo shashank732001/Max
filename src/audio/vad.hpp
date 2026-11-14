@@ -12,7 +12,7 @@ struct VadError : std::runtime_error {
 
 class SileroVad {
  public:
-  /// Loads the model (same file the Python version uses: faster_whisper/assets/silero_vad_v6.onnx).
+  /// Loads the Silero VAD model (silero_vad_v6.onnx).
   explicit SileroVad(const std::filesystem::path& model);
   ~SileroVad();
   SileroVad(const SileroVad&) = delete;
@@ -27,7 +27,11 @@ class SileroVad {
   std::unique_ptr<Impl> impl_;
 };
 
-/// Find silero_vad*.onnx under `<max_py_dir>\.venv\Lib\site-packages\faster_whisper\assets` (newest name wins).
-std::filesystem::path find_silero_model(const std::filesystem::path& max_py_dir);
+/// Find silero_vad*.onnx directly inside `models_dir` (newest name wins).  Throws VadError when there is none.
+std::filesystem::path find_silero_model(const std::filesystem::path& models_dir);
+
+/// Where the speech models live for tools and tests that have no config: the MAX_MODELS_DIR environment variable, else
+/// `<folder of the running exe>models`, else `fallback` (a build-time default of a development checkout; may be empty).
+std::filesystem::path default_models_dir(const std::filesystem::path& fallback = {});
 
 }  // namespace max::audio

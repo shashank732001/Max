@@ -20,9 +20,6 @@
 #include "ears/factory.hpp"
 #include "tts/voice.hpp"
 
-#ifndef MAX_PY_DIR
-#define MAX_PY_DIR ""
-#endif
 
 namespace max::app {
 
@@ -230,8 +227,7 @@ int AppRunner::run() {
   brain::register_memory_tools(*registry, *memory);
   brain::BrainConfig bc = brain::BrainConfig::from_config(cfg_);
   bc.max_root = root;
-  if (std::string(MAX_PY_DIR).size())
-    bc.cli_search.push_back(fs::path(widen(MAX_PY_DIR)) / L".venv" / L"Lib" / L"site-packages" / L"claude_agent_sdk" / L"_bundled");
+  bc.cli_search.push_back(exe_folder() / L"claude");  // brain.cli_path (config) wins, then <exe folder>\claude\claude.exe
   ComputerControlHost host;
   host.say = [&](const std::string& t) {
     if (MaxApp* a = app_ref.load()) a->say(t, true);
@@ -253,7 +249,6 @@ int AppRunner::run() {
     };
   host.root = root;
   host.exe_dir = exe_folder();
-  host.py_dir = fs::path(widen(MAX_PY_DIR));
   BrainWiring wiring = wire_computer_control<kGateApprovedForTools>(cfg_, bc, *registry, host);
   auto brain_obj = std::make_shared<brain::Brain>(bc, wiring.authorizer, registry, [m = memory.get()] { return m->context(); });
   auto brain_adapter = std::make_shared<BrainAdapter>(brain_obj);

@@ -6,6 +6,7 @@ Prints one JSON line per file: the remainder returned by Ears.wait_for_wake() an
 Python Max (its config.toml, models and package are only read); no vault, no passphrase, no network.
 """
 from __future__ import annotations
+$g
 
 import json
 import sys

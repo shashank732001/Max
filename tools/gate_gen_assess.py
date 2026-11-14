@@ -8,6 +8,7 @@
 Row: {"s": source, "t": tool, "i": input, "c": ctx id, "f": facts, "st": state, "e": [decision, rules, reason, summary, challenge]}
 """
 from __future__ import annotations
+$g
 
 import copy
 import json

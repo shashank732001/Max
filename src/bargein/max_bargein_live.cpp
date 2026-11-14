@@ -36,9 +36,6 @@
 #include "ears/mic.hpp"
 #include "tts/voice.hpp"
 
-#ifndef MAX_PY_DIR
-#define MAX_PY_DIR "C:/Users/shash/playground/max"
-#endif
 
 namespace {
 
@@ -184,7 +181,7 @@ int main(int argc, char** argv) {
   mic->configure_echo(mode, max::ears::EchoGateConfig::from_config(cfg));
 
   // Ears with the real VAD; no speech recognition is needed for barge-in itself.
-  const auto vad_path = max::audio::find_silero_model(MAX_PY_DIR);
+  const auto vad_path = max::audio::find_silero_model(max::audio::default_models_dir(max::widen(MAX_MODELS_DIR)));
   auto vad = std::make_shared<max::audio::SileroVad>(vad_path);
   max::ears::EarsDeps deps;
   deps.mic = mic;

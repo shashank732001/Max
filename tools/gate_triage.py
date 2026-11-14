@@ -1,3 +1,4 @@
+$g
 """Print minimised disagreements from gate_diff output compactly: gate_triage.py DIR [family ...] [--max N]."""
 import json, sys, glob
 from collections import defaultdict

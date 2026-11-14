@@ -6,6 +6,7 @@ call's inputs to the file named by $GATE_HARVEST_OUT as JSON lines.  Nothing in 
 Rows whose input cannot survive a JSON round trip unchanged are counted in the "skipped" tally, not recorded.
 """
 from __future__ import annotations
+$g
 
 import dataclasses
 import json

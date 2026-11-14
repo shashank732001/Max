@@ -1,0 +1,140 @@
+# Max configuration (non-secret).  Everything is optional: any key you delete falls back to the
+# default.  Relative paths are resolved against this folder.  Secrets (the ElevenLabs key) live in
+# the encrypted vault, never in this file.
+#
+# Lines starting with "#" followed by a key are OPTIONAL SETTINGS whose value is the built-in default
+# of the code that reads them (audio/wake/stt/tts).  Uncomment one only to change it.  The defaults
+# are intentionally not duplicated in config.py so they cannot drift.
+
+[audio]
+# input_device = ""            # "" = default microphone; otherwise a device index or name fragment
+# output_device = ""           # speakers/headphones for chimes and speech (tts.output_device wins)
+# queue_frames = 400           # mic frames buffered (32 ms each) before the oldest are dropped
+# resume_guard_ms = 250        # mic ignores audio this long after Max stops speaking (own-voice tail)
+
+[wake]
+# aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac"]
+#                              # greeting + name phrases (fuzzy).  Replacing this list also turns the bare-name forms below off
+# names = ["max", "maxx", "maks"]   # spellings that call him on their own: "Max, open Chrome", "Max?", "what time is it, Max?"
+#                              # (set to [] to require "hey max").  "Mac", "Marks", "Matt" are not in the list: they only
+#                              # count after a greeting
+# trailing_max_words = 8       # "..., Max?" at the end only counts in utterances up to this many words
+# dangling_wait_ms = 1500.0    # a sentence that stops on "open", "to", "and", "the", "my"... is held open this long for the rest (0 = off)
+# threshold = 88.0             # fuzzy match score on a 0-100 scale (higher = stricter)
+# max_lead_words = 1           # words allowed before the wake phrase
+# vad_model = ""               # path to a Silero VAD onnx file ("" = bundled/auto)
+# vad_threshold = 0.5          # speech probability that counts a frame as speech
+# vad_neg_threshold = 0.35     # default: vad_threshold - 0.15 (silence below this)
+# start_frames = 3             # consecutive speech frames that open an utterance
+# silence_ms = 500.0           # trailing silence that closes an utterance (was 700; lower = faster, risks cutting a pause)
+# short_silence_ms = 900.0     # an utterance with less than short_utterance_ms of speech (just "Hey Max") waits this long
+# short_utterance_ms = 1000.0
+# preroll_ms = 300.0           # audio kept from before speech started
+# max_utterance_s = 20.0
+# min_speech_ms = 250.0        # shorter bursts (clicks, coughs) are discarded
+
+[stt]
+# engine = "moonshine"         # "moonshine" (sherpa-onnx, ~0.1-0.4 s per utterance, scales with length) or "whisper"
+#                              # (faster-whisper, ~1 s flat).  A missing or broken Moonshine model falls back to Whisper
+# moonshine_model = "base"     # base | tiny: model that transcribes commands (folder sherpa-onnx-moonshine-<size>-en-* in models/)
+# moonshine_wake_model = "base"  # base | tiny: model for the wake check; the same size as moonshine_model = one pass per turn
+# wake_model = "base.en"       # small, always-on model that checks for the wake phrase
+# command_model = "base.en"    # transcribes the command (small.en is better but ~4 s per utterance on a 4-core laptop CPU)
+# single_pass = true           # default: true when wake_model == command_model.  The wake pass's transcript is then
+#                              # the command (one Whisper pass per turn instead of two)
+# language = "en"
+# device = "cpu"
+# compute_type = "int8"
+# cpu_threads = 4
+# download_root = ""           # "" = the models folder next to this file
+# local_files_only = false     # true = never download models
+# wake_prompt = "A conversation with a voice assistant called Max."
+# command_prompt = ""
+# wake_beam_size = 1
+# command_beam_size = 1
+# no_speech_threshold = 0.6    # Whisper hallucination filter
+# logprob_threshold = -1.0
+# hard_logprob_floor = -1.8
+# hallucination_phrases = ["thank you", "thanks", "you", "bye", "so", "uh", "um", "hmm"]  # abridged; see stt.py
+# preload = true               # load both Whisper models when Max starts (a few seconds, shown as "Loading speech
+#                              # models..."), so the first "Hey Max" is answered at once; false = load on first use
+
+[tts]
+# base_url = "https://api.elevenlabs.io"
+# voice_id = "CwhRBWXzGAHq8TQ4Fs17"   # ElevenLabs voice ("Roger"; ElevenLabs retires default voices 2026-12-31)
+# model_id = "eleven_flash_v2_5"
+# output_format = "pcm_24000"  # raw PCM only: pcm_8000/16000/22050/24000/32000/44100/48000
+# output_device = ""           # overrides audio.output_device
+# stability = 0.5
+# similarity_boost = 0.75
+# style = 0.0
+# speed = 1.0
+# use_speaker_boost = true
+# optimize_streaming_latency = 0   # unset by default (0-4)
+# cache_dir = "cache/tts"      # pre-synthesised stock phrases ("Yeah?", "One sec, on it."), keyed by voice, model and format
+# stock_phrases = []           # extra FIXED phrases to cache (never anything derived from what you or Max said)
+# prebuffer_ms = 120
+# chime_volume = 0.25
+# connect_timeout_s = 5.0
+# read_timeout_s = 15.0
+# offline_voice = "David"      # Windows SAPI voice used when there is no ElevenLabs key ("" = system default)
+# offline_rate = 1             # -10..10
+# offline_volume = 100         # 0..100
+
+[barge_in]
+# Sensitivity of "talk over Max".  Switch the feature with app.barge_in.  All keys optional.
+# vad_threshold = 0.6          # speech probability a frame needs (stricter than listening)
+# min_speech_ms = 300.0        # how long you must keep talking before Max stops (250-400 sensible)
+# margin_db = 3.0              # how much louder than Max's worst-case echo you must be, per band
+# band_fraction = 0.375        # fraction of the 8 speech bands that must exceed it
+# preroll_ms = 300.0           # audio kept from before the detected start, handed to the transcriber
+# learn_s = 1.2                # seconds of Max's own speech used to learn the echo before barge-in arms
+# gain_percentile = 80.0       # percentile of observed echo gain taken as "worst case"
+# max_flag_fraction = 0.2      # echo model must explain Max's own voice at least this well, else barge-in turns off
+# inaudible_ratio = 4.0        # echo below this multiple of the noise floor = headphones (guard off)
+# min_headroom_db = 6.0        # your voice must be this far above Max's loudest echo, else barge-in turns off
+# max_empty_triggers = 3       # consecutive triggers that heard nothing before barge-in turns itself off
+
+[brain]
+model = "claude-sonnet-5-5"        # conversation model (claude-haiku-5-5 was ~0.2-0.3 s faster to the first sentence; not worth the quality)
+cheap_model = "claude-haiku-5-5"   # used for compacting old memory days
+cwd = ""                           # working folder for the agent; "" = your home folder.  Never the Max folder.
+cli_path = "claude/claude.exe"     # Claude Code CLI, relative to this folder.  "" = look in claude\ next to the exe, then MAX_CLAUDE_CLI, then PATH
+turn_timeout_s = 240.0             # give up on one request after this long (includes spoken confirmations)
+summarize_timeout_s = 90.0
+max_turns = 30                     # max model/tool round trips per request
+effort = "low"                     # low | medium | high | max ("" = SDK default); low = fastest replies
+thinking = "disabled"              # disabled | adaptive ("" = SDK default)
+require_subscription = true        # refuse to run if Claude would bill an API key instead of your subscription
+gate_timeout_s = 300.0             # how long the risk gate may wait for a spoken confirmation
+# Built-in tools Max may use.  Every call is still checked by the risk gate.  Task/Agent and any
+# screen-control or browser-automation tool are refused at start-up even if listed here.
+tools = [
+  "Bash", "PowerShell", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit",
+  "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite",
+]
+
+[gate]
+profile = "relaxed"                # "relaxed" (default if absent): Max acts on his own; only deletions and sending ask you.  "strict": the old, cautious rules
+allow_security_changes = false     # false = turning off the firewall, antivirus or UAC, or adding accounts, needs one spoken yes; true = no question
+extra_confirm_tools = []           # tool names that always need a spoken yes (this can only tighten the policy)
+require_console_for_repeat = false # true = the most dangerous actions also need Enter in this console
+
+[memory]
+data_dir = "data"          # encrypted memory, secrets vault, logs
+
+[app]
+followup_window_s = 20.0   # conversation mode: after a reply, keep listening this long without the name (renewed each exchange)
+listen_timeout_s = 8.0     # how long to wait for a request after he answered his name
+ack_phrases = ["Yeah?", "Mm-hm?", "What's up?", "Yes?", "I'm here."]   # said when called by name alone (never the same twice in a row)
+progress_phrases = ["One sec, on it.", "On it, give me a moment.", "Working on it.", "Hang on, almost there."]
+progress_after_s = 4.0     # a request still silent after this long gets one brief spoken progress line
+chimes = false             # true = beeps on wake, "heard you" and errors.  The risk gate's "confirm" chime is always on
+log_file = "data/max.log"
+log_max_bytes = 1000000
+log_backups = 3
+log_level = "INFO"
+barge_in = true            # you can talk over Max (stop words: stop, wait, hold on, Max stop); auto-off if the speakers
+                           # are heard too loudly to tell your voice from his
+ack_chime = true           # with chimes = true: short tick as soon as your sentence is captured
+log_turn_chars = 120       # max characters of each exchange stored in memory

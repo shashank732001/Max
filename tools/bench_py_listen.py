@@ -8,6 +8,7 @@ Python app does) and runs the segmenter for SEC seconds, then reports process me
 passphrase, nothing is written.
 """
 from __future__ import annotations
+$g
 
 import argparse
 import ctypes

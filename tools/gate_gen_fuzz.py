@@ -5,6 +5,7 @@ expected value: the Python gate is the oracle (gate_diff.py computes it).  Vocab
 tables (rg._DELETE, rg._WRITE, ...) so new rules are automatically exercised.  All paths are synthetic (C:\\Users\\u...).
 """
 from __future__ import annotations
+$g
 
 import base64
 import copy

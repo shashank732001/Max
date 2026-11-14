@@ -4,6 +4,7 @@ of odd inputs, real-filesystem Max root, newline/control-character injection, an
 Registered into gate_gen_fuzz.FAMILIES on import.
 """
 from __future__ import annotations
+$g
 
 import copy
 import itertools

@@ -29,7 +29,6 @@ struct ComputerControlHost {
   std::mutex* dialog_lock = nullptr;
   std::filesystem::path root;                                  // Max's folder: config.toml, data\ (vault), models
   std::filesystem::path exe_dir;                               // folder of the running executable (protected like Max's own)
-  std::filesystem::path py_dir;                                // the Python Max folder whose models are used in place ("" = none)
 };
 
 /// The GateAuthorizer exactly as the app builds it (policy from the config, real foreground window, UI-Automation pre-check,

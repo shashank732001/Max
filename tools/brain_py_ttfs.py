@@ -1,3 +1,4 @@
+$g
 """Time the PYTHON Brain on one prompt (throwaway Memory in a temp folder, deny-all gate, defaults from config.toml
 with the desktop tools left out): connect time and time to the first spoken sentence.  Uses the owner's logged-in Claude
 subscription for ONE short request.

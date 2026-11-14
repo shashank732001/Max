@@ -5,10 +5,6 @@
 #include "core/log.hpp"
 #include "core/util.hpp"
 
-#ifndef MAX_PY_DIR
-#define MAX_PY_DIR ""
-#endif
-
 namespace max::ears {
 
 namespace fs = std::filesystem;
@@ -52,8 +48,7 @@ fs::path vad_model_path(const Json& cfg) {
     const auto n = e.path().filename().wstring();
     if (n.rfind(L"silero_vad", 0) == 0 && e.path().extension() == L".onnx") return e.path();
   }
-  if (std::string(MAX_PY_DIR).size()) return audio::find_silero_model(fs::path(widen(MAX_PY_DIR)));
-  throw audio::VadError("no Silero VAD model found (set [wake] vad_model)");
+  throw audio::VadError("no silero_vad*.onnx in " + narrow(models_dir(cfg).wstring()) + " (put it there or set [wake] vad_model)");
 }
 
 std::shared_ptr<Ears> make_ears(const Json& cfg, std::unique_ptr<IFrameSource> source) {

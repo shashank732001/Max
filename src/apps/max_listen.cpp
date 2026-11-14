@@ -56,7 +56,7 @@ double since_process_start_ms() {
 struct Options {
   std::vector<std::filesystem::path> wavs;
   bool json = false, mic_test = false, list = false, wake = false;
-  std::filesystem::path models = std::filesystem::path(widen(MAX_PY_DIR)) / L"models";
+  std::filesystem::path models = default_models_dir(widen(MAX_MODELS_DIR));
   std::filesystem::path silero, config;
   std::string size = "base", device;
   double duration = 0, mem_after = 0;
@@ -140,12 +140,11 @@ int wmain(int argc, wchar_t** argv) {
 
   nlohmann::json cfg = nlohmann::json::object();
   if (!o.config.empty()) cfg = load_config(o.config);
-  const std::filesystem::path py_dir = widen(MAX_PY_DIR);
   std::unique_ptr<SileroVad> vad;
   std::unique_ptr<MoonshineTranscriber> stt;
   const auto t_load = Clock::now();
   try {
-    vad = std::make_unique<SileroVad>(o.silero.empty() ? find_silero_model(py_dir) : o.silero);
+    vad = std::make_unique<SileroVad>(o.silero.empty() ? find_silero_model(o.models) : o.silero);
     stt = std::make_unique<MoonshineTranscriber>(o.models, o.size, 4);
     // Warm-up decode so the first real utterance is not charged for lazy initialisation.
     std::vector<float> warm(8000, 0.0f);

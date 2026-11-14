@@ -27,8 +27,7 @@ Runtime DLLs shipped next to `max_listen.exe` / `max_tests.exe`: `onnxruntime.dl
 same version sherpa-onnx 2.0.1 was built against and Moonshine runs on it) and `sherpa-onnx-c-api.dll`. The sherpa
 package's own copy of `onnxruntime.dll` is deliberately not used, so there is exactly one ONNX Runtime in the process.
 
-Model files are not copied or downloaded: the programs read them in place from the Python Max folder
-(`max\models\sherpa-onnx-moonshine-*-en-*`, `max\.venv\Lib\site-packages\faster_whisper\assets\silero_vad_v6.onnx`),
-configurable with `--models` / `--silero` and the `MAX_PY_DIR` CMake cache variable.
+Model files are not committed: `tools\fetch_models.ps1` downloads them (Moonshine from the sherpa-onnx `asr-models` release,
+Silero VAD from the official Silero repository) into `models\`, and `tools\make_dist.bat` copies them into `dist\Max\models`.  Tests and tools read them from `MAX_MODELS_DIR` (environment) or the CMake cache variable of the same name.
 
 PCRE2 digest equals the SHA-256 GitHub publishes for the release asset (checked via the releases API).

@@ -7,6 +7,7 @@ Writes tests/corpus/brain_speech_corpus.json and tests/corpus/brain_persona_corp
 the Python implementation returns, never hand-written.
 """
 from __future__ import annotations
+$g
 
 import datetime as dt
 import json

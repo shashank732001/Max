@@ -9,6 +9,7 @@ fact resolver (os.path.realpath/exists), the foreground provider.  Expected outp
 Trace JSON: {"id", "ctx": ctx dict, "cfg": {...}, "steps": [{... "exp": {...}}]}
 """
 from __future__ import annotations
+$g
 
 import asyncio
 import copy

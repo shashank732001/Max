@@ -1,7 +1,8 @@
 # Max: C++ port plan
 
-Status after round 1 (Phase 0 and Phase 1 done). The Python Max in `C:\Users\shash\playground\max` stays the
-working version and is only ever read from here (models, `config.toml`, test sources, SDK internals).
+Historical planning document, written while the C++ port was being made. The port is complete and independent of the
+original Python implementation, which has been retired; its security gate and specifications are kept as read-only
+references in `docs\reference\`. Mentions of the Python version below describe the original situation.
 
 ## 1. What the port buys, and what it does not
 

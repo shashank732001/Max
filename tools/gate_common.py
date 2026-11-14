@@ -5,6 +5,7 @@ write JSON-lines corpora.  Nothing here touches the owner's data: every path in 
 (C:\\Users\\u\\...).  Run with the Python Max venv:  max\\.venv\\Scripts\\python.exe -B tools\\gate_gen_*.py
 """
 from __future__ import annotations
+$g
 
 import json
 import os

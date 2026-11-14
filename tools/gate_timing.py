@@ -5,6 +5,7 @@ row, both times and whether the verdicts agree; the slowest rows are written to 
   max\\.venv\\Scripts\\python.exe -B tools\\gate_timing.py --family huge --n 150 --seed 3 --limit 20
 """
 from __future__ import annotations
+$g
 
 import argparse
 import json

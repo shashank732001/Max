@@ -5,6 +5,8 @@
 #include <cstring>
 #include <vector>
 
+#include <windows.h>
+
 #include <onnxruntime_cxx_api.h>
 
 #include "audio/capture.hpp"
@@ -82,18 +84,32 @@ float SileroVad::operator()(const float* frame) {
   }
 }
 
-std::filesystem::path find_silero_model(const std::filesystem::path& max_py_dir) {
+std::filesystem::path find_silero_model(const std::filesystem::path& models_dir) {
   namespace fs = std::filesystem;
-  fs::path assets = max_py_dir / L".venv" / L"Lib" / L"site-packages" / L"faster_whisper" / L"assets";
   std::vector<fs::path> found;
   std::error_code ec;
-  for (const auto& e : fs::directory_iterator(assets, ec)) {
+  for (const auto& e : fs::directory_iterator(models_dir, ec)) {
     auto n = e.path().filename().wstring();
     if (n.rfind(L"silero_vad", 0) == 0 && e.path().extension() == L".onnx") found.push_back(e.path());
   }
-  if (found.empty()) throw VadError("no silero_vad*.onnx found in " + assets.string());
+  if (found.empty()) throw VadError("no silero_vad*.onnx found in " + models_dir.string());
   std::sort(found.begin(), found.end());
   return found.back();
+}
+
+std::filesystem::path default_models_dir(const std::filesystem::path& fallback) {
+  namespace fs = std::filesystem;
+  wchar_t env[MAX_PATH * 2];
+  const DWORD n = GetEnvironmentVariableW(L"MAX_MODELS_DIR", env, MAX_PATH * 2);
+  if (n > 0 && n < MAX_PATH * 2) return fs::path(env);
+  wchar_t exe[MAX_PATH * 2];
+  const DWORD m = GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+  std::error_code ec;
+  if (m > 0 && m < MAX_PATH * 2) {
+    fs::path p = fs::path(exe).parent_path() / L"models";
+    if (fs::is_directory(p, ec)) return p;
+  }
+  return fallback;
 }
 
 }  // namespace max::audio

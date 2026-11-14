@@ -97,6 +97,7 @@ BrainConfig BrainConfig::from_config(const json& cfg) {
       if (t.is_string()) c.tools.push_back(t.get<std::string>());
   }
   if (cfg.contains("_root") && cfg["_root"].is_string()) c.max_root = widen(cfg["_root"].get<std::string>());
+  if (!c.cli_path.empty() && c.cli_path.is_relative() && !c.max_root.empty()) c.cli_path = c.max_root / c.cli_path;  // relative = under the config root
   return c;
 }
 
@@ -138,11 +139,11 @@ fs::path locate_claude_cli(const BrainConfig& cfg) {
     return ext == L".exe";  // never a .cmd shim: CreateProcess cannot run those safely
   };
   if (usable(cfg.cli_path)) return cfg.cli_path;
+  for (const auto& d : cfg.cli_search)
+    if (usable(d / L"claude.exe")) return d / L"claude.exe";
   wchar_t env[MAX_PATH * 2];
   DWORD n = GetEnvironmentVariableW(L"MAX_CLAUDE_CLI", env, MAX_PATH * 2);
   if (n > 0 && n < MAX_PATH * 2 && usable(fs::path(env))) return fs::path(env);
-  for (const auto& d : cfg.cli_search)
-    if (usable(d / L"claude.exe")) return d / L"claude.exe";
   wchar_t found[MAX_PATH * 2];
   DWORD f = SearchPathW(nullptr, L"claude.exe", nullptr, MAX_PATH * 2, found, nullptr);
   if (f > 0 && f < MAX_PATH * 2 && usable(fs::path(found))) return fs::path(found);

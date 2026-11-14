@@ -68,8 +68,8 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   c.max_root = max_root;
   c.self_roots = std::move(self_roots);
   c.cwd = cwd.empty() ? c.home : cwd;
-  // The C++ build has no Python install to protect: point python_base at the (protected anyway) virtual env of the root.
-  c.python_base = max_root + "\\.venv";
+  // No Python install is used: python_base is a (protected anyway) folder inside the root.
+  c.python_base = max_root + "\\python";
   if (g.contains("extra_confirm_tools") && g["extra_confirm_tools"].is_array())
     for (const auto& t : g["extra_confirm_tools"])
       if (t.is_string()) c.extra_confirm_tools.push_back(t.get<std::string>());
@@ -81,7 +81,7 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   return c;
 }
 
-std::vector<std::string> protected_program_roots(const fs::path& exe_dir, const fs::path& py_dir, const std::string& home) {
+std::vector<std::string> protected_program_roots(const fs::path& exe_dir, const fs::path& config_root, const std::string& home) {
   std::vector<std::string> out;
   auto lower_trim = [](std::wstring w) {
     for (auto& ch : w) ch = static_cast<wchar_t>(towlower(ch));
@@ -90,7 +90,7 @@ std::vector<std::string> protected_program_roots(const fs::path& exe_dir, const 
     return w;
   };
   const std::wstring h = lower_trim(widen(home));
-  for (const fs::path& p : {exe_dir, py_dir}) {
+  for (const fs::path& p : {exe_dir, config_root}) {
     if (p.empty()) continue;
     std::error_code ec;
     fs::path c = fs::weakly_canonical(p, ec);

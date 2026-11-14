@@ -5,6 +5,7 @@ and the C++ runtime differ in corner cases, so the tables are generated from the
 Run:  max\\.venv\\Scripts\\python.exe -B tools\\gate_gen_tables.py
 """
 from __future__ import annotations
+$g
 
 import re
 import re._casefix as casefix

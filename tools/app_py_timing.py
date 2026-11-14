@@ -8,6 +8,7 @@ the WAV in as the microphone, lets one request go through Claude, and prints the
 the process memory.  The Python Max is only imported (read-only); nothing under its data folder is touched.
 """
 from __future__ import annotations
+$g
 
 import asyncio
 import ctypes

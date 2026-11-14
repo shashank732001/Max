@@ -28,8 +28,8 @@ std::shared_ptr<GateAuthorizer> make_gate_authorizer(const Json& cfg, const brai
   if (section(cfg, "gate").value("require_console_for_repeat", false) && host.console_confirm) gd.console_confirm = host.console_confirm;
   const std::string home = narrow(brain::user_home().wstring());
   // Protected as Max's own: the config root (config.toml, data vault, models) plus the folder of the running executable
-  // (max.exe / MaxApp.exe, DLLs, models) and the Python Max folder whose models are used in place.
-  std::vector<std::string> self = protected_program_roots(host.exe_dir, host.py_dir, home);
+  // (max.exe / MaxApp.exe, DLLs, models) and the config root itself.
+  std::vector<std::string> self = protected_program_roots(host.exe_dir, host.root, home);
   return std::make_shared<GateAuthorizer>(
       make_policy_context(cfg, narrow(host.root.wstring()), narrow(brain::resolve_cwd(bc).wstring()), self), gd);
 }

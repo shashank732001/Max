@@ -6,6 +6,7 @@ OUT_DIR must be a temp folder (build\\fixtures).  Passphrases are throwaway lite
 real data folder and passphrase are never touched.  Writes OUT_DIR/manifest.json describing every fixture.
 """
 from __future__ import annotations
+$g
 
 import base64
 import json

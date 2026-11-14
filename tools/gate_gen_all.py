@@ -1,3 +1,4 @@
+$g
 """Regenerate every gate corpus (needs the Python Max venv): max\.venv\Scripts\python.exe -B tools\gate_gen_all.py"""
 import subprocess, sys
 from pathlib import Path

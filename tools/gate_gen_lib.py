@@ -5,6 +5,7 @@ str.lower/casefold/isprintable/isspace/split, re \\w \\d \\s and re.I classes, j
 Row: {"fn": name, "a": [args], "e": expected}.  Expected values come from CPython itself (the venv of the Python Max).
 """
 from __future__ import annotations
+$g
 
 import difflib
 import fnmatch

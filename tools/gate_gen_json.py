@@ -5,6 +5,7 @@ Texts are valid and invalid JSON built from a seeded grammar plus hand-written e
 keys, escapes, whitespace, depth).  Run with the Python Max venv:  max\\.venv\\Scripts\\python.exe -B tools\\gate_gen_json.py
 """
 from __future__ import annotations
+$g
 
 import json
 import random

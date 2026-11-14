@@ -1,4 +1,5 @@
 #!/bin/bash
+echo "needs the original Python implementation, which has been retired; the committed corpus is the reference (see docs/reference)" >&2; exit 1
 # Full differential run: every family at its default row count (x SCALE) as parallel processes.
 #   tools/gate_diff_full.sh OUTDIR SEED [SCALE]      (use PY=... to override the venv python)
 PY=${PY:-/c/Users/shash/playground/max/.venv/Scripts/python.exe}

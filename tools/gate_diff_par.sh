@@ -1,4 +1,5 @@
 #!/bin/sh
+echo "needs the original Python implementation, which has been retired; the committed corpus is the reference (see docs/reference)" >&2; exit 1
 # Run the gate_diff families in parallel: tools/gate_diff_par.sh OUTDIR SEED SCALE_N [families...]
 # (Git Bash / POSIX sh).  Each family is its own Python process; the C++ worker is one process per family.
 PY=${PY:-/c/Users/shash/playground/max/.venv/Scripts/python.exe}

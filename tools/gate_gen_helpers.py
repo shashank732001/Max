@@ -6,6 +6,7 @@ gate_gen_assess.py) plus generated spellings.  Expected values are produced by c
 Exceptions are recorded as {"exc": "TypeName"}.
 """
 from __future__ import annotations
+$g
 
 import itertools
 import json

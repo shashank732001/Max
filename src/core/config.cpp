@@ -26,7 +26,7 @@ Json config_defaults() {
       "ack_phrases": ["Yeah?", "Mm-hm?", "What's up?", "Yes?", "I'm here."],
       "progress_phrases": ["One sec, on it.", "On it, give me a moment.", "Working on it.", "Hang on, almost there."],
       "progress_after_s": 4.0, "chimes": false, "log_file": "data/max.log", "log_max_bytes": 1000000, "log_backups": 3,
-      "log_level": "INFO", "log_turn_chars": 120, "barge_in": true, "ack_chime": true
+      "log_level": "INFO", "log_turn_chars": 120, "barge_in": true, "barge_in_sensitivity": "normal", "ack_chime": true
     }
   })");
   return j;

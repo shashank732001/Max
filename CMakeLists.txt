@@ -19,8 +19,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# The Python version of Max (read only: models, config.toml and test sources are used in place).
-set(MAX_PY_DIR "C:/Users/shash/playground/max" CACHE PATH "Folder of the working Python Max (read only)")
+# Where tests and development tools look for the speech models when MAX_MODELS_DIR (environment) is not set and there is no models folder next to the exe.
+# The shipped executables (max.exe, MaxApp.exe) do not use this: they read <config root>models.
+set(MAX_MODELS_DIR "${CMAKE_SOURCE_DIR}/dist/Max/models" CACHE PATH "Models folder for tests and tools (Moonshine folders + silero_vad_v6.onnx); see tools/fetch_models.ps1")
 
 set(TP ${CMAKE_SOURCE_DIR}/third_party)
 set(ORT_DIR ${TP}/onnxruntime/onnxruntime-win-x64-1.28.2)
@@ -77,7 +78,7 @@ target_link_libraries(maxaudio PUBLIC maxcore maxwake ${ORT_DIR}/lib/onnxruntime
 add_executable(max_listen src/apps/max_listen.cpp)
 max_target(max_listen)
 target_link_libraries(max_listen PRIVATE maxaudio)
-target_compile_definitions(max_listen PRIVATE MAX_PY_DIR="${MAX_PY_DIR}")
+target_compile_definitions(max_listen PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR}")
 
 add_executable(max_vault_tool src/apps/max_vault_tool.cpp)
 max_target(max_vault_tool)
@@ -94,7 +95,7 @@ max_target(max_tests)
 target_include_directories(max_tests SYSTEM PRIVATE ${TP}/doctest)
 target_link_libraries(max_tests PRIVATE maxvault maxwake maxaudio)
 target_compile_definitions(max_tests PRIVATE
-  MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}" MAXCPP_BUILD_DIR="${CMAKE_BINARY_DIR}" MAX_PY_DIR="${MAX_PY_DIR}")
+  MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}" MAXCPP_BUILD_DIR="${CMAKE_BINARY_DIR}" MAX_MODELS_DIR="${MAX_MODELS_DIR}")
 
 # Runtime DLLs next to the executables (copies of the pinned, hash-verified official binaries).
 foreach(tgt max_listen max_tests)

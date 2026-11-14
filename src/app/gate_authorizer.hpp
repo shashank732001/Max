@@ -48,10 +48,10 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
 
 /// The folders the gate protects as Max's own in the C++ app, besides the config root (<root> = the folder of config.toml,
 /// with its data\ vault folder, models\ and config.toml): the folder holding the running executable (max.exe / MaxApp.exe with
-/// its DLLs, models and config.toml) and `py_dir` (the Python Max folder whose models are used in place; "" = none).
+/// its DLLs, models, claude\ and config.toml) and the config root itself.
 /// A folder that is a drive root, the home folder or one of its parents is NOT returned (protecting it would lock the whole
 /// working area); the app logs that case.
-std::vector<std::string> protected_program_roots(const std::filesystem::path& exe_dir, const std::filesystem::path& py_dir,
+std::vector<std::string> protected_program_roots(const std::filesystem::path& exe_dir, const std::filesystem::path& config_root,
                                                  const std::string& home);
 
 /// "press Send in Mail" style summary for the UI prompt: verb by tool, names cleaned and shortened for the ear.

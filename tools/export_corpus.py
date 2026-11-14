@@ -8,6 +8,7 @@ Writes tests/corpus/{wake,scrub,config,passphrase}_corpus.json.  The expected va
 implementation returns, never hand-written, so the C++ port is checked against the real behaviour.
 """
 from __future__ import annotations
+$g
 
 import json
 import os

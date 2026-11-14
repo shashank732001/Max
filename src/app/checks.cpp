@@ -3,7 +3,10 @@
 #include <chrono>
 #include <format>
 #include <iostream>
+
 #include <thread>
+
+#include <windows.h>
 
 #include "app/build_flags.hpp"
 #include "app/gate_authorizer.hpp"
@@ -13,6 +16,8 @@
 #include "audio/vad.hpp"
 #include "brain/brain.hpp"
 #include "brain/process.hpp"
+#include "brain/tools.hpp"
+#include "desktop/desktop.hpp"
 #include "core/util.hpp"
 #include "ears/factory.hpp"
 #include "ears/mic.hpp"
@@ -27,6 +32,12 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+fs::path exe_dir() {
+  wchar_t buf[MAX_PATH * 2];
+  const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH * 2);
+  return n ? fs::path(std::wstring(buf, n)).parent_path() : fs::path();
+}
+
 std::string brief(const std::exception& e) {
   std::string m = e.what();
   return m.size() > 100 ? m.substr(0, 100) : m;
@@ -109,8 +120,7 @@ CheckRow check_voice(const Json& cfg) {
 
 CheckRow check_claude(const Json& cfg) {
   brain::BrainConfig bc = brain::BrainConfig::from_config(cfg);
-  if (std::string(MAX_PY_DIR).size())
-    bc.cli_search.push_back(fs::path(widen(MAX_PY_DIR)) / L".venv" / L"Lib" / L"site-packages" / L"claude_agent_sdk" / L"_bundled");
+  bc.cli_search.push_back(exe_dir() / L"claude");  // brain.cli_path wins, then <exe folder>/claude/claude.exe
   const fs::path cli = brain::locate_claude_cli(bc);
   if (cli.empty()) return {"claude cli", false, "not found (set brain.cli_path or put claude.exe on PATH)"};
   try {
@@ -135,7 +145,7 @@ CheckRow check_claude(const Json& cfg) {
     err_reader.join();
     const auto info = nlohmann::json::parse(out, nullptr, false);
     if (info.is_object() && info.value("loggedIn", false))
-      return {"claude login", true, "subscription login (" + info.value("authMethod", std::string("unknown")) + "); " + narrow(cli.filename().wstring())};
+      return {"claude login", true, "subscription login (" + info.value("authMethod", std::string("unknown")) + "); " + narrow(cli.wstring())};
     return {"claude login", false, "not logged in: run `claude login` in a terminal"};
   } catch (const std::exception& e) {
     return {"claude login", false, "could not query login status (" + brief(e) + ")"};
@@ -201,12 +211,23 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   rows.push_back({"build flags", true,
                   std::string("kGateApprovedForTools=") + (kGateApprovedForTools ? "true (computer control ENABLED)" : "false (computer control DISABLED: memory tools only, no built-in tools)") +
                       "; C++20, static CRT"});
-  rows.push_back({"desktop tools", true, "not part of this build yet (they register into the tool registry later)"});
+  {
+    brain::SimpleToolRegistry reg;
+    desktop::register_desktop_tools(reg);
+    std::string names;
+    size_t n = 0;
+    for (const auto& d : reg.list()) {
+      names += (n++ ? ", " : "") + d.name;
+    }
+    rows.push_back({"desktop tools", n > 0, std::format("{} registered: {}", n, names)});
+  }
   try {
     const fs::path dd = effective_data_dir(cfg, over);
     Memory m(dd);
     const bool present = m.exists();
-    rows.push_back({"vault", present, present ? "present" : "not created yet (first run will create it)"});
+    rows.push_back({"vault", present,
+                    present ? "present in " + narrow(dd.wstring()) + " (locked; --check never opens or unlocks it)"
+                            : "not created yet in " + narrow(dd.wstring()) + " (first run will create it)"});
   } catch (const std::exception& e) {
     rows.push_back({"vault", false, brief(e)});
   }

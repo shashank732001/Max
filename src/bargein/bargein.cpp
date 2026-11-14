@@ -267,6 +267,7 @@ BargeInConfig BargeInConfig::from_config(const Json& cfg) {
     c.level_fallback = sec["level_fallback"].get<bool>();
   c.vad_threshold = getd(sec, "vad_threshold", d.vad_threshold);
   c.min_speech_ms = getd(sec, "min_speech_ms", d.min_speech_ms);
+  c.plain_min_speech_ms = std::min(getd(sec, "plain_min_speech_ms", 192.0), c.min_speech_ms);
   c.margin_db = getd(sec, "margin_db", d.margin_db);
   c.band_fraction = getd(sec, "band_fraction", d.band_fraction);
   c.direct_margin_db = getd(sec, "direct_margin_db", d.direct_margin_db);
@@ -378,6 +379,14 @@ BargeInDetector::BargeInDetector(BargeInConfig cfg, VadFn vad, EchoReference& re
   window_max_ = need_ + std::max<size_t>(2, need_ / 3);
   hist_max_ = static_cast<size_t>(cfg_.learn_s / kFrameS) + 24;
   warm_max_ = static_cast<size_t>(std::max(3.0, std::ceil(cfg_.direct_warm_ms / (kFrameS * 1000.0))));
+}
+
+void BargeInDetector::set_min_speech_ms(double ms) {
+  const size_t need = static_cast<size_t>(std::max(1.0, std::ceil(ms / (kFrameS * 1000.0))));
+  if (need == need_) return;
+  need_ = need;
+  window_max_ = need_ + std::max<size_t>(2, need_ / 3);
+  window_.clear();
 }
 
 void BargeInDetector::set_reference(EchoReference& reference) {

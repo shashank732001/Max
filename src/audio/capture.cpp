@@ -63,17 +63,28 @@ void CaptureStream::run() {
   if (FAILED(com.hr)) return fail("COM initialisation failed");
   std::string err;
   if (!open_endpoint(true, device_, dev, err)) return fail(err);
-  HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void());
-  if (FAILED(hr)) return fail("cannot activate the capture device: " + hresult_text(hr));
-  hr = client->GetMixFormat(&mix);
-  if (FAILED(hr)) return fail("cannot read the device format: " + hresult_text(hr));
-  const SampleFormat fmt = describe(mix);
-  if (!((fmt.is_float && fmt.bits == 32) || (!fmt.is_float && (fmt.bits == 16 || fmt.bits == 24 || fmt.bits == 32))))
-    return fail("unsupported device sample format");
-  const bool aec_wanted = options_.communications || options_.system_echo_reference;
-  aec_note_.clear();
+  HRESULT hr = S_OK;
+  SampleFormat fmt;
   ComPtr<IAcousticEchoCancellationControl> aec;
-  if (options_.communications) {
+  bool reference_bound = false;
+  // Activates a fresh client and, when `comm`, puts it in the communications category with the render endpoint as the
+  // echo canceller's reference.  Returns an error text, or "" when the client is ready for Initialize.
+  auto prepare = [&](bool comm) -> std::string {
+    client.reset();
+    aec.reset();
+    if (mix) {
+      CoTaskMemFree(mix);
+      mix = nullptr;
+    }
+    reference_bound = false;
+    HRESULT h = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void());
+    if (FAILED(h)) return "cannot activate the capture device: " + hresult_text(h);
+    h = client->GetMixFormat(&mix);
+    if (FAILED(h)) return "cannot read the device format: " + hresult_text(h);
+    fmt = describe(mix);
+    if (!((fmt.is_float && fmt.bits == 32) || (!fmt.is_float && (fmt.bits == 16 || fmt.bits == 24 || fmt.bits == 32))))
+      return "unsupported device sample format";
+    if (!comm) return "";
     ComPtr<IAudioClient2> c2;
     HRESULT h2 = client->QueryInterface(__uuidof(IAudioClient2), c2.put_void());
     if (FAILED(h2) || !c2) {
@@ -86,23 +97,35 @@ void CaptureStream::run() {
       h2 = c2->SetClientProperties(&props);
       if (FAILED(h2)) aec_note_ = "communications category refused: " + hresult_text(h2);
     }
-  }
-  if (options_.system_echo_reference) {
-    // Windows 11 only; fail soft to the gate.  Obtained before Initialize, as the echo canceller needs its reference then.
-    if (SUCCEEDED(client->GetService(__uuidof(IAcousticEchoCancellationControl), aec.put_void())) && aec) {
-      ComPtr<IMMDevice> render;
-      std::string rerr;
-      LPWSTR rid = nullptr;
-      if (open_endpoint(false, "", render, rerr) && SUCCEEDED(render->GetId(&rid)) && rid) {
-        const HRESULT h3 = aec->SetEchoCancellationRenderEndpoint(rid);
-        if (FAILED(h3)) aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("render reference refused: ") + hresult_text(h3);
+    if (options_.system_echo_reference) {
+      // Windows 11 only; fail soft to the gate.  Obtained before Initialize, as the echo canceller needs its reference then.
+      if (SUCCEEDED(client->GetService(__uuidof(IAcousticEchoCancellationControl), aec.put_void())) && aec) {
+        ComPtr<IMMDevice> render;
+        std::string rerr;
+        LPWSTR rid = nullptr;
+        if (open_endpoint(false, "", render, rerr) && SUCCEEDED(render->GetId(&rid)) && rid) {
+          const HRESULT h3 = aec->SetEchoCancellationRenderEndpoint(rid);
+          if (FAILED(h3)) aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("render reference refused: ") + hresult_text(h3);
+          else reference_bound = true;
+        } else {
+          aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("no default render endpoint");
+        }
+        if (rid) CoTaskMemFree(rid);
       } else {
-        aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("no default render endpoint");
+        aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("no echo cancellation control on this Windows");
       }
-      if (rid) CoTaskMemFree(rid);
-    } else {
-      aec_note_ += (aec_note_.empty() ? "" : "; ") + std::string("no echo cancellation control on this Windows");
     }
+    return "";
+  };
+  aec_note_.clear();
+  bool aec_wanted = options_.communications || options_.system_echo_reference;
+  if (std::string e = prepare(aec_wanted); !e.empty()) return fail(e);
+  if (aec_wanted && !keep_communications_stream(options_, reference_bound)) {
+    // Without the reference the communications stream cancels nothing and only colours the owner's voice: plain capture.
+    log_info("audio", "system echo cancellation has no render reference ({}); using the plain microphone", aec_note_);
+    aec_note_ = "no render reference, plain microphone";
+    aec_wanted = false;
+    if (std::string e = prepare(false); !e.empty()) return fail(e);
   }
   event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 2'000'000, 0, mix, nullptr);

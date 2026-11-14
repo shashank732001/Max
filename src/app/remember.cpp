@@ -103,11 +103,15 @@ void forget_passphrase(const fs::path& data_dir) {
 bool unlock_with_remembered(const fs::path& data_dir, const std::function<bool(const std::string&)>& try_unlock) {
   std::optional<std::string> remembered = load_passphrase(data_dir);
   if (!remembered) return false;
+  // Only a plain "no" from the vault (the remembered passphrase itself is wrong: stale) deletes the saved copy.  A throw
+  // (another instance holds the vault, a throttle from earlier typing, I/O trouble) says nothing about the passphrase: the
+  // copy stays and the exception goes to the caller.
   bool ok = false;
   try {
     ok = try_unlock(*remembered);
   } catch (...) {
-    ok = false;
+    if (!remembered->empty()) secure_zero(remembered->data(), remembered->size());
+    throw;
   }
   if (!remembered->empty()) secure_zero(remembered->data(), remembered->size());
   if (!ok) forget_passphrase(data_dir);

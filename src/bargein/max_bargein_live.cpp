@@ -78,6 +78,8 @@ class TrialMic final : public max::ears::IFrameSource {
     const size_t got = real_.read(out, n);
     std::lock_guard lk(mu_);
     for (size_t i = 0; i < got; ++i) {
+      sum_sq_ += static_cast<double>(out[i]) * out[i];  // the real microphone signal, before the owner is mixed in
+      ++n_sq_;
       const uint64_t p = pos_ + i;
       for (auto& e : events_) {
         if (p == e.start) e.onset_wall = max::monotonic_seconds();
@@ -98,6 +100,14 @@ class TrialMic final : public max::ears::IFrameSource {
     level_ = static_cast<float>(level);
     events_.push_back(Event{pos_ + static_cast<uint64_t>(std::max(0.0, offset_s) * max::audio::kSampleRate)});
   }
+  /// dBFS of the real microphone signal since the last call (Max's own voice plus the room while he speaks).
+  double take_level_dbfs() {
+    std::lock_guard lk(mu_);
+    const double ms = n_sq_ ? sum_sq_ / static_cast<double>(n_sq_) : 0.0;
+    sum_sq_ = 0.0;
+    n_sq_ = 0;
+    return ms > 0 ? 10.0 * std::log10(ms) : -200.0;
+  }
   /// Monotonic time the owner clip started in the microphone signal (0 if it was never reached).
   double onset() {
     std::lock_guard lk(mu_);
@@ -115,6 +125,8 @@ class TrialMic final : public max::ears::IFrameSource {
   uint64_t pos_ = 0;
   std::vector<Event> events_;
   float level_ = 1.0f;
+  double sum_sq_ = 0.0;
+  uint64_t n_sq_ = 0;
 };
 
 // Median band-energy sum (dB, the detector's units) over the loud frames of a clip: the owner's level as the detector sees it.
@@ -171,6 +183,7 @@ int main(int argc, char** argv) {
   max::audio::CaptureOptions opts;
   opts.communications = mode == max::ears::EchoMode::Auto || mode == max::ears::EchoMode::System;
   opts.system_echo_reference = opts.communications;
+  opts.require_reference = mode == max::ears::EchoMode::Auto;
   const std::string device = cfg["audio"].value("input_device", std::string());
   std::vector<float> owner;
   if (n_detect > 0) owner = load_16k(owner_path);
@@ -214,10 +227,12 @@ int main(int argc, char** argv) {
   std::uniform_real_distribution<double> offset_dist(0.4, 1.2);
   int triggers = 0, early = 0, owner_reached = 0, stopped = 0;
   std::vector<double> delays_ms;
-  double speaking_s = 0.0;
+  double speaking_s = 0.0, mic_db_sum = 0.0;
+  int mic_db_n = 0;
   for (int i = 0; i < trials; ++i) {
     fired = false;
     fired_at = 0.0;
+    sim->take_level_dbfs();
     const double offset = detect ? offset_dist(rng) : 0.0;
     if (detect) sim->schedule(offset, level);
     if (!ears.arm_barge_in(&voice.reference(), on_trigger)) {
@@ -228,6 +243,9 @@ int main(int argc, char** argv) {
     voice.say(kSentences[i % kSentenceCount]);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     speaking_s += secs;
+    const double mic_db = sim->take_level_dbfs();
+    mic_db_sum += mic_db;
+    ++mic_db_n;
     const bool heard = ears.disarm_barge_in();
     ears.pause();  // back to half duplex; clears the trigger
     const max::bargein::BargeState st = ears.detector() ? ears.detector()->state() : max::bargein::BargeState::Learning;
@@ -256,7 +274,10 @@ int main(int argc, char** argv) {
                   level, onset > 0 ? "" : " (Max stopped before the owner started)", max::bargein::to_string(st), owner_db, base_db);
     }
   }
+  const std::string final_status = mic->echo_status();
   mic->stop();
+  std::printf("mean real microphone level while Max speaks: %.1f dBFS (%s)\n", mic_db_n ? mic_db_sum / mic_db_n : -200.0,
+              final_status.c_str());
   if (!detect) {
     std::printf("RESULT false triggers: %d of %d sentences (%.0f s of playback); state %s\n", triggers, trials, speaking_s,
                 ears.detector() ? max::bargein::to_string(ears.detector()->state()) : "none");

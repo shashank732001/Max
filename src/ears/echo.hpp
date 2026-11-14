@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/config.hpp"
+#include "ears/aec.hpp"
 
 namespace max::ears {
 
@@ -36,7 +37,8 @@ struct EchoGateConfig {
   double min_corr = 0.3;         // below this the echo is not seen; frames pass
   double playing_db = -50.0;     // reference RMS (dBFS) that counts as "the laptop is playing"
   double gain_alpha = 0.1;       // slow adaptation of the echo gain per confident update
-  static EchoGateConfig from_config(const Json& cfg);  // [audio] echo_margin_db
+  bool aec = true;               // adaptive echo canceller on the loopback, used while Max speaks (barge-in)
+  static EchoGateConfig from_config(const Json& cfg);  // [audio] echo_margin_db, echo_aec
 };
 
 /// The gate's DSP, without devices: reference and microphone energy on an 8 ms grid, the delay search, the echo gain and
@@ -101,6 +103,12 @@ class EchoGate {
   /// Never blocks: when the loopback thread holds the model, the frame passes unchanged.
   bool apply(float* frame, size_t n, double ts);
 
+  /// Adaptive echo cancellation of one microphone frame (kFrame samples ending at ts) with the loopback as reference:
+  /// fills `out` and returns true.  False (nothing filled) when the canceller is off or the loopback is not running.
+  bool cancel(const float* frame, double ts, EchoCanceller::Out& out);
+  const EchoCanceller& canceller() const { return aec_; }
+  EchoCanceller& canceller() { return aec_; }
+
   /// Test seam: reference samples without a device (what the loopback thread does).
   void feed_reference(const float* x, size_t n, double end_ts);
   std::string status() const;
@@ -110,6 +118,7 @@ class EchoGate {
   EchoGateConfig cfg_;
   mutable std::mutex mu_;
   EchoGateModel model_;
+  EchoCanceller aec_;
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> active_{false};

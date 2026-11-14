@@ -37,6 +37,14 @@ class Segmenter {
   void reset();
   bool speaking() const { return speaking_; }
 
+  /// Early point (speculative thinking): `ms` of silence after speech, shorter than the closing silence; 0 = off.
+  void set_early_ms(double ms);
+  /// True once per pause: the open utterance has been silent for the early time but is not closed yet (and had real speech).
+  /// Re-armed when speech resumes.  Call after feed() returned nothing.
+  bool early_due();
+  /// The audio of the open utterance so far (pre-roll + speech + the silence so far).
+  std::vector<float> snapshot() const;
+
   bool hold_short = false;   // waiting for the wake phrase: short utterances then wait longer before closing
   double last_silence_s = 0; // trailing silence of the utterance most recently returned (or discarded)
   std::optional<double> last_speech_db;  // level of the loudest half of its frames
@@ -55,6 +63,8 @@ class Segmenter {
   std::vector<std::vector<float>> buffer_;
   bool speaking_ = false;
   size_t candidate_run_ = 0, silence_run_ = 0, speech_frames_ = 0;
+  size_t early_frames_ = 0;  // 0 = off
+  bool early_fired_ = false;
 };
 
 }  // namespace max::audio

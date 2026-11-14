@@ -18,7 +18,8 @@ std::optional<std::string> load_passphrase(const std::filesystem::path& data_dir
 void forget_passphrase(const std::filesystem::path& data_dir);
 
 /// Try the remembered passphrase through `try_unlock` (true = unlocked).  If there is none, return false.  If it is
-/// there but does not unlock (wrong, vault changed), forget it and return false so the caller prompts.
+/// there but `try_unlock` says no (wrong: stale or the vault changed), forget it and return false so the caller prompts.
+/// If `try_unlock` throws, the file is kept and the exception propagates.
 bool unlock_with_remembered(const std::filesystem::path& data_dir, const std::function<bool(const std::string&)>& try_unlock);
 
 }  // namespace max::app

@@ -76,6 +76,28 @@ bool is_stop_word(std::string_view text) {
   return stop_words().count(s) > 0;
 }
 
+bool is_filler_only(std::string_view text) {
+  const auto words = split_words(normalise_heard(text));
+  for (const auto& w : words)
+    if (filler_sounds().count(w) == 0) return false;
+  return true;
+}
+
+bool is_bare_name(std::string_view text, const std::vector<std::string>& names) {
+  static const std::set<std::string> greetings = {"hey", "hay", "hi", "ok", "okay", "yo", "hello"};
+  const auto words = split_words(normalise_heard(text));
+  if (words.empty() || words.size() > 2) return false;
+  bool name = false;
+  for (const auto& w : words) {
+    if (greetings.count(w) != 0) continue;
+    bool is_name = false;
+    for (const auto& n : names) is_name = is_name || normalise_heard(n) == w;
+    if (!is_name) return false;
+    name = true;
+  }
+  return name;
+}
+
 bool is_side_talk(std::string_view text) {
   const auto words = split_words(normalise_heard(text));
   if (words.empty()) return true;

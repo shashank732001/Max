@@ -120,8 +120,10 @@ add_subdirectory(src/desktop)
 add_subdirectory(tests/desktop)
 
 add_subdirectory(src/ears)
+add_subdirectory(src/ask)
 add_subdirectory(src/app)
 add_subdirectory(tests/ears)
+add_subdirectory(tests/ask)
 add_subdirectory(tests/app)
 add_subdirectory(tests/e2e EXCLUDE_FROM_ALL)
 

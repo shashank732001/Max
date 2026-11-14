@@ -59,6 +59,7 @@ EchoGateConfig EchoGateConfig::from_config(const Json& cfg) {
   EchoGateConfig c;
   const Json a = section(cfg, "audio");
   c.margin_db = a.value("echo_margin_db", c.margin_db);
+  if (a.contains("echo_aec") && a["echo_aec"].is_boolean()) c.aec = a["echo_aec"].get<bool>();
   return c;
 }
 
@@ -276,6 +277,7 @@ void EchoGate::run() {
       rs.process(mono.data(), mono.size(), resampled);
       if (resampled.empty()) continue;
       const double now = monotonic_seconds();
+      if (cfg_.aec) aec_.push_reference(resampled.data(), resampled.size(), now);
       std::lock_guard lk(mu_);
       model_.push_reference(resampled.data(), resampled.size(), now);
     }
@@ -296,14 +298,22 @@ bool EchoGate::apply(float* frame, size_t n, double ts) {
 }
 
 void EchoGate::feed_reference(const float* x, size_t n, double end_ts) {
+  if (cfg_.aec) aec_.push_reference(x, n, end_ts);
   std::lock_guard lk(mu_);
   model_.push_reference(x, n, end_ts);
 }
 
+bool EchoGate::cancel(const float* frame, double ts, EchoCanceller::Out& out) {
+  if (!cfg_.aec || !active_.load()) return false;
+  aec_.process(frame, ts, out);
+  return true;
+}
+
 std::string EchoGate::status() const {
   std::lock_guard lk(mu_);
-  return std::format("gain {:.2f}, delay {:.0f} ms, correlation {:.2f}, {} of {} frames silenced", model_.gain(), model_.delay_ms(),
-                     model_.correlation(), model_.muted(), model_.frames());
+  const std::string aec = cfg_.aec ? std::format("; echo canceller delay {:.0f} ms, ERLE {:.1f} dB", aec_.delay_ms(), aec_.erle_db()) : std::string();
+  return std::format("gain {:.2f}, delay {:.0f} ms, correlation {:.2f}, {} of {} frames silenced{}", model_.gain(), model_.delay_ms(),
+                     model_.correlation(), model_.muted(), model_.frames(), aec);
 }
 
 }  // namespace max::ears

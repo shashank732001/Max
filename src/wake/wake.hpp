@@ -10,6 +10,7 @@ namespace max::wake {
 
 extern const std::vector<std::string> kDefaultAliases;
 extern const std::vector<std::string> kDefaultNames;
+extern const std::vector<std::string> kDefaultStrictAliases;  // noisy-room mis-hearings of "Hey Max", exact match only
 inline constexpr double kDefaultThreshold = 88.0;
 inline constexpr int kDefaultMaxLeadWords = 1;
 inline constexpr int kDefaultTrailingMaxWords = 8;
@@ -27,6 +28,7 @@ struct WakeMatcher {
   int max_lead_words = kDefaultMaxLeadWords;
   std::vector<std::string> names = kDefaultNames;
   int trailing_max_words = kDefaultTrailingMaxWords;
+  std::vector<std::string> strict_aliases = kDefaultStrictAliases;
 
   /// From the config's [wake] section (same rules as WakeMatcher.from_config in Python).
   static WakeMatcher from_config(const nlohmann::json& cfg);
@@ -42,7 +44,8 @@ double fuzzy_ratio(std::wstring_view a, std::wstring_view b);
 WakeMatch match_wake_detail(std::string_view transcript, const std::vector<std::string>& aliases = kDefaultAliases,
                             double threshold = kDefaultThreshold, int max_lead_words = kDefaultMaxLeadWords,
                             const std::vector<std::string>& names = kDefaultNames,
-                            int trailing_max_words = kDefaultTrailingMaxWords);
+                            int trailing_max_words = kDefaultTrailingMaxWords,
+                            const std::vector<std::string>& strict_aliases = kDefaultStrictAliases);
 
 /// True if the text stops on a word that normally continues ("open", "to", "and", ...).
 bool ends_with_dangling_word(std::string_view text, const std::vector<std::string>& extra = {});

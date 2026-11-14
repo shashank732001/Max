@@ -95,6 +95,9 @@ class Vault {
 
   bool unlocked() const;
   bool exists() const;
+  /// True when another live process holds the single-instance lock of `data_dir` (a stale .lock file left by a crashed
+  /// process does not count).  Call it before this process takes the lock itself.
+  static bool in_use_by_other(const std::filesystem::path& data_dir);
   const std::filesystem::path& data_dir() const { return data_dir_; }
 
   /// Create the vault.  `initial` maps "core"/"week"/"secrets" to plaintext.  The vault stays unlocked.

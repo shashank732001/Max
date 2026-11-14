@@ -51,6 +51,10 @@ class BrainAdapter final : public IBrain {
   brain::TurnResult ask(const std::string& text, const brain::SentenceCallback& cb) override { return b_->ask(text, cb); }
   void interrupt() override { b_->interrupt(); }
   void close() override { b_->close(); }
+  void hold_tools() override { b_->hold_tools(); }
+  void release_tools() override { b_->release_tools(); }
+  void deny_held_tools() override { b_->deny_held_tools(); }
+  int tool_requests() override { return b_->tool_requests(); }
   brain::Brain& brain() { return *b_; }
 
  private:
@@ -75,6 +79,7 @@ class TextEars final : public IEars {
   explicit TextEars(std::istream& in = std::cin);
   std::string wait_for_wake() override;
   std::optional<std::string> listen(double timeout_s) override;
+  std::optional<std::string> listen_reply(double timeout_s) override;
   std::map<std::string, double> pop_timing() override { return {}; }
   void pause() override {}
   void resume() override {}

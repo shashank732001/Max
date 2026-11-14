@@ -3,7 +3,7 @@
 // the fixed memory-tools allow list (default): the model can call remember / forget / recall on a THROWAWAY memory vault
 // in a temp folder, and every other tool call (shell, files, web) is denied by the PreToolUse hook.
 //
-//   max_chat.exe [--cli PATH] [--deny-all] [--once "text"]... [--interrupt-after-first-sentence] [--trace]
+//   max_chat.exe [--cli PATH] [--fixed] [--deny-all] [--once "text"]... [--interrupt-after-first-sentence] [--trace]
 //                [--measure-idle SECONDS] [--keep] [--timeout SECONDS]
 // Without --once it reads lines from stdin; "/stop" interrupts the running reply, "/quit" ends.
 #include <chrono>
@@ -28,7 +28,7 @@ using Clock = std::chrono::steady_clock;
 int main(int argc, char** argv) {
   std::vector<std::string> once;
   std::string cli;
-  bool deny_all = false, trace = false, keep = false, probe_interrupt = false;
+  bool fixed = false, deny_all = false, trace = false, keep = false, probe_interrupt = false;
   int interrupt_after = 0;
   double measure_idle = -1, timeout_s = 0;
   for (int i = 1; i < argc; ++i) {
@@ -36,6 +36,7 @@ int main(int argc, char** argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
     if (a == "--cli") cli = next();
     else if (a == "--deny-all") deny_all = true;
+    else if (a == "--fixed") fixed = true;  // the old behaviour: one model (Sonnet) at effort low, no switching
     else if (a == "--once") once.push_back(next());
     else if (a == "--interrupt-after-first-sentence") interrupt_after = 1;
     else if (a == "--interrupt-after-sentences") interrupt_after = std::stoi(next());
@@ -75,6 +76,10 @@ int main(int argc, char** argv) {
   BrainConfig cfg;
   if (!cli.empty()) cfg.cli_path = widen(cli);
   if (timeout_s > 0) cfg.turn_timeout_s = timeout_s;
+  if (fixed) {
+    cfg.auto_model = false;
+    cfg.effort = "low";
+  }
   Brain brain(cfg, authorizer, registry, [&] { return memory.context(); });
 
   const auto t_start = Clock::now();
@@ -129,7 +134,7 @@ int main(int argc, char** argv) {
     });
     std::cout << "[turn: " << r.sentences << " sentence(s), first sentence " << static_cast<int>(r.timing.first_sentence)
               << " ms, first event " << static_cast<int>(r.timing.first_event) << " ms, done " << static_cast<int>(r.timing.done)
-              << " ms" << (r.interrupted ? ", interrupted" : "") << (r.failed ? ", FAILED" : "") << "]\n";
+              << " ms, model " << r.model << ", tier " << (r.tier.empty() ? "-" : r.tier) << ", escalations " << r.escalations << (r.interrupted ? ", interrupted" : "") << (r.failed ? ", FAILED" : "") << "]\n";
   };
 
   if (!once.empty()) {

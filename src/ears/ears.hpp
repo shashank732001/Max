@@ -4,6 +4,7 @@
 // arm / disarm may be called from others.
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "bargein/bargein.hpp"
 #include "core/config.hpp"
 #include "ears/mic.hpp"
+#include "ears/near_end.hpp"
 #include "wake/wake.hpp"
 
 namespace max::ears {
@@ -39,6 +41,9 @@ class IEars {
   virtual std::string wait_for_wake() = 0;
   /// Wait up to timeout_s for speech to start; its transcript, or nullopt.
   virtual std::optional<std::string> listen(double timeout_s) = 0;
+  /// The answer to a question Max just asked (a gate confirmation).  Same as listen() for a microphone; the keyboard reader
+  /// ignores lines that were typed or piped before the question, so they stay for the next request instead of being eaten.
+  virtual std::optional<std::string> listen_reply(double timeout_s) { return listen(timeout_s); }
   /// Monotonic marks (speech_end, closed, wake, command) of the last capture; cleared by the call.
   virtual std::map<std::string, double> pop_timing() = 0;
   /// Stop hearing (Max is speaking, or a gate prompt is on): discard buffered and incoming audio.
@@ -47,6 +52,10 @@ class IEars {
   virtual void close() = 0;
   /// Called (listening thread) the moment an utterance closes, before it is transcribed.
   virtual void set_on_capture(std::function<void()> fn) = 0;
+  /// Speculative thinking: while wait_for_wake / listen run, a pause shorter than the end-of-utterance silence calls `fn`
+  /// (listening thread) with the transcript so far (after the wake phrase; never a sentence that ends mid-phrase).  The call
+  /// returns normally with the final text later.  Empty `fn` = off; default: never called.
+  virtual void set_on_early(std::function<void(const std::string&)> fn) { (void)fn; }
   /// Keep the mic open while Max speaks; `on_trigger` runs (monitor thread) when the owner talks over him.
   /// False (mic stays paused) if barge-in is off, unsupported or has disabled itself.
   virtual bool arm_barge_in(bargein::EchoReference* reference, std::function<void()> on_trigger) = 0;
@@ -54,6 +63,21 @@ class IEars {
   virtual bool disarm_barge_in() = 0;
   /// After a trigger: finish capturing what the owner is saying (pre-roll included) and transcribe it.
   virtual std::optional<std::string> listen_interrupt(double timeout_s = 6.0) = 0;
+  /// True when the owner has talked over Max since arming and the capture has not been taken yet (the monitor stays armed
+  /// across a turn, so this can become true while Max is between two sentences).
+  virtual bool barge_in_pending() { return false; }
+  /// Continuation watch: the utterance that wait_for_wake / listen just returned may not be the whole sentence (a long pause in
+  /// the middle closed it).  From now until end_continuation() (or pause / resume / arm_barge_in / the next listen) the microphone
+  /// keeps being read; `on_speech` runs (watch thread) when the owner starts talking again, no wake word needed.  False = not
+  /// supported (the keyboard reader): the caller then pauses the ears as before.
+  virtual bool watch_continuation(std::function<void()> on_speech) { (void)on_speech; return false; }
+  /// True while the owner is talking (or the transcript of what they said is not taken yet) since watch_continuation().
+  virtual bool continuation_speaking() { return false; }
+  /// Wait up to timeout_s for the speech heard since the watch started to close and be transcribed.  The text, or nullopt when
+  /// there was none, only a noise, or the transcript was empty (the watch then goes on).  A returned text ends the watch.
+  virtual std::optional<std::string> take_continuation(double timeout_s) { (void)timeout_s; return std::nullopt; }
+  /// Stop watching (any thread).  Whatever was heard is discarded.
+  virtual void end_continuation() {}
 };
 
 class ITranscriber {
@@ -84,6 +108,7 @@ inline constexpr double kShortWakeOnlyS = 2.1;
 inline constexpr double kAckMuteS = 0.35;
 inline constexpr double kDanglingWaitS = 1.5;
 inline constexpr int kDanglingMaxExtensions = 2;
+inline constexpr double kEarlyThinkMs = 350.0;  // [app] early_think_ms default: pause after which the app may start thinking early
 
 class Ears final : public IEars {
  public:
@@ -99,9 +124,15 @@ class Ears final : public IEars {
   void resume() override;
   void close() override;
   void set_on_capture(std::function<void()> fn) override;
+  void set_on_early(std::function<void(const std::string&)> fn) override;
   bool arm_barge_in(bargein::EchoReference* reference, std::function<void()> on_trigger) override;
   bool disarm_barge_in() override;
   std::optional<std::string> listen_interrupt(double timeout_s = 6.0) override;
+  bool barge_in_pending() override { return barge_fired_.load(); }
+  bool watch_continuation(std::function<void()> on_speech) override;
+  bool continuation_speaking() override;
+  std::optional<std::string> take_continuation(double timeout_s) override;
+  void end_continuation() override;
 
   bool barge_in_available() const;
   /// Test access.
@@ -113,12 +144,14 @@ class Ears final : public IEars {
   std::optional<Audio> next_utterance(std::optional<double> timeout_s);
   bool sync_epoch();
   void note_capture();
+  void maybe_early();
   void track_owner_level();
   std::string command_remainder(const Audio& audio, const std::string& wake_remainder, int wake_words, bool trailing);
   Audio extend_dangling(Audio audio, std::string& text);
   wake::WakeMatch extend_wake(Audio audio, wake::WakeMatch match);
   void note_interrupt_result(bool real);
   void end_barge(bool discard);
+  void join_barge_thread();
   void monitor_loop(std::function<void()> on_trigger);
   std::optional<Audio> seed_segmenter(const std::vector<std::vector<float>>& frames);
   std::string transcribe(ITranscriber& t, const Audio& a) { return t.transcribe(a.data(), a.size()); }
@@ -135,19 +168,36 @@ class Ears final : public IEars {
   std::mutex timing_mu_;
   std::map<std::string, double> timing_;
   std::function<void()> on_capture_;
+  std::mutex early_mu_;
+  std::function<void(const std::string&)> on_early_;
+  int early_mode_ = 0;  // 0 off, 1 waiting for the wake phrase, 2 listening for a command (listening thread only)
   // barge-in
   bargein::BargeInConfig barge_cfg_;
   std::unique_ptr<bargein::BargeInDetector> barge_;
   BargeVad barge_vad_;
   std::thread barge_thread_;
+  std::mutex join_mu_;  // close() runs from the app thread and from request_stop() at once: only one may join the monitor thread
   std::atomic<bool> barge_stop_{false};
   std::atomic<bool> barge_fired_{false};
+  std::atomic<bool> barge_running_{false};  // the monitor thread is watching the microphone
+  NearEndConfig near_cfg_;
+  std::unique_ptr<NearEndDetector> near_;  // echo-cancelled detector (used when the frames come from the canceller)
+  bool fired_cancelled_ = false;
   std::mutex seed_mu_;
   std::vector<std::vector<float>> barge_seed_;
   bool have_seed_ = false;
   std::atomic<bool> barge_off_;
   int barge_empty_ = 0;
   std::optional<double> owner_db_;
+  // continuation watch (see IEars::watch_continuation)
+  enum class Cont { None, Speaking, Ready };
+  void continuation_loop(std::function<void()> on_speech);
+  std::thread cont_thread_;
+  std::atomic<bool> cont_stop_{false};
+  std::mutex cont_mu_;
+  std::condition_variable cont_cv_;
+  Cont cont_state_ = Cont::None;
+  std::string cont_text_;
 };
 
 }  // namespace max::ears

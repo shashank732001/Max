@@ -120,3 +120,66 @@ by subject folding is an approximation (finding 4 was one class; the exact fix i
 IPv6 zone edge cases beyond those sampled, `ctypes` paths (ancestor pids are real, tested only with fake pids), real filesystem facts
 (`resolve_paths` is injected in all tests), concurrency under a real brain; (4) ASan only partly done; (5) the spoken dialogue is tested with
 scripted callbacks, not with real speech recognition output.
+
+## End-to-end test findings (intentional C++ divergences from the Python reference)
+
+Found by an end-to-end run of Max (real Claude turns, relaxed profile). Each is stricter than `riskgate.py`, listed here so the parity
+corpus (147,581 rows, still 0 mismatches) is understood to cover the reference behaviour only. Count of corpus rows that changed: 0 in every
+case (the new behaviour is behind a C++-only flag or matches no corpus row); the unit tests in `tests\gate\test_gate.cpp`,
+`tests\app\test_gate_authorizer.cpp` and `tests\desktop\test_ui.cpp` lock the new behaviour.
+
+1. **Deletes that slipped through (reported: a `Remove-Item` ran with `rules: []`, `asked: false`).** Not a defect in the common shapes:
+   `Remove-Item`, `rm`, `del`, `erase`, `ri`, `rd`, `rmdir`, `-LiteralPath`, `-Path`, quoted, `-Force`, piped, `;` and `&&` chains,
+   `cmd /c del`, `[IO.File]::Delete` all CONFIRM (REPEAT when wildcard / recursive). The ALLOW is the documented "disposable delete"
+   (`SECURITY_POLICY_V2.md` section 2): a target strictly inside `%TEMP%`, or a file a `Write` call created in this process
+   (`RelaxState::created`, `gate.cpp after_allowed`). A sandbox folder under `%TEMP%`, or a file Max just wrote, therefore deletes without a
+   question while siblings made by the shell ask. Kept as designed (test: "documented exemptions stay"). Real gaps found and closed, all previously ALLOW outside `%TEMP%`: `node/bun -e "require('fs').rmSync/rm/rmdir/unlink(Sync)(...)"` and
+   destructured `rmSync(...)` (the reference only knew the literal `fs.rm...`; the corpus even holds `node -e "require('fs').rmSync('a')"`
+   as ALLOW), `Shell.Application ... InvokeVerb('delete')`, and `wmic ... delete` (`SH-METHOD` knew it, the relaxed tiering did not).
+   Done as ONE new relaxed-only hit `DEL-SCRIPT` (CONFIRM) in `relaxed_extras`, behind `PolicyContext::extra_delete_shapes` (C++ only,
+   default false, set by `make_policy_context`), so the strict profile and every corpus row are untouched. Divergence: stricter on those
+   inputs only, in the app.
+   Not closed (inherent to a text gate): constructed command names such as `&('Remove'+'-Item')`, `sdelete`, `npx del-cli`.
+2. **audit.log readable.** The reference rule P-AUDIT allows reading `data\audit.log*` and `data\max.log*` (`SECURITY_POLICY_V2.md`
+   table: "P-AUDIT read ALLOW"). The owner wants them unreadable by the tools. `PolicyContext::deny_audit_read` (C++ only, default
+   false so the corpus is unchanged; `make_policy_context` sets it) makes `classify_one` fall through to P-VAULT (DENY) for them.
+   The effective data folder was already covered: with `--data-dir` the root is the data folder's parent, `ask.token`, `unlock.dpapi`
+   and everything else under `data\` were already P-VAULT DENY for Read / Grep / Glob / Edit / shell. Divergence: reads of `audit.log*` /
+   `max.log*` directly under the vault folder, app only.
+3. **Taint after WebFetch.** Works as designed: `taint_source` returns `webfetch` / `websearch`, `after_allowed` sets the state, and the
+   audit field `tainted` is the state BEFORE the call (so the fetch's own record says false) and is reset by `begin_turn()` for every
+   new owner request (design section 4). Records of later calls in the same request say true. Tests added; no code change.
+4. **`Start-Process 'mailto:...'`.** ALLOW by design (`SECURITY_DESIGN.md` SH-START, `SECURITY_POLICY_V2.md` `open_app`: "it only opens a
+   draft"); the UI-SEND pre-check and SH-MAIL gate the actual send. Unchanged.
+5. **"Don't Save" raised UI-DELETE.** `kDeletePhrases` (`ui_logic.cpp`) listed discard / don't save / do not save / without saving. Removed
+   (they discard an unsaved scratch document: neither a delete nor a send); added "to recycle bin". Delete, Remove, Erase, Empty (Recycle
+   Bin), Trash, Uninstall, Format, Clear all / history / cache / data still ask. C++-only UI check, not part of the parity corpus.
+6. **"Python" in refusals.** The P-SELF text ("change Max's own program files or Python") is part of the reference rows (thousands of corpus
+   rows compare it), so the gate library keeps it; `GateAuthorizer` removes " or Python" from every spoken line and returned message.
+
+## Security-review follow-ups (C++ only; same pattern: new strictness behind flags the app sets, parity corpus untouched)
+
+7. **Wildcards and recursive Grep/Glob reaching Max's data files** (`PolicyContext::deny_data_reach`, default false; `make_policy_context`
+   sets it). Before: `Get-Content C:\max\d*\unlock.dpapi`, `...\dat?\ask.token`, `...\*\audit.log`, `cat /c/max/d*/ask.token` were ALLOW because
+   `wild_reps` / `vault_suffix` did not list `audit.log`, `max.log`, `ask.token`, `unlock.dpapi`, `unlock.fail`. Now (flag on): all five names are
+   in `wild_reps` (any wildcard that can match one is P-VAULT DENY like the literal path; `audit.log` follows `deny_audit_read`), `ask.token` and
+   `unlock.dpapi` join the vault-name suffix rule, and the Glob/Grep GLOB-SECRET word list gains them.
+   **Rule for Grep / Glob** (`assess.cpp search_reaches_data`): the search root is `path` (default: the working folder). It matters only when
+   that root is the data folder's ancestor (the config root, the home folder when Max lives under it, a drive root). Then, for Grep (a
+   recursive content search): no `glob` filter, a `!`-only filter, or a filter that can match a data file name (`*.log`, `**/*.{py,token}`) is
+   DENY (P-VAULT: "search a folder that contains Max's private data; pick a narrower folder or a file filter that leaves it out"); a
+   filter that cannot match one (`*.py`, `*.{cpp,hpp}`) is allowed. For Glob (names only): DENY only when `pattern` (relative to the root, `**`
+   recursive) can match a data file, so `**/*.py` and `*.log` (not recursive) in the home folder stay allowed. The gate cannot express "exclude
+   this folder", so there is no rewrite; the message tells the model to narrow the path. Searches elsewhere are unaffected. Shell recursion
+   (`gci -r`, `findstr /s`, `rg`, `grep -r` piped to a reader) was already modelled by `SH-ENUM-DATA` (DENY inside Max's folder, CONFIRM from
+   an ancestor such as home) and now also sees the added names. Divergence: stricter on those inputs only, in the app.
+8. **Constructed delete commands** (`extra_delete_shapes`, relaxed `relaxed_extras`): the call operator or `.` followed by `(`
+   (`&('Remove'+'-Item') x`, `& (gcm R*-It*) x`), and `iex` / `Invoke-Expression` of a parenthesised, `$variable` or concatenated argument, give
+   CONFIRM `SH-UNKNOWN` (what `$c='Remove-Item'; & $c` already got). `DEL-SCRIPT` now also matches `.rm(` / `.rmdir(` / `.unlink(` (+`Sync`),
+   e.g. `fs.promises.rm(...)`, `const fs=require('fs'); fs.rm(...)`, but only when the text names fs / require / node / bun / deno. A literal
+   `iex 'Get-Date'` and plain text such as `echo "a.rm(b)"` are not flagged.
+9. **"Discard" is a delete again** (`ui_logic.cpp`): "Discard Changes" (VS Code, GitHub Desktop) and a mail "Discard" destroy work, so they
+   ask. Only "Don't Save" / "Do not save" and "Without saving" stay non-destructive; "Delete without saving" and "Discard and close" ask.
+   (Replaces the discard part of item 5.)
+10. **"or Python" strip** (`gate_authorizer.cpp user_text`): rewrites only the gate's exact fixed wording ("Max's own program files or Python")
+    instead of every " or Python" in the spoken text, so a model-chosen path or name like `x or Python.txt` is read out as it is.

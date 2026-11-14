@@ -59,6 +59,8 @@ class MaxApp {
   // One conversation: the name (and maybe the request) was heard; talk until the owner is done.
   void converse(const std::string& first_text);
   /// Send `text` to the brain and speak the reply sentence by sentence.  An Interruption if the owner talked over Max.
+  /// If the owner resumes talking (no wake word) before Max starts to answer or an action runs, the turn is cancelled like a
+  /// speculative one and a new turn starts on the first part joined with what they added.
   std::optional<Interruption> turn(const std::string& text, const std::string& note = {});
 
   // ---- the gate's callbacks (any thread); `gate` = true reports "confirming" instead of "speaking"
@@ -83,16 +85,36 @@ class MaxApp {
   void maybe_rollover(bool force);
   std::optional<std::string> answer_to_name();
   std::optional<std::string> listen_followup();
+  /// The owner said only the name inside the follow-up window: wait a moment for the rest (the pause after "Max," may have closed the
+  /// utterance); if nothing follows, the same short acknowledgement as for a call from idle.
+  std::optional<std::string> after_bare_name();
   void local(const std::string& action);
+  /// One attempt of turn(); `continuation` (when not null) receives what the owner added if the attempt was cancelled for it.
+  std::optional<Interruption> turn_once(const std::string& text, const std::string& note, std::string* continuation);
   std::optional<Interruption> say_model(const std::string& sentence, const Prepared& prepared);
   std::optional<Interruption> speak_reply(const std::string& sentence, const Prepared& prepared);
   bool arm_barge_in();
+  /// The owner talked over Max (speech or the pause between two sentences): stop, listen to them without the wake word.
+  std::optional<Interruption> take_interruption();
+  /// Between two sentences of a turn: has the owner started talking?  nullopt = no (or only noise, which Max ignores).
+  std::optional<Interruption> barge_in_gap();
+  void stop_barge_watch();
   void chime_if_enabled(const std::string& kind);
   void on_capture();
   void log_turn(const std::string& request, const std::vector<std::string>& spoken, bool failed);
   std::string ack();
   std::string progress_line();
   void begin_turn_timer();
+  // ---- speculative turns (the owner paused briefly: think now, act only once the utterance is confirmed final)
+  struct Run;
+  std::unique_ptr<Run> start_run(const std::string& prompt, const std::string& key, bool confirmed);
+  void set_early(bool on);
+  void on_early(const std::string& text);
+  void cancel_spec();
+  void cancel_run(Run& run);  // deny held tools, interrupt the model, join its producer, release the hold; marks the prompt superseded
+  std::string wait_for_wake_early();
+  std::optional<std::string> listen_early(double timeout_s);
+  std::string take_superseded();
   std::shared_ptr<TurnTimer> timer() const;
   Prepared prepare(const std::string& sentence);
 
@@ -120,10 +142,19 @@ class MaxApp {
   bool text_mode_;
   double followup_s_;
   bool barge_in_;
+  std::vector<std::string> names_;  // [wake] names: the spellings that call him on their own
+  std::atomic<bool> barge_flag_{false};  // the monitor heard the owner (set on its thread, taken by the turn)
+  bool in_turn_ = false;                 // app thread: inside turn(); the monitor then stays armed between sentences
+  bool barge_armed_ = false;             // app thread: arm_barge_in() succeeded and was not stopped since
   bool chimes_;
   bool ack_active_ = false;
   double progress_after_s_;
   std::string last_ack_, last_progress_;
+  bool speculative_ = false;    // [app] early_think_ms > 0
+  bool superseded_ = false;     // a speculative prompt was thrown away: the next prompt says so
+  std::unique_ptr<Run> spec_;   // the speculative turn in flight (app thread only)
+  double continue_grace_s_ = 0;  // [app] continue_grace_ms: tools stay held this long after the utterance closes; 0 = off
+  std::atomic<bool> cont_flag_{false};  // the ears heard the owner start talking again (watch thread)
   std::mutex ack_mu_;
   std::thread ack_thread_;
 };

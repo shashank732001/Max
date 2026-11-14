@@ -248,6 +248,7 @@ struct Vault::InstanceLock {
   }
   void release() {
     if (!held()) return;
+    DeleteFileW(path.c_str());  // still holding the lock: nobody else can have taken it; the file goes when the handle closes
     UnlockFile(h, 0, 0, 1, 0);
     CloseHandle(h);
     h = INVALID_HANDLE_VALUE;
@@ -265,6 +266,18 @@ Vault::~Vault() {
     instance_->release();
   } catch (...) {
   }
+}
+
+bool Vault::in_use_by_other(const fs::path& data_dir) {
+  // The lock is a byte-range lock the OS drops when its owner dies, so a .lock file left behind by a crashed process
+  // never counts: only a live holder makes LockFile fail.
+  HANDLE f = CreateFileW((data_dir / L".lock").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;  // no lock file: nobody holds it
+  const bool held = !LockFile(f, 0, 0, 1, 0);
+  if (!held) UnlockFile(f, 0, 0, 1, 0);
+  CloseHandle(f);
+  return held;
 }
 
 bool Vault::unlocked() const {

@@ -80,8 +80,59 @@ std::vector<Hit> file_hits(const std::string& tool, const std::string& raw, cons
   return {h};
 }
 
-static std::vector<Hit> glob_hits(const Json& inp, const PolicyContext& ctx, const Roots& r, const Json* facts) {
+// C++ only (PolicyContext::deny_data_reach): `a{b,c}d` -> {abd, acd} (one level is enough for a file filter)
+static std::vector<std::string> brace_variants(const std::string& s) {
+  size_t o = s.find('{');
+  size_t c = o == std::string::npos ? o : s.find('}', o);
+  if (c == std::string::npos) return {s};
+  std::vector<std::string> out;
+  std::string body = s.substr(o + 1, c - o - 1);
+  size_t start = 0;
+  while (true) {
+    size_t comma = body.find(',', start);
+    std::string alt = body.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+    for (const auto& rest : brace_variants(s.substr(0, o) + alt + s.substr(c + 1))) out.push_back(rest);
+    if (comma == std::string::npos) break;
+    start = comma + 1;
+  }
+  return out;
+}
+
+// C++ only: does a Grep (recursive content search) or Glob rooted at an ancestor of Max's data folder reach a protected file?
+static bool search_reaches_data(const std::string& root_raw, const std::string& filter, bool is_grep, const PolicyContext& ctx, const Roots& r) {
+  std::vector<std::string> cwd = {ctx.cwd};
+  const std::vector<std::string> reps = data_file_reps(r);
+  static const Regex& absolute = Regex::get(R"(^(?:[a-z]:|\\\\))", py::RE_I);
+  for (const NormPath& np : norm_paths(root_raw, ctx, &cwd)) {
+    if (!np.path) continue;
+    const std::string& q = *np.path;
+    for (const std::string& rep : reps) {
+      if (!under(rep, q)) continue;
+      if (filter.empty()) { if (is_grep) return true; continue; }
+      if (is_grep && filter[0] == '!') return true;  // an exclusion-only filter still includes everything else
+      for (const std::string& f : brace_variants(py::lower(py::replace(filter, "/", "\\")))) {
+        if (is_grep) {
+          size_t cut = rep.rfind('\\');
+          if (f.find('\\') == std::string::npos ? py::fnmatchcase(rep.substr(cut + 1), f) : wild_match("**\\" + f, rep, false)) return true;
+        } else if (wild_match(absolute.search(f) ? f : q + "\\" + f, rep, false)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static std::vector<Hit> glob_hits(const Json& inp, const PolicyContext& ctx, const Roots& r, const Json* facts, bool is_grep) {
   std::vector<Hit> hits;
+  if (r.deny_data_reach) {  // C++ only
+    const Json* pv = get(inp, "path");
+    std::string root = (pv && pv->is_string() && !py::strip(pv->get<std::string>()).empty()) ? pv->get<std::string>() : ctx.cwd;
+    const Json* fv = get(inp, is_grep ? "glob" : "pattern");
+    std::string filter = (fv && fv->is_string()) ? py::strip(fv->get<std::string>()) : "";
+    if (search_reaches_data(root, filter, is_grep, ctx, r))
+      hits.push_back(one(DENY, "P-VAULT", "search a folder that contains Max's private data; pick a narrower folder or a file filter that leaves it out")[0]);
+  }
   static const Regex& pathlike = Regex::get(R"([\\/]|^[a-z]:)", py::RE_I);
   for (const char* key : {"path", "pattern", "glob"}) {
     const Json* v = get(inp, key);
@@ -91,7 +142,7 @@ static std::vector<Hit> glob_hits(const Json& inp, const PolicyContext& ctx, con
     if (k != "path") {
       std::string low = py::lower(s);
       for (const char* bad : kGlobBad)
-        if (low.find(bad) != std::string::npos) { hits.push_back(one(DENY, "GLOB-SECRET", "search for credential or Max memory files")[0]); break; }
+        if (low.find(bad) != std::string::npos || (r.deny_data_reach && (low.find("unlock.dpapi") != std::string::npos || low.find("ask.token") != std::string::npos))) { hits.push_back(one(DENY, "GLOB-SECRET", "search for credential or Max memory files")[0]); break; }
     }
     if (k == "path" || pathlike.search(s)) {
       std::vector<std::string> cwd = {ctx.cwd};
@@ -168,7 +219,7 @@ std::vector<Hit> assess_hits(const std::string& tool, const Json& inp, const Pol
     if (!path) return cat(unparseable(tool, "no path"));
     return cat(file_hits(tool, *path, "write", ctx, r, facts, low != "write"));
   }
-  if (low == "glob" || low == "grep") return cat(glob_hits(inp, ctx, r, facts));
+  if (low == "glob" || low == "grep") return cat(glob_hits(inp, ctx, r, facts, low == "grep"));
   if (low == "webfetch") {
     auto url = field(inp, {"url"});
     if (!url) return cat(unparseable(tool, "no url"));

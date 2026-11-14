@@ -44,6 +44,13 @@ class IBrain {
   virtual brain::TurnResult ask(const std::string& text, const brain::SentenceCallback& on_sentence) = 0;
   virtual void interrupt() = 0;
   virtual void close() = 0;
+  /// Speculative turns: while held, tool requests wait before the risk gate (nothing runs, nothing is asked aloud);
+  /// release lets them go on to the normal gate; deny answers them "denied" (the turn is being thrown away).
+  virtual void hold_tools() {}
+  virtual void release_tools() {}
+  virtual void deny_held_tools() {}
+  /// Counter of tool requests that went on to the risk gate (compare two readings: did anything run since?).
+  virtual int tool_requests() { return 0; }
 };
 
 /// The slice of Memory the app uses.

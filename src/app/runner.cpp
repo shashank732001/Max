@@ -12,6 +12,7 @@
 #include "app/gate_authorizer.hpp"
 #include "app/setup.hpp"
 #include "app/wiring.hpp"
+#include "ask/endpoint.hpp"
 #include "brain/brain.hpp"
 #include "core/log.hpp"
 #include "core/scrub.hpp"
@@ -163,6 +164,10 @@ int AppRunner::run() {
     open_vault(*memory, io, remember_options(cfg_, ddir));
     vault_ms = ms_since(t_vault);
   } catch (const StartupAbort& e) {
+    if (e.code == kExitAlreadyRunning) {  // open_vault already said so
+      emit("error", "Max is already running with this data folder.");
+      return e.code;
+    }
     io.tell("Max's memory was not unlocked, so Max did not start.");
     emit("locked", "Could not unlock Max's memory");
     return e.code;
@@ -252,6 +257,7 @@ int AppRunner::run() {
   BrainWiring wiring = wire_computer_control<kGateApprovedForTools>(cfg_, bc, *registry, host);
   auto brain_obj = std::make_shared<brain::Brain>(bc, wiring.authorizer, registry, [m = memory.get()] { return m->context(); });
   auto brain_adapter = std::make_shared<BrainAdapter>(brain_obj);
+  if (opts_.timing_report) brain_obj->set_turn_report([&io](const std::string& s) { io.tell(s); });
   if (!wiring.computer_control) io.tell(kComputerControlDisabledLine);
   log_info("app", "computer control: {}", wiring.computer_control ? "enabled (gate approved)" : "disabled in this build");
 
@@ -280,6 +286,10 @@ int AppRunner::run() {
   MaxApp app(cfg_, ears, voice, brain_adapter, std::make_shared<MemoryAdapter>(*memory, [b = brain_obj](const std::string& t) { return b->summarize(t); }), ao);
   app_ref = &app;
 
+  // The local ask endpoint (Triton asks Max questions): its own tool-less Claude session, started on the first question.
+  // Starting only opens a loopback socket, so voice start-up is not delayed; any failure is just a warning.
+  std::unique_ptr<ask::AskEndpoint> ask_endpoint = ask::start_endpoint(cfg_, bc, ddir);
+
   DelayedAction stopper, reporter;
   io.tell(std::string("Max is ready. ") + (opts_.text_mode ? "Type a request." : "Just say 'Max'.") + " Ctrl+C to quit.");
   if (opts_.report_memory_after_s > 0)
@@ -306,6 +316,7 @@ int AppRunner::run() {
   app_ref = nullptr;
   stopper.cancel();
   reporter.cancel();
+  if (ask_endpoint) ask_endpoint->stop();
   return 0;
 }
 

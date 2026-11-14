@@ -92,8 +92,17 @@ class FileSource final : public IFrameSource {
 std::unique_ptr<FileSource> make_file_source(const std::vector<std::pair<double, std::string>>& script);
 
 struct Frame {
-  std::vector<float> samples;  // kFrame samples
+  std::vector<float> samples;  // kFrame samples (while barge-in monitors: the microphone with the speakers' echo cancelled)
   double ts = 0;               // monotonic seconds at the END of the frame
+  // Set only when the echo canceller produced `samples` (barge-in monitoring with the loopback running):
+  bool cancelled = false;
+  std::vector<float> ref;      // the reference as heard now (kFrame samples)
+  double ref_ms = 0;           // its mean-square
+  double ref_recent_ms = 0;    // loudest mean-square of the reference over the last 0.7 s
+  double ref_tail_ms = 0;
+  double echo_corr = 0;
+  bool aec_delay_known = false;
+  uint32_t aec_epoch = 0;      // the canceller's epoch (changes when it was reset or the delay moved)
 };
 
 class MicStream {
@@ -129,8 +138,8 @@ class MicStream {
   /// Open the mic while Max speaks (barge-in): flush, no resume guard, frames queue as usual.  The loopback gate is
   /// bypassed meanwhile (see set_gate_bypass): the barge-in monitor must hear the owner, not the gate's cleaned signal.
   void monitor();
-  /// While on, the loopback gate does not silence frames (the barge-in monitor and its pre-roll get the raw microphone).
-  /// monitor() turns it on; pause()/resume() turn it off; barge-in turns it off again once the owner's speech is captured.
+  /// While on, the loopback gate does not silence frames; instead (when the loopback runs) the echo canceller cleans them and
+  /// the frames carry the canceller's reference (Frame::cancelled).  monitor() turns it on; pause()/resume() turn it off.
   void set_gate_bypass(bool on) { gate_bypass_ = on; }
   bool gate_bypass() const { return gate_bypass_.load(); }
   /// True when Windows' echo cancellation is confirmed active on the capture stream.
@@ -142,6 +151,10 @@ class MicStream {
   void push(Frame f);
   std::string description() const { return source_ ? source_->description() : std::string(); }
   bool echo_gate_active() const { return gate_ && gate_->active(); }
+  /// Diagnostics: the echo gate (null when there is none).
+  EchoGate* echo_gate() { return gate_.get(); }
+  /// The echo canceller's state, for the log (empty when there is none).
+  std::string aec_status() const;
 
  private:
   void run();
@@ -156,6 +169,7 @@ class MicStream {
   std::atomic<bool> started_{false};
   std::atomic<bool> stop_{false};
   std::mutex mu_;
+  std::mutex stop_mu_;  // stop() runs from the app thread (shutdown) and from request_stop() at the same time: one joins, the other waits
   std::condition_variable cv_;
   std::deque<Frame> queue_;
   std::thread thread_;

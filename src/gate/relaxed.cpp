@@ -692,6 +692,22 @@ std::vector<Hit> relaxed_extras(const RC& rc) {
     }
   }
   if (rc.has(UNINSTALL)) out.push_back(mk(CONFIRM, "DEL-UNINSTALL", "uninstall software"));
+  // C++ ONLY (PolicyContext::extra_delete_shapes; off = identical to the Python gate): deletes the reference lets through
+  // (found by the end-to-end test): node / bun `require('fs').rmSync(..)`, a destructured `rmSync(..)`, the Shell.Application
+  // `InvokeVerb('delete')` verb and `wmic ... delete`.
+  if (rc.ctx.extra_delete_shapes &&
+      (RX(R"RX(\)\s*\.\s*(?:rm|rmdir|unlink)(?:sync)?\s*\(|\b(?:rm|rmdir|unlink)sync\s*\(|invokeverb\s*\(\s*["']?delete|\bwmic\b[^\n]*\bdelete\b)RX").search(b)))
+    out.push_back(mk(CONFIRM, "DEL-SCRIPT", "delete files from a script"));
+  // C++ ONLY (same flag): `fs.promises.rm(..)`, `const fs = require('fs'); fs.rm(..)`, `fs.rmdir(..)`, `fs.unlink(..)` (any `.rm(`-style
+  // call, but only when the text is node / bun / JS: it names fs, require, node, bun or deno), and commands built at run time
+  // (`& ('Remove'+'-Item') x`, `& (gcm R*-It*) x`, `iex ('Re'+'move-Item x')`) which the gate cannot read: ask, like SH-UNKNOWN.
+  if (rc.ctx.extra_delete_shapes) {
+    if (RX(R"RX(\.\s*(?:rm|rmdir|unlink)(?:sync)?\s*\()RX").search(b) && RX(R"RX(\bfs\b|require\s*\(|\bnode\b|\bbun\b|\bdeno\b|\bfs/promises)RX").search(b))
+      out.push_back(mk(CONFIRM, "DEL-SCRIPT", "delete files from a script"));
+    if (RX(R"RX((?:^|[;|\n{(])\s*[&.]\s*\()RX").search(b) ||
+        RX(R"RX((?<![\w-])(?:iex|invoke-expression)\s*(?:\(|\$|[^\s;|&)]*[\s]*\+)|(?<![\w-])(?:iex|invoke-expression)\s+["'][^"']*["']\s*\+)RX").search(b))
+      out.push_back(mk(CONFIRM, "SH-UNKNOWN", "run a command that is built while it runs"));
+  }
   if (RX(R"RX(\bdrop\s+(?:database|schema)\b|(?<![\w-])dropdb\b|dropdatabase\s*\()RX").search(b)) out.push_back(mk(REPEAT, "DB-DROP", "drop a whole database"));
   if (RX(R"RX(\b(?:drop\s+table|truncate)\b)RX").search(b)) out.push_back(mk(CONFIRM, "DB-DROP", "drop or empty a database table"));
   for (const py::ReMatch& m : RX(R"RX(\bdelete\s+from\b([^;]*))RX").finditer(b))

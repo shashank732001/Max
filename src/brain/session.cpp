@@ -367,6 +367,15 @@ void ClaudeSession::interrupt() {
   write_json({{"type", "control_request"}, {"request_id", id}, {"request", {{"subtype", "interrupt"}}}});
 }
 
+bool ClaudeSession::set_model(const std::string& model, double timeout_s) {
+  try {
+    send_control_request({{"subtype", "set_model"}, {"model", model}}, timeout_s);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 bool ClaudeSession::interrupt_sync(double timeout_s) {
   try {
     send_control_request({{"subtype", "interrupt"}}, timeout_s);
@@ -390,7 +399,14 @@ void ClaudeSession::handle_control_request(const ordered_json& msg, const std::s
     const ordered_json req = msg.contains("request") && msg["request"].is_object() ? msg["request"] : ordered_json::object();
     const std::string subtype = req.value("subtype", std::string());
     ordered_json data;
-    if (subtype == "hook_callback") data = handle_hook_callback(req);
+    // A speculative turn (the owner may still be talking): a tool request waits here, before the risk gate and before any
+    // tool, until the turn is confirmed (then it goes on unchanged) or thrown away (then it is denied).
+    const bool is_tool_request =
+        subtype == "hook_callback" || subtype == "can_use_tool" ||
+        (subtype == "mcp_message" && req.contains("message") && req["message"].is_object() &&
+         req["message"].value("method", std::string()) == "tools/call");
+    if (opts_.hold && is_tool_request && !opts_.hold->wait_allowed(closing_)) data = held_denial(subtype, req);
+    else if (subtype == "hook_callback") data = handle_hook_callback(req);
     else if (subtype == "can_use_tool") data = handle_can_use_tool(req);
     else if (subtype == "mcp_message") data = handle_mcp_message(req);
     else throw std::runtime_error("Unsupported control request subtype: " + subtype);
@@ -400,6 +416,18 @@ void ClaudeSession::handle_control_request(const ordered_json& msg, const std::s
   }
   if (*cancelled) return;  // the CLI abandoned this request
   write_json(response);
+}
+
+ordered_json ClaudeSession::held_denial(const std::string& subtype, const ordered_json& req) {
+  const std::string why = "Not run: the request was still being heard and was set aside.";
+  if (subtype == "hook_callback")
+    return {{"hookSpecificOutput", {{"hookEventName", "PreToolUse"}, {"permissionDecision", "deny"}, {"permissionDecisionReason", why}}}};
+  if (subtype == "can_use_tool") return {{"behavior", "deny"}, {"message", why}};
+  ordered_json id = nullptr;
+  if (req.contains("message") && req["message"].is_object() && req["message"].contains("id")) id = req["message"]["id"];
+  ordered_json content = ordered_json::array();
+  content.push_back({{"type", "text"}, {"text", why}});
+  return {{"mcp_response", {{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"content", content}, {"isError", true}}}}}};
 }
 
 AuthDecision ClaudeSession::authorize_fail_closed(const std::string& name, const ordered_json& input) {

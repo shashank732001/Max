@@ -79,6 +79,8 @@ class Memory {
 
   bool unlocked() const { return vault_.unlocked(); }
   bool exists() const { return vault_.exists(); }
+  /// Another live Max already holds this data folder's vault (see Vault::in_use_by_other).
+  bool in_use_by_other() const { return Vault::in_use_by_other(vault_.data_dir()); }
   void create(std::string_view passphrase);
   void unlock(std::string_view passphrase);
   void change_passphrase(std::string_view old_pass, std::string_view new_pass);

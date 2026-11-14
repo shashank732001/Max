@@ -76,6 +76,9 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   const bool missing = !g.contains("profile");
   gate::Json prof = missing ? gate::Json(nullptr) : (g["profile"].is_string() ? gate::Json(g["profile"].get<std::string>()) : gate::Json(nullptr));
   c.profile = gate::profile_from_config(prof, missing);
+  c.extra_delete_shapes = true;  // node fs.rmSync / InvokeVerb("delete") / wmic delete ask too (the Python gate let them through)
+  c.deny_audit_read = true;  // audit.log / max.log are Max's own records: the tools may not read them (the Python gate allowed it)
+  c.deny_data_reach = true;  // wildcards / recursive Grep+Glob that reach audit.log, ask.token, unlock.dpapi, ... are refused like the literal path (C++ only)
   c.allow_security_changes = g.contains("allow_security_changes") && g["allow_security_changes"].is_boolean() &&
                              g["allow_security_changes"].get<bool>();
   return c;
@@ -126,6 +129,16 @@ std::string clean_spoken(const std::string& s, size_t max_cp) {
   return scrub(out);
 }
 
+/// The gate's fixed rule text for P-SELF is shared with the retired Python gate ("... program files or Python"); Max has no Python, so
+/// drop that wording before the owner or the model sees it.  Only that exact fixed phrase is rewritten: a path or summary the model or
+/// the owner supplied ("x or Python") is never touched.
+std::string user_text(std::string s) {
+  static const std::string kOld = "Max's own program files or Python";
+  static const std::string kNew = "Max's own program files";
+  for (size_t at = s.find(kOld); at != std::string::npos; at = s.find(kOld, at + kNew.size())) s.replace(at, kOld.size(), kNew);
+  return s;
+}
+
 std::string lower_ascii_s(std::string s) {
   for (auto& c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
   return s;
@@ -152,7 +165,7 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
   gate::GateCallbacks cb;
   cb.say = [this](const std::string& t) {
     ensure_dialog();
-    if (deps_.say) deps_.say(t);
+    if (deps_.say) deps_.say(user_text(t));
   };
   cb.listen = [this](double timeout) -> std::optional<std::string> {
     ensure_dialog();
@@ -225,13 +238,13 @@ brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, cons
     auto [allowed, message] = run_gate(tool_name, input);
     brain::AuthDecision d;
     d.allow = allowed;
-    if (!allowed) d.message = message.empty() ? brain::kMsgGateDenied : message;
+    if (!allowed) d.message = message.empty() ? brain::kMsgGateDenied : user_text(message);
     if (allowed && ui_acting && (ui.kind == UiCheckResult::Kind::Send || ui.kind == UiCheckResult::Kind::Delete)) {
       auto [ok, why] = gate_->confirm_custom(tool_name, input, ui_prompt_summary(tool_name, ui),
                                              ui.kind == UiCheckResult::Kind::Send ? "UI-SEND" : "UI-DELETE");
       if (!ok) {
         d.allow = false;
-        d.message = why.empty() ? brain::kMsgGateDenied : why;
+        d.message = why.empty() ? brain::kMsgGateDenied : user_text(why);
       }
     }
     return d;

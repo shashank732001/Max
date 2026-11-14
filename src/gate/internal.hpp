@@ -19,6 +19,8 @@ struct Roots {
   std::string home, max_root, data, tests, models, python_base, appdata, localappdata, programdata, windir, pf, pf86,
       sysdrive, temp;
   std::vector<std::string> self_roots;  // C++ only: PolicyContext::self_roots, normalised
+  bool deny_audit_read = false;         // C++ only: PolicyContext::deny_audit_read
+  bool deny_data_reach = false;         // C++ only: PolicyContext::deny_data_reach
   bool operator==(const Roots&) const = default;
 };
 
@@ -43,6 +45,8 @@ std::pair<int, std::string> classify_one(const std::string& p, const std::option
                                          const Roots& r, bool shell, std::optional<bool> exists, bool edit);
 const std::vector<std::string>& wild_reps(const Roots& r);
 const std::vector<std::string>& denied_reps(const Roots& r);
+/// C++ only (deny_data_reach): the protected files inside Max's data folder(s) (what a wildcard / recursive search could reach).
+std::vector<std::string> data_file_reps(const Roots& r);
 bool wild_match(const std::string& pattern, const std::string& path, bool cross);
 bool is_download_dir(const std::string& p, const Roots& r);
 

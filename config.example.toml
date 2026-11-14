@@ -11,9 +11,17 @@
 # output_device = ""           # speakers/headphones for chimes and speech (tts.output_device wins)
 # queue_frames = 400           # mic frames buffered (32 ms each) before the oldest are dropped
 # resume_guard_ms = 250        # mic ignores audio this long after Max stops speaking (own-voice tail)
+# echo_cancel = "auto"         # keeps the laptop's own sound (Max's voice) out of the mic.  auto = Windows' echo canceller only
+#                              # when Windows accepts the speakers as its reference, otherwise the plain mic + the loopback gate;
+#                              # system = Windows' communications stream (may colour your voice) ; gate = loopback gate only; off = nothing
+# echo_margin_db = 6.0         # gate: your voice must be this far above the predicted echo to pass
+# echo_aec = true              # while Max speaks (talk-over detection) an adaptive echo canceller on the speaker loopback subtracts
+#                              # his voice from the mic, so you can interrupt even when the speakers are louder than you; false = the
+#                              # older level detector on the gated mic
 
 [wake]
-# aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac"]
+# aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac",
+#            "a max", "amax", "hey mask", "okay mask"]   # the last four: how Moonshine mishears "Hey Max" in a noisy room ("a max" only at the very start)
 #                              # greeting + name phrases (fuzzy).  Replacing this list also turns the bare-name forms below off
 # names = ["max", "maxx", "maks"]   # spellings that call him on their own: "Max, open Chrome", "Max?", "what time is it, Max?"
 #                              # (set to [] to require "hey max").  "Mac", "Marks", "Matt" are not in the list: they only
@@ -85,6 +93,8 @@
 # Sensitivity of "talk over Max".  Switch the feature with app.barge_in.  All keys optional.
 # vad_threshold = 0.6          # speech probability a frame needs (stricter than listening)
 # min_speech_ms = 300.0        # how long you must keep talking before Max stops (250-400 sensible)
+# plain_min_speech_ms = 192.0  # the same on a plain microphone (no echo canceller in front of the detector): a one-word "Stop." is
+#                              # about 300 ms long, so Max must react to less (never above min_speech_ms)
 # margin_db = 3.0              # how much louder than Max's worst-case echo you must be, per band
 # band_fraction = 0.375        # fraction of the 8 speech bands that must exceed it
 # preroll_ms = 300.0           # audio kept from before the detected start, handed to the transcriber
@@ -93,17 +103,25 @@
 # max_flag_fraction = 0.2      # echo model must explain Max's own voice at least this well, else barge-in turns off
 # inaudible_ratio = 4.0        # echo below this multiple of the noise floor = headphones (guard off)
 # min_headroom_db = 6.0        # your voice must be this far above Max's loudest echo, else barge-in turns off
-# max_empty_triggers = 3       # consecutive triggers that heard nothing before barge-in turns itself off
+# max_empty_triggers = 3       # consecutive triggers that heard nothing before barge-in turns itself off (level detector only; the
+#                              # echo-cancelled detector never switches itself off)
+# aec_margin_db = 4.0          # echo-cancelled detector: how far above Max's own leftover echo (per band) you must be (sensitivity
+#                              # presets: low 6, normal 4, high 2.5)
+# aec_min_ms = 192.0           # echo-cancelled detector: about how long you must talk before Max stops (low 256, normal 192, high 160)
 
 [brain]
-model = "claude-sonnet-5-5"        # conversation model (claude-haiku-5-5 was ~0.2-0.3 s faster to the first sentence; not worth the quality)
+model = "claude-sonnet-5-5"        # the one conversation model when auto_model = false
+auto_model = true                  # Max picks a model per request: light, standard or deep (below).  false = always use "model"
+light_model = "claude-haiku-5-5"   # quick commands, chat, simple facts
+standard_model = "claude-sonnet-5-5"  # multi-step computer work, writing, coding
+deep_model = "claude-opus-5-5"     # deep research and long analysis ("use Opus for this", "think harder", "quick answer" also work)
 cheap_model = "claude-haiku-5-5"   # used for compacting old memory days
 cwd = ""                           # working folder for the agent; "" = your home folder.  Never the Max folder.
 cli_path = "claude/claude.exe"     # Claude Code CLI, relative to this folder.  "" = look in claude\ next to the exe, then MAX_CLAUDE_CLI, then PATH
 turn_timeout_s = 240.0             # give up on one request after this long (includes spoken confirmations)
 summarize_timeout_s = 90.0
 max_turns = 30                     # max model/tool round trips per request
-effort = "low"                     # low | medium | high | max ("" = SDK default); low = fastest replies
+effort = "medium"                  # low | medium | high | max ("" = SDK default); applies to every tier.  With auto_model = true, "low" counts as unset and runs medium
 thinking = "disabled"              # disabled | adaptive ("" = SDK default)
 require_subscription = true        # refuse to run if Claude would bill an API key instead of your subscription
 gate_timeout_s = 300.0             # how long the risk gate may wait for a spoken confirmation
@@ -120,6 +138,11 @@ allow_security_changes = false     # false = turning off the firewall, antivirus
 extra_confirm_tools = []           # tool names that always need a spoken yes (this can only tighten the policy)
 require_console_for_repeat = false # true = the most dangerous actions also need Enter in this console
 
+[ask]                              # lets the Triton assistant ask Max questions: POST http://127.0.0.1:<port>/ask (see README)
+enabled = false                    # true = listen on 127.0.0.1 only; answers come from a separate Claude session with NO tools
+port = 8777
+timeout_s = 45                     # longest an answer may take (then HTTP 504)
+
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs
 
@@ -134,7 +157,16 @@ log_file = "data/max.log"
 log_max_bytes = 1000000
 log_backups = 3
 log_level = "INFO"
-barge_in = true            # you can talk over Max (stop words: stop, wait, hold on, Max stop); auto-off if the speakers
-                           # are heard too loudly to tell your voice from his
+barge_in = true            # you can talk over Max (he stops, listens without the wake word and takes your words as the next request;
+                           # stop words: stop, wait, hold on, Max stop).  Uses the echo canceller ([audio] echo_aec) when the loopback runs.
 ack_chime = true           # with chimes = true: short tick as soon as your sentence is captured
 log_turn_chars = 120       # max characters of each exchange stored in memory
+speak_progress = false     # false = only the final message of a request is spoken (a short "Done."); text Claude writes between
+                           # tool calls is dropped.  true = speak those too (the old, chatty behaviour)
+early_think_ms = 350       # speculative thinking: after this pause inside your sentence Max starts thinking about what he has
+                           # heard so far, while still listening.  If you keep talking he drops it and thinks again on the whole
+                           # sentence; nothing runs, is spoken or remembered until you have finished.  0 = off
+continue_grace_ms = 600    # a long pause inside your sentence can close it early.  Until Max starts to answer (or an action goes
+                           # through) the microphone stays open: if you go on, no wake word needed, the turn is cancelled like a
+                           # speculative one and a new one starts on both parts.  Tool requests wait this long after the end of
+                           # your sentence so that nothing runs on half a request (only action turns pay for it).  0 = off

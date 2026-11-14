@@ -39,6 +39,16 @@ struct PolicyContext {
   std::vector<std::string> extra_confirm_tools;
   std::string profile = "strict";  // "strict" | "relaxed"
   bool allow_security_changes = false;
+  /// C++-ONLY: Max's own audit.log / max.log are not readable by the tools (the Python gate allows reading them: P-AUDIT).
+  /// The app sets this; false = identical to the Python gate (parity corpus).
+  bool deny_audit_read = false;
+  /// C++-ONLY: relaxed profile also asks before node `require('fs').rmSync(..)`, `InvokeVerb('delete')` and `wmic .. delete`
+  /// (the Python gate lets them through).  The app sets this; false = identical to the Python gate (parity corpus).
+  bool extra_delete_shapes = false;
+  /// C++-ONLY: wildcards and recursive Grep/Glob that can reach Max's private data files (audit.log, max.log, ask.token,
+  /// unlock.dpapi, unlock.fail, the vault files) are DENY like the literal path (P-VAULT).  The app sets this; false = identical
+  /// to the Python gate (parity corpus).
+  bool deny_data_reach = false;
 
   /// ctx.env.get(key) (exact-case lookup)
   const std::string* env_get(const std::string& key) const;

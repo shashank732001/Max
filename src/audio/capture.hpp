@@ -20,7 +20,18 @@ struct CaptureOptions {
   bool communications = false;
   /// Windows 11: give the system echo canceller the default render endpoint as its reference.
   bool system_echo_reference = false;
+  /// With `communications`: when Windows cannot bind the render endpoint as the echo canceller's reference (no
+  /// IAcousticEchoCancellationControl, or the call is refused), reopen the stream plain (default category).  Without a
+  /// reference the communications processing removed no echo on the development laptop but still applies noise
+  /// suppression and AGC to the owner's voice.  "auto" sets this; an explicit `echo_cancel = system` does not.
+  bool require_reference = false;
 };
+
+/// Whether a stream asked for in the communications category should stay there, given whether Windows accepted the render
+/// reference.  false = reopen it plain.
+inline bool keep_communications_stream(const CaptureOptions& o, bool reference_bound) {
+  return o.communications && (!o.require_reference || reference_bound);
+}
 
 class CaptureStream {
  public:

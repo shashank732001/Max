@@ -48,6 +48,24 @@ void Segmenter::reset_state() {
   buffer_.clear();
   speaking_ = false;
   candidate_run_ = silence_run_ = speech_frames_ = 0;
+  early_fired_ = false;
+}
+
+void Segmenter::set_early_ms(double ms) { early_frames_ = ms > 0 ? frames_for(ms) : 0; }
+
+bool Segmenter::early_due() {
+  if (!speaking_ || early_frames_ == 0 || early_fired_) return false;
+  if (silence_run_ < early_frames_ || silence_run_ >= frames_to_close()) return false;
+  if (speech_frames_ < min_speech_frames_) return false;
+  early_fired_ = true;
+  return true;
+}
+
+std::vector<float> Segmenter::snapshot() const {
+  std::vector<float> audio;
+  audio.reserve(buffer_.size() * kFrameSamples);
+  for (const auto& f : buffer_) audio.insert(audio.end(), f.begin(), f.end());
+  return audio;
 }
 
 void Segmenter::reset() {
@@ -79,6 +97,7 @@ std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
   buffer_.push_back(std::move(copy));
   if (prob >= cfg_.neg_threshold) {
     silence_run_ = 0;
+    early_fired_ = false;
     if (prob >= cfg_.threshold) ++speech_frames_;
   } else {
     ++silence_run_;

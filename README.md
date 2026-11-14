@@ -90,11 +90,54 @@ that folder). Every key is optional; `config.example.toml` lists them with their
 - `[brain] cli_path`: the Claude Code CLI. Resolution order: this key (relative to the config root), `claude\claude.exe`
   next to the executable, the `MAX_CLAUDE_CLI` environment variable, `PATH`. `cwd` is the agent's working folder
   (default: your home folder, never Max's own folder).
-- `[wake] names`, `aliases`, `threshold`, `silence_ms`: how you call Max.
+- `[brain] auto_model`, `light_model`, `standard_model`, `deep_model`, `effort`: automatic model switching (default on). Every
+  request starts on a tier picked by a fast local router (`src\brain\router.cpp`, no model call): light = Haiku (short commands,
+  chat, quick facts), standard = Sonnet (multi-step work, writing, coding), deep = Opus (research, "analyse thoroughly",
+  long multi-part questions); a follow-up keeps the tier of the topic only when it plausibly continues it ("and what about...", "why?", "tell me more", a
+  pronoun pointing back); anything else is routed from scratch. Single-step file, folder and app commands (create a file, list a
+  folder, open or close Calculator) are light; writing, coding and multi-clause tasks are standard. Saying
+  "use Opus for this" or "think harder" is honoured, and a brevity cue ("quick answer", "briefly", "in one sentence") wins over every depth cue:
+  light tier, a note to the model, a two-sentence cap on the reply, and `think_harder` is refused for that turn. The model can also call the in-process `think_harder`
+  tool (it changes nothing on the PC) to move itself up, at most twice per request; Max says "One moment." and the same
+  request carries on on the stronger model. Switching uses the CLI's `set_model` control request, so one conversation (context,
+  memory) continues across models; effort is one value for the whole session (the CLI has no per-turn effort), default
+  medium. The tier and model of each turn are logged, shown by `max.exe --timing`, and `max.exe --check` lists the models.
+  `auto_model = false` uses `model` and `effort` exactly as before. `[ask]` (Triton) keeps its fixed `model`, no switching.
+- One copy per data folder: a second `max.exe` / `MaxApp.exe` on a data folder whose `.lock` is held by a live Max exits at once with a message and never asks for the passphrase (the lock is an OS file lock, so a `.lock` left by a crashed process does not block, and a normal exit removes the file). The remembered passphrase (`unlock.dpapi`) is deleted only when the vault says the remembered passphrase itself is wrong, never because of mistyped manual entries, a busy vault or a throttle.
+- `[wake] names`, `aliases`, `threshold`, `silence_ms`: how you call Max. The default aliases include Moonshine's common mis-hearings of "Hey Max" in noise ("A Max", "Amax", "Hey mask"); "Max Payne" spelled "Max pain/pane/paint" does not wake him.
 - `[stt] moonshine_model` and `moonshine_wake_model`: `base` or `tiny`. `download_root` overrides `models\`.
 - `[tts] voice_id`, `model_id`, `offline_voice`: voices. The ElevenLabs key is stored in the vault, never in this file.
 - `[gate] profile` (`relaxed` or `strict`), `allow_security_changes`, `extra_confirm_tools`.
+- `[audio] echo_cancel` (`auto`, `system`, `gate`, `off`), `echo_margin_db`: keeps Max's own voice out of the microphone. `auto` uses Windows' echo canceller only when Windows accepts the speakers as its reference (otherwise it would only colour your voice); else the plain microphone plus a loopback gate on the speaker output.
+- `[audio] echo_aec` (default `true`): while Max speaks, an adaptive echo canceller (`src\ears\aec.*`: GCC-PHAT delay search plus a 256 ms partitioned frequency-domain NLMS filter that freezes during double talk) uses the speaker loopback as reference and subtracts his voice from the microphone; `src\ears\near_end.*` then decides on what is left whether you are talking (energy above Max's own leftover echo per band, plus the VAD). This is what lets you interrupt when the laptop speakers are as loud as you. `false` = the older level detector.
+- `[barge_in] plain_min_speech_ms` (default 192): how long you must talk before Max stops when the microphone has no echo canceller in front of the level detector (injected WAV input, headphones, `echo_aec = false`); a short "Stop." is about 300 ms long. `min_speech_ms` (300) still applies beside the echo canceller.
+- `[barge_in] aec_margin_db` (default 4, presets low 6 / high 2.5) and `aec_min_ms` (default 192, presets 256 / 160): sensitivity of that detector. It never switches barge-in off for the session; the older keys apply to the level detector only.
+- Talking over Max: the microphone stays open for the whole reply, also between two sentences while the model is still thinking. Max stops at once (output flushed, remaining sentences dropped, the model's turn interrupted), listens without the wake word (the audio from just before you started is kept, echo removed) and the next model turn starts with a note that you interrupted and what he had just said. A cough or a single stray word is ignored and he carries on. Measure it with the real speakers and microphone: `build\bin\max_barge_trial.exe --aec 1` (and `--aec 0` for the older detector); it plays through the default speakers at the current volume and mixes a synthetic owner clip digitally into the captured microphone signal at 0, -6 and -12 dB relative to the echo.
 - `[app] barge_in`, `barge_in_sensitivity` (`low`, `normal`, `high`), `followup_window_s`, `chimes`.
+- `[app] speak_progress` (default `false`): only the last message of a request is spoken; Max's replies after an action are a
+  short "Done." and text written between tool calls is dropped (`true` speaks it too). The final message of an action turn that used tools
+  is also cut to its first sentence when it runs past two (unless the owner asked a question or the reply reports a problem or asks something). The speaking rules are in
+  `src\brain\persona_text.hpp`.
+- `[app] early_think_ms` (default `350`, `0` = off): speculative thinking. After this much silence inside an utterance the
+  ears transcribe what was said so far and the brain starts on it while the microphone keeps listening. If nothing more is
+  said by the normal end-of-utterance point (`[wake] silence_ms`) that turn simply continues (its head start is the saving);
+  if you carry on, it is interrupted and a fresh turn starts on the whole sentence, with a note that the fragment is
+  superseded. While speculative, every tool request is held before the risk gate (nothing runs, nothing is asked aloud), and
+  nothing is spoken, chimed or written to memory; a thrown-away turn has its held requests denied. The risk gate itself is
+  unchanged.
+- `[app] continue_grace_ms` (default `600`, `0` = off): continuing after a long pause. If a pause inside your sentence is
+  longer than the closing silence, the utterance closes and Max starts thinking about the first part. From then until he
+  starts to speak (or the first tool request goes through) the microphone stays open and, if you resume talking (no wake word
+  needed), that turn is cancelled exactly like a thrown-away speculative turn (tools still held, nothing spoken, no memory
+  entry) and a new turn starts on the first part and the continuation joined. A noise, a filler ("hmm") or an empty
+  transcript does not cancel it; "stop" cancels it and nothing is said. Tool requests are held for `continue_grace_ms`
+  after your sentence closes, in front of the risk gate (which is unchanged), so an action never runs on half a request; this
+  only costs time on action turns. Inside the follow-up window, the bare name ("Max.") waits a moment for the request that
+  follows instead of being answered as a turn of its own.
+- Spoken answers are short: one to three sentences. When an answer that is not a long-by-nature request (a list, a story, a poem,
+  dictation) runs past that, Max speaks the first three sentences and adds "Want more?" (a request for depth or research
+  allows eight and "Want me to go deeper?"; a quick answer allows two). Failures, refusals and a closing question are never cut,
+  and the full answer stays in the conversation. The rule is `condense_reply` in `src\brain\speech.cpp`.
 
 ## Permissions and safety
 
@@ -105,6 +148,31 @@ deletions and sending things; `strict` asks more. Max's own files (the install f
 UAC, adding accounts and similar security changes need a spoken yes unless `allow_security_changes` is true. Task/agent
 and screen-control or browser-automation tools are refused at start-up. The gate's design and rulings are in `docs\reference\`, and
 its review is in `docs\GATE_REVIEW.md`.
+
+## Triton / ask endpoint
+
+Max can answer questions for another local program, the Triton assistant. Switch it on with `[ask] enabled = true` in
+`config.toml` (off by default). Max then listens on `http://127.0.0.1:8777/ask` (port: `[ask] port`):
+
+```
+POST /ask      Authorization: Bearer <token>      {"text": "why is the sky blue?"}
+200 {"answer": "..."}    errors: {"error": "..."} with 401 (token), 400 (bad JSON, empty, over 2000 characters or 8 KB),
+                         404 (other path), 405 (other method), 429 (a question is already running), 503 (brain not
+                         ready or failed), 504 (no answer within [ask] timeout_s, default 45)
+```
+
+The token is one line of 64 hex characters in `datask.token`, made with the Windows random generator the first time and
+reused afterwards; it is compared in constant time and never logged. Max answers from a separate Claude session (started
+on the first question, kept warm, restarted if it dies and every ten questions), so it works while Max is idle, listening
+or speaking and does not touch the voice conversation. Safety properties:
+
+- The listener is bound to 127.0.0.1 only (the address is not configurable), with small limits (8 KB headers and body,
+  read timeouts, a few connections, one question at a time) and no other routes.
+- The answering session has **no tools at all**: no built-in tools, no desktop tools, no memory or vault, no web. Its tool
+  list is empty, every tool is also on its disallow list, and the authorizer behind both the permission and the hook
+  callbacks denies everything. Text from Triton is only ever a question; nothing it says can make Max act on this PC.
+- Because nothing can run, this path does not pass through (or around) the risk gate. A failure to start (for example the
+  port is in use) only logs a warning; `max.exe --check` shows whether the endpoint is on.
 
 ## Memory and the remembered passphrase
 
@@ -119,7 +187,7 @@ no recovery from a lost passphrase: keep a backup copy of `data\` somewhere safe
 
 `build.bat test` runs the unit tests. Test executables (in `build\bin`): `max_tests`, `max_brain_tests` (run from the
 repository root), `max_gate_tests`, `max_gate_parity`, `max_ears_tests`, `max_app_tests`, `max_tts_tests`,
-`max_desktop_tests`, `max_gui_tests`. Tests that need the speech models read them from the `MAX_MODELS_DIR` environment
+`max_desktop_tests`, `max_gui_tests`, `max_ask_tests`. Tests that need the speech models read them from the `MAX_MODELS_DIR` environment
 variable (default `dist\Max\models`) and skip with a message when they are absent. The corpora and fixtures under `tests\`
 are committed; the Python scripts in `tools\` that once regenerated them need the retired original implementation and fail
 immediately with a message (see `docs\reference\` for the reference sources).

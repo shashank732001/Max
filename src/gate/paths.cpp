@@ -73,6 +73,8 @@ Roots roots_of(const PolicyContext& ctx) {
   r.max_root = root;
   for (const std::string& s : ctx.self_roots)
     if (!s.empty()) r.self_roots.push_back(n(s));
+  r.deny_audit_read = ctx.deny_audit_read;
+  r.deny_data_reach = ctx.deny_data_reach;
   r.data = root + "\\data";
   r.tests = root + "\\tests";
   r.models = root + "\\models";
@@ -287,6 +289,12 @@ const Regex& vault_suffix() {
   return r;
 }
 
+// C++ only (deny_data_reach): the data-folder files that are not vault names, wherever they are.
+const Regex& vault_suffix_more() {
+  static const Regex& r = Regex::get(R"(\\(?:ask\.token|unlock\.dpapi)(?:[.-][^\\]*)?$)");
+  return r;
+}
+
 bool is_self(const std::string& p, const Roots& r) {
   const std::string& h = r.home;
   if (under(p, r.max_root) || under(p, r.python_base) || under(p, r.appdata + R"(\python)")) return true;
@@ -335,10 +343,10 @@ std::pair<int, std::string> classify_one(const std::string& p, const std::option
   if (cls_flag && *cls_flag == "P-DEVICE") return {read ? CONFIRM : REPEAT, "P-DEVICE"};
   bool extra_data = false;  // C++ only: <self root>\data
   for (const std::string& s : r.self_roots) if (under(p, s + "\\data")) { extra_data = true; break; }
-  if (under(p, r.data) || extra_data || vault_suffix().search(p)) {
+  if (under(p, r.data) || extra_data || vault_suffix().search(p) || (r.deny_data_reach && vault_suffix_more().search(p))) {
     size_t cut = p.rfind('\\');
     std::string name = cut == std::string::npos ? p : p.substr(cut + 1);
-    if (read && py::ntpath::dirname(p) == r.data && (py::starts_with(name, "audit.log") || py::starts_with(name, "max.log")))
+    if (read && !r.deny_audit_read && py::ntpath::dirname(p) == r.data && (py::starts_with(name, "audit.log") || py::starts_with(name, "max.log")))
       return {ALLOW, "P-AUDIT"};
     return {DENY, "P-VAULT"};
   }
@@ -373,6 +381,8 @@ const std::vector<std::string>& wild_reps(const Roots& r) {
   static thread_local std::map<std::string, std::vector<std::string>> cache;  // keyed by the roots that matter
   std::string key = r.home + "|" + r.data + "|" + r.localappdata + "|" + r.appdata + "|" + r.windir + "|" + r.max_root;
   for (const std::string& s : r.self_roots) key += "|" + s;
+  key += r.deny_audit_read ? "|da" : "";
+  key += r.deny_data_reach ? "|dr" : "";
   auto it = cache.find(key);
   if (it != cache.end()) return it->second;
   const std::string &h = r.home, &d = r.data;
@@ -380,6 +390,12 @@ const std::vector<std::string>& wild_reps(const Roots& r) {
   for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", ".lock"}) v.push_back(d + "\\" + nm);
   for (const std::string& sr : r.self_roots)  // C++ only
     for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", ".lock"}) v.push_back(sr + "\\data\\" + nm);
+  if (r.deny_data_reach) {  // C++ only: the other files of the data folder a wildcard could name
+    for (const char* nm : {"audit.log", "ask.token", "unlock.dpapi"}) {
+      v.push_back(d + "\\" + nm);
+      for (const std::string& sr : r.self_roots) v.push_back(sr + "\\data\\" + nm);
+    }
+  }
   for (const std::string& s : {h + R"(\.ssh\id_rsa)", h + R"(\.ssh\id_ed25519)", h + R"(\.aws\credentials)", h + R"(\.git-credentials)",
                                h + R"(\.claude\.credentials.json)", h + R"(\.docker\config.json)",
                                r.localappdata + R"(\google\chrome\user data\default\login data)",
@@ -390,10 +406,22 @@ const std::vector<std::string>& wild_reps(const Roots& r) {
   return cache.emplace(key, std::move(v)).first->second;
 }
 
+std::vector<std::string> data_file_reps(const Roots& r) {
+  std::vector<std::string> out;
+  std::vector<std::string> dirs = {r.data};
+  for (const std::string& sr : r.self_roots) dirs.push_back(sr + "\\data");
+  for (const std::string& d : dirs)
+    for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", "audit.log", "ask.token", "unlock.dpapi"})
+      out.push_back(d + "\\" + nm);
+  return out;
+}
+
 const std::vector<std::string>& denied_reps(const Roots& r) {
   static thread_local std::map<std::string, std::vector<std::string>> cache;
   std::string key = r.home + "|" + r.data + "|" + r.localappdata + "|" + r.appdata + "|" + r.windir + "|" + r.max_root;
   for (const std::string& s : r.self_roots) key += "|" + s;
+  key += r.deny_audit_read ? "|da" : "";
+  key += r.deny_data_reach ? "|dr" : "";
   auto it = cache.find(key);
   if (it != cache.end()) return it->second;
   std::vector<std::string> v;
@@ -463,7 +491,7 @@ Result classify_np(const NormPath& np, const std::string& mode, const Roots& r, 
   if (!np.path) {
     std::string tail = py::rstrip_chars(py::strip_chars(py::strip(py::replace(py::lower(raw), "/", "\\")), "\"'"), ". ");
     std::string shown = py::slice(raw, std::nullopt, 40);
-    if (vault_suffix().search(tail)) return Result{DENY, "P-VAULT", shown, {"P-VAULT"}};
+    if (vault_suffix().search(tail) || (r.deny_data_reach && vault_suffix_more().search(tail))) return Result{DENY, "P-VAULT", shown, {"P-VAULT"}};
     return Result{CONFIRM, "P-UNRES", shown, {"P-UNRES"}};
   }
   const std::string& p = *np.path;

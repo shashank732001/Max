@@ -3,6 +3,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace max::ears {
 
@@ -12,5 +13,9 @@ std::string normalise_heard(std::string_view text);
 bool is_stop_word(std::string_view text);
 /// Noises ("hmm") and one- or two-word fragments that are not a plausible short reply or command and do not say "Max".
 bool is_side_talk(std::string_view text);
+/// Nothing but filler sounds ("hmm", "uh") or no words at all: a transcript that carries no request or continuation.
+bool is_filler_only(std::string_view text);
+/// Just the name ("Max", "Hey Max.", "ok max"): a call with no request in it.  `names` are the spellings that call him.
+bool is_bare_name(std::string_view text, const std::vector<std::string>& names);
 
 }  // namespace max::ears

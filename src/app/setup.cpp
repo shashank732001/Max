@@ -121,7 +121,14 @@ void first_time_setup(Memory& memory, Prompts& io, const RememberOptions& rememb
     break;
   }
   io.tell("Optional: paste your ElevenLabs API key for the natural voice (press Enter to skip and use the offline voice).");
-  Secret key(read_api_key(io));
+  // The vault exists and is unlocked now; a closed input (piped stdin that held only the passphrase) just means "no key".
+  Secret key;
+  try {
+    key = read_api_key(io);
+  } catch (const StartupAbort&) {
+    io.tell("Skipped. Max will use the offline Windows voice.");
+    return;
+  }
   if (key.v.empty()) {
     io.tell("Skipped. Max will use the offline Windows voice.");
     return;
@@ -244,16 +251,32 @@ void open_vault(Memory& memory, Prompts& io) { open_vault(memory, io, RememberOp
 void open_vault(Memory& memory, Prompts& io, const RememberOptions& remember) {
   if (!remember.data_dir.empty() && !remember.enabled) forget_passphrase(remember.data_dir);  // turned off: delete it
   if (memory.exists()) {
-    if (remember.enabled && !remember.data_dir.empty() &&
-        unlock_with_remembered(remember.data_dir, [&memory](const std::string& p) {
-          try {
-            memory.unlock(p);
-            return true;
-          } catch (const WrongPassphrase&) {
-            return false;
-          }
-        }))
-      return;  // unlocked by itself
+    // A second Max on a data folder that a live one already holds: say so and leave, never prompt for a passphrase.
+    if (memory.in_use_by_other()) {
+      io.tell("Max is already running with this data folder. Close the other copy first.");
+      throw StartupAbort(kExitAlreadyRunning, "another Max instance is running");
+    }
+    try {
+      if (remember.enabled && !remember.data_dir.empty() &&
+          unlock_with_remembered(remember.data_dir, [&memory](const std::string& p) {
+            try {
+              memory.unlock(p);
+              return true;
+            } catch (const TooManyAttempts&) {
+              throw;  // throttled by earlier wrong entries: says nothing about the remembered copy, which must stay
+            } catch (const WrongPassphrase&) {
+              return false;
+            }
+          }))
+        return;  // unlocked by itself
+    } catch (const TooManyAttempts& e) {
+      io.tell(retry_text(e.retry_after_s, "Too many wrong passphrases. Goodbye.", "Too many wrong passphrases recently. Wait about ",
+                         " seconds, then start Max again."));
+      throw StartupAbort(1, "locked out");
+    } catch (const VaultInUse&) {
+      io.tell("Max is already running with this data folder. Close the other copy first.");
+      throw StartupAbort(kExitAlreadyRunning, "another Max instance is running");
+    }
     unlock_with_retries(memory, io, 3, remember);
   } else {
     first_time_setup(memory, io, remember);

@@ -20,6 +20,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
       segmenter_(d_.vad, audio::SegmenterConfig::from_config(cfg), d_.vad_reset),
       matcher_(wake::WakeMatcher::from_config(cfg)),
       barge_cfg_(bargein::BargeInConfig::from_config(cfg)),
+      near_cfg_(NearEndConfig::from_config(cfg)),
       barge_off_(!barge_cfg_.enabled) {
   const Json wake = section(cfg, "wake");
   const Json stt = section(cfg, "stt");
@@ -27,6 +28,11 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
                      ? stt["single_pass"].get<bool>()
                      : (d_.single_pass ? *d_.single_pass : d_.wake_stt == d_.command_stt);
   dangling_wait_s_ = wake.value("dangling_wait_ms", kDanglingWaitS * 1000.0) / 1000.0;
+  {
+    const Json app = section(cfg, "app");
+    if (app.contains("early_think_ms") && app["early_think_ms"].is_number()) segmenter_.set_early_ms(app["early_think_ms"].get<double>());
+    else segmenter_.set_early_ms(kEarlyThinkMs);
+  }
   if (!d_.mic) throw std::invalid_argument("Ears needs a microphone");
   if (!d_.command_stt) d_.command_stt = d_.wake_stt;
   if (!d_.wake_stt) d_.wake_stt = d_.command_stt;
@@ -42,12 +48,14 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
 
 Ears::~Ears() {
   closed_ = true;
+  end_continuation();
   end_barge(true);
 }
 
 // ------------------------------------------------------------------------------------------ public API
 
 std::string Ears::wait_for_wake() {
+  end_continuation();
   d_.mic->start();
   {
     std::lock_guard lk(seed_mu_);
@@ -60,7 +68,15 @@ std::string Ears::wait_for_wake() {
     ~Reset() { s.hold_short = false; }
   } reset{segmenter_};
   for (;;) {
-    auto audio = next_utterance(std::nullopt);
+    early_mode_ = 1;
+    std::optional<Audio> audio;
+    try {
+      audio = next_utterance(std::nullopt);
+    } catch (...) {
+      early_mode_ = 0;
+      throw;
+    }
+    early_mode_ = 0;
     if (!audio) continue;
     note_capture();
     const std::string text = transcribe(*d_.wake_stt, *audio);
@@ -86,6 +102,7 @@ std::string Ears::wait_for_wake() {
 }
 
 std::optional<std::string> Ears::listen(double timeout_s) {
+  end_continuation();
   d_.mic->start();
   {
     std::lock_guard lk(seed_mu_);
@@ -93,7 +110,15 @@ std::optional<std::string> Ears::listen(double timeout_s) {
     barge_seed_.clear();
   }
   segmenter_.hold_short = false;
-  auto audio = next_utterance(timeout_s);
+  early_mode_ = 2;
+  std::optional<Audio> audio;
+  try {
+    audio = next_utterance(timeout_s);
+  } catch (...) {
+    early_mode_ = 0;
+    throw;
+  }
+  early_mode_ = 0;
   if (!audio) return std::nullopt;
   note_capture();
   std::string text = transcribe(*d_.command_stt, *audio);
@@ -114,6 +139,7 @@ std::map<std::string, double> Ears::pop_timing() {
 }
 
 void Ears::pause() {
+  end_continuation();
   end_barge(true);
   {
     std::lock_guard lk(guard_);
@@ -123,6 +149,7 @@ void Ears::pause() {
 }
 
 void Ears::resume() {
+  end_continuation();
   end_barge(true);
   {
     std::lock_guard lk(guard_);
@@ -133,20 +160,63 @@ void Ears::resume() {
 
 void Ears::close() {
   closed_ = true;
+  end_continuation();
   end_barge(true);
   d_.mic->stop();
 }
 
 void Ears::set_on_capture(std::function<void()> fn) { on_capture_ = std::move(fn); }
 
+void Ears::set_on_early(std::function<void(const std::string&)> fn) {
+  std::lock_guard lk(early_mu_);
+  on_early_ = std::move(fn);
+}
+
+// A pause of early_think_ms inside an utterance that is not closed yet: transcribe what was said so far and hand it to the
+// app, which may start thinking about it.  Nothing here decides anything: the utterance is still open, and the final
+// transcript (later) is what counts.
+void Ears::maybe_early() {
+  if (early_mode_ == 0 || !segmenter_.early_due()) return;
+  std::function<void(const std::string&)> cb;
+  {
+    std::lock_guard lk(early_mu_);
+    cb = on_early_;
+  }
+  if (!cb) return;
+  try {
+    const Audio audio = segmenter_.snapshot();
+    std::string text;
+    if (early_mode_ == 1) {
+      wake::WakeMatch m = matcher_.match(transcribe(*d_.wake_stt, audio));
+      if (!m.matched) return;
+      text = m.remainder;
+    } else {
+      text = transcribe(*d_.command_stt, audio);
+    }
+    const auto a = text.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return;
+    text = text.substr(a, text.find_last_not_of(" \t\r\n") - a + 1);
+    if (wake::ends_with_dangling_word(text)) return;  // mid-phrase: wait for the rest
+    cb(text);
+  } catch (const std::exception& e) {
+    log_debug("ears", "early transcript failed: {}", e.what());
+  }
+}
+
 // ------------------------------------------------------------------------------------------ barge-in
 
 bool Ears::barge_in_available() const {
-  return !barge_off_.load() && (!barge_ || barge_->state() != bargein::BargeState::Disabled);
+  // The level detector may give up on its own (it cannot tell the echo from a voice); the echo-cancelled detector never does,
+  // so barge-in stays available whenever the speaker loopback is running.
+  const bool level_ok = !barge_ || barge_->state() != bargein::BargeState::Disabled;
+  return !barge_off_.load() && (level_ok || d_.mic->echo_gate_active());
 }
 
 bool Ears::arm_barge_in(bargein::EchoReference* reference, std::function<void()> on_trigger) {
   if (reference == nullptr || !barge_in_available()) return false;
+  end_continuation();  // one reader of the microphone at a time
+  // Already watching (the monitor stays armed across all the sentences of a turn, and through the pauses between them).
+  if (barge_running_.load() && !barge_fired_.load()) return true;
   try {
     d_.mic->start();
     if (!barge_) {
@@ -159,6 +229,8 @@ bool Ears::arm_barge_in(bargein::EchoReference* reference, std::function<void()>
     }
     barge_->set_reference(*reference);
     barge_->begin();
+    if (!near_) near_ = std::make_unique<NearEndDetector>(near_cfg_, barge_vad_.vad, barge_vad_.reset);
+    near_->begin();
   } catch (const std::exception& e) {
     log_warn("ears", "barge-in unavailable: {}", e.what());
     barge_off_ = true;
@@ -171,6 +243,8 @@ bool Ears::arm_barge_in(bargein::EchoReference* reference, std::function<void()>
   }
   barge_stop_ = false;
   barge_fired_ = false;
+  fired_cancelled_ = false;
+  barge_running_ = true;
   d_.mic->monitor();
   barge_thread_ = std::thread([this, cb = std::move(on_trigger)]() mutable { monitor_loop(std::move(cb)); });
   return true;
@@ -178,15 +252,22 @@ bool Ears::arm_barge_in(bargein::EchoReference* reference, std::function<void()>
 
 bool Ears::disarm_barge_in() {
   barge_stop_ = true;
-  if (barge_thread_.joinable() && barge_thread_.get_id() != std::this_thread::get_id()) barge_thread_.join();
+  join_barge_thread();
   if (barge_fired_.load()) return true;
   d_.mic->pause();  // back to half-duplex; flushes what the monitor did not read
   return false;
 }
 
+void Ears::join_barge_thread() {
+  if (barge_thread_.get_id() == std::this_thread::get_id()) return;
+  std::lock_guard lk(join_mu_);
+  if (barge_thread_.joinable()) barge_thread_.join();
+}
+
 void Ears::end_barge(bool discard) {
   barge_stop_ = true;
-  if (barge_thread_.joinable() && barge_thread_.get_id() != std::this_thread::get_id()) barge_thread_.join();
+  join_barge_thread();
+  if (barge_thread_.get_id() != std::this_thread::get_id()) barge_running_ = false;
   if (discard) {
     std::lock_guard lk(seed_mu_);
     barge_seed_.clear();
@@ -196,40 +277,97 @@ void Ears::end_barge(bool discard) {
 }
 
 void Ears::monitor_loop(std::function<void()> on_trigger) {
+  struct Running {
+    std::atomic<bool>& f;
+    ~Running() { f = false; }
+  } running{barge_running_};
   bargein::BargeInDetector* detector = barge_.get();
-  std::deque<std::pair<double, std::vector<float>>> ring;  // last 48 frames
+  std::deque<std::pair<double, std::vector<float>>> ring;  // last 64 frames (2 s)
   const double preroll_s = barge_cfg_.preroll_ms / 1000.0;
+  size_t frames = 0, ref_frames = 0, settling_frames = 0;
+  bool level_fired = false;
+  double best_excess = -100.0;
+  auto summary = [&](const char* how) {
+    if (ref_frames >= 20)
+      log_info("ears", "barge-in monitor {}: {} frames ({} with Max speaking), {}, echo thresholds learned from {} frames, strongest band {:+.1f} dB vs threshold",
+               how, frames, ref_frames, d_.mic->aec_status(), near_ ? near_->learned_frames() : size_t{0}, best_excess);
+  };
   while (!barge_stop_.load() && !closed_.load()) {
     auto frame = d_.mic->read(0.05);
     if (!frame) continue;
     ring.emplace_back(frame->ts, frame->samples);
-    if (ring.size() > 48) ring.pop_front();
+    if (ring.size() > 64) ring.pop_front();
+    ++frames;
     std::optional<bargein::BargeEvent> event;
     try {
-      event = detector->feed(frame->samples.data(), frame->ts);
+      // The canceller has not found the echo's delay after 4 s of playing: the older level detector takes over rather than none.
+      if (frame->cancelled && !frame->aec_delay_known && frame->ref_recent_ms > 3e-7) ++settling_frames;
+      else if (frame->aec_delay_known) settling_frames = 0;
+      if (frame->cancelled && near_ && settling_frames < 125) {
+        NearEndDetector::Input in;
+        in.residual = frame->samples.data();
+        in.ref = frame->ref.data();
+        in.ref_ms = frame->ref_ms;
+        in.ref_recent_ms = frame->ref_recent_ms;
+        in.ref_tail_ms = frame->ref_tail_ms;
+        in.echo_corr = frame->echo_corr;
+        in.delay_known = frame->aec_delay_known;
+        in.epoch = frame->aec_epoch;
+        in.ts = frame->ts;
+        event = near_->feed(in);
+        if (near_->last_ref_on()) {
+          ++ref_frames;
+          best_excess = std::max(best_excess, near_->last_excess_db());
+        }
+        // The level detector keeps listening beside it (it reacts fastest to a clearly louder voice); either one is enough.
+        detector->set_min_speech_ms(barge_cfg_.min_speech_ms);
+        const auto level_event = detector->feed(frame->samples.data(), frame->ts);
+        // ... but only in its level states (Direct, Clean).  While it is Learning its baseline is just the residual of the first 300 ms
+        // of this playback, which the unconverged canceller leaves louder later on, and once Ready its echo model (a delay of its own,
+        // often not the canceller's) predicts an echo that is already subtracted: both fired on Max's own voice (the first sentences,
+        // and now and then later).  There the echo-cancelled detector alone judges.
+        const auto st = detector->state();
+        if (!event && level_event && (st == bargein::BargeState::Direct || st == bargein::BargeState::Clean)) {
+          event = level_event;
+          level_fired = true;
+        }
+      } else {
+        detector->set_min_speech_ms(barge_cfg_.plain_min_speech_ms);  // no echo canceller: a short "Stop." counts
+        event = detector->feed(frame->samples.data(), frame->ts);
+      }
     } catch (const std::exception& e) {
       log_warn("ears", "barge-in detector failed: {}", e.what());
       barge_off_ = true;
       return;
     }
     if (!event) continue;
-    d_.mic->set_gate_bypass(false);  // the owner's speech is captured through the gate again (wake/command path)
+    const bool cancelled = frame->cancelled;
+    // With the echo canceller the owner's speech keeps coming through it (Max's last echo is still in the room); without it
+    // the loopback gate takes over again.
+    if (!cancelled) d_.mic->set_gate_bypass(false);
     {
       std::lock_guard lk(seed_mu_);
       barge_seed_.clear();
+      const double pre = preroll_s + (cancelled ? 0.2 : 0.0);
       for (auto& [t, f] : ring)
-        if (t >= event->onset_ts - preroll_s) barge_seed_.push_back(f);
+        if (t >= event->onset_ts - pre) barge_seed_.push_back(f);
       have_seed_ = true;
     }
+    fired_cancelled_ = cancelled && !level_fired;  // an empty trigger of the level detector still counts against it
+    const double fired_at = now_s();
     barge_fired_ = true;
     try {
       if (on_trigger) on_trigger();
     } catch (const std::exception& e) {
       log_warn("ears", "barge-in trigger callback failed: {}", e.what());
     }
-    log_info("ears", "barge-in: the owner started talking over Max");
+    log_info("ears", "barge-in: the owner started talking over Max ({}; {}); heard {:.0f} ms after the first frame of the speech, the stop callback took {:.0f} ms",
+             cancelled ? (level_fired ? "level detector" : "echo-cancelled detector") : "plain microphone",
+             cancelled ? d_.mic->aec_status() : std::string("no echo canceller"), (fired_at - event->onset_ts) * 1000.0, (now_s() - fired_at) * 1000.0);
+    summary("fired");
     return;
   }
+  summary("ended");
 }
 
 std::optional<std::vector<float>> Ears::seed_segmenter(const std::vector<std::vector<float>>& frames) {
@@ -241,6 +379,7 @@ std::optional<std::vector<float>> Ears::seed_segmenter(const std::vector<std::ve
 }
 
 std::optional<std::string> Ears::listen_interrupt(double timeout_s) {
+  end_continuation();
   std::vector<std::vector<float>> seed;
   bool have;
   {
@@ -268,8 +407,116 @@ void Ears::note_interrupt_result(bool real) {
     return;
   }
   ++barge_empty_;
-  if (barge_empty_ >= barge_cfg_.max_empty_triggers && barge_)
+  // Never switch barge-in off for a session because of the echo canceller's triggers: it only follows the echo.
+  if (barge_empty_ >= barge_cfg_.max_empty_triggers && barge_ && !fired_cancelled_)
     barge_->disable(std::to_string(barge_empty_) + " triggers in a row heard nothing intelligible");
+}
+
+// ------------------------------------------------------------------------------------------ continuation
+
+// The owner may pause in the middle of a sentence for longer than the closing silence.  The utterance that closed then is
+// only the first part; this keeps the microphone (and the segmenter) running while Max thinks, so the rest is not lost.
+bool Ears::watch_continuation(std::function<void()> on_speech) {
+  end_continuation();
+  if (closed_.load()) return false;
+  try {
+    d_.mic->start();
+    if (d_.mic->paused()) d_.mic->resume();  // after an interruption the microphone was left paused
+  } catch (const std::exception& e) {
+    log_debug("ears", "continuation watch unavailable: {}", e.what());
+    return false;
+  }
+  {
+    std::lock_guard lk(cont_mu_);
+    cont_state_ = Cont::None;
+    cont_text_.clear();
+  }
+  {
+    std::lock_guard lk(seed_mu_);
+    have_seed_ = false;
+    barge_seed_.clear();
+  }
+  segmenter_.hold_short = false;
+  sync_epoch();
+  segmenter_.reset();
+  cont_stop_ = false;
+  cont_thread_ = std::thread([this, cb = std::move(on_speech)]() mutable { continuation_loop(std::move(cb)); });
+  return true;
+}
+
+void Ears::continuation_loop(std::function<void()> on_speech) {
+  bool announced = false;
+  auto set_state = [&](Cont c) {
+    {
+      std::lock_guard lk(cont_mu_);
+      cont_state_ = c;
+    }
+    cont_cv_.notify_all();
+  };
+  try {
+    while (!cont_stop_.load() && !closed_.load()) {
+      auto frame = d_.mic->read(0.05);
+      if (!frame) continue;
+      auto utterance = segmenter_.feed(frame->samples.data());
+      const bool talking = segmenter_.speaking();
+      if (talking && !announced) {
+        announced = true;
+        set_state(Cont::Speaking);
+        if (on_speech) on_speech();
+      }
+      if (utterance) {
+        const std::string text = transcribe(*d_.command_stt, *utterance);
+        log_debug("ears", "continuation heard {} characters", text.size());
+        announced = false;
+        if (text.empty()) {
+          set_state(Cont::None);  // a noise: nothing to add
+          continue;
+        }
+        {
+          std::lock_guard lk(cont_mu_);
+          cont_text_ = text;
+          cont_state_ = Cont::Ready;
+        }
+        cont_cv_.notify_all();
+        return;
+      }
+      if (!talking && announced) {  // a short burst (click, cough) that never became an utterance
+        announced = false;
+        set_state(Cont::None);
+      }
+    }
+  } catch (const std::exception& e) {
+    log_debug("ears", "continuation watch stopped: {}", e.what());
+    set_state(Cont::None);
+  }
+}
+
+bool Ears::continuation_speaking() {
+  std::lock_guard lk(cont_mu_);
+  return cont_state_ != Cont::None;
+}
+
+std::optional<std::string> Ears::take_continuation(double timeout_s) {
+  std::unique_lock lk(cont_mu_);
+  cont_cv_.wait_for(lk, std::chrono::duration<double>(std::max(0.0, timeout_s)), [&] { return cont_state_ != Cont::Speaking; });
+  if (cont_state_ == Cont::Ready) {
+    std::string t = std::move(cont_text_);
+    cont_text_.clear();
+    cont_state_ = Cont::None;
+    return t;
+  }
+  return std::nullopt;
+}
+
+void Ears::end_continuation() {
+  cont_stop_ = true;
+  if (cont_thread_.get_id() != std::this_thread::get_id()) {
+    std::lock_guard lk(join_mu_);  // close() may run from two threads at once
+    if (cont_thread_.joinable()) cont_thread_.join();
+  }
+  std::lock_guard lk(cont_mu_);
+  cont_state_ = Cont::None;
+  cont_text_.clear();
 }
 
 // ------------------------------------------------------------------------------------------ internals
@@ -350,6 +597,7 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       continue;
     }
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
+    maybe_early();
     if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
   }
 }

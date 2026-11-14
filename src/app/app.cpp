@@ -1,14 +1,17 @@
 #include "app/app.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <iostream>
+#include <string_view>
 
 #include "app/commands.hpp"
 #include "brain/speech.hpp"
 #include "core/log.hpp"
 #include "core/scrub.hpp"
 #include "core/util.hpp"
+#include "ears/ears.hpp"
 #include "ears/fragments.hpp"
 #include "tts/voice.hpp"
 
@@ -52,7 +55,45 @@ std::string strip(const std::string& s) {
   if (b == std::string::npos) return {};
   return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
 }
+
+/// What the owner said, reduced for comparison: lower case letters and digits, single spaces.
+std::string normalise_key(std::string_view s) {
+  std::string out;
+  bool gap = false;
+  for (unsigned char c : s) {
+    if (std::isalnum(c) || c >= 0x80) {
+      if (gap && !out.empty()) out.push_back(' ');
+      gap = false;
+      out.push_back(static_cast<char>(c < 0x80 ? std::tolower(c) : c));
+    } else {
+      gap = true;
+    }
+  }
+  return out;
+}
+
+constexpr const char* kSupersededNote =
+    "[Earlier fragments of this request were cut off and are superseded: ignore them and act only on the complete request below.]\n";
+
+struct Item {
+  std::string sentence;
+  Prepared prepared;
+  bool filler = false;
+};
 }  // namespace
+
+/// One model turn in flight: the producer thread running brain.ask and the sentences it has queued (guarded by turn_mu_).
+struct MaxApp::Run {
+  std::string key;  // normalised owner text this run was started for
+  std::deque<Item> queue;
+  bool producer_done = false, model_spoke = false, thrown = false, result_failed = false;
+  std::atomic<bool> confirmed{false};  // false while speculative: nothing is prepared, spoken or run
+  std::atomic<double> first_at{-1};    // monotonic time of the first sentence
+  std::thread producer;
+  ~Run() {
+    if (producer.joinable()) producer.join();
+  }
+};
 
 MaxApp::MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> voice, std::shared_ptr<IBrain> brain,
                std::shared_ptr<IMemory> memory, AppOptions options)
@@ -72,9 +113,19 @@ MaxApp::MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> vo
   last_ymd_ = opt_.today_ymd();
   followup_s_ = text_mode_ ? 0.0 : acfg_.value("followup_window_s", 20.0);
   barge_in_ = acfg_.value("barge_in", true) && !text_mode_;
+  names_ = phrase_list(section(cfg_, "wake"), "names", {"max", "maxx", "maks"});
   // Beeps are off by default: Max answers to his name with a spoken word.  The gate's "confirm" chime does not depend on it.
   chimes_ = acfg_.value("chimes", false);
   progress_after_s_ = text_mode_ ? 0.0 : acfg_.value("progress_after_s", 4.0);
+  {
+    const double early = acfg_.contains("early_think_ms") && acfg_["early_think_ms"].is_number() ? acfg_["early_think_ms"].get<double>()
+                                                                                                  : ears::kEarlyThinkMs;
+    speculative_ = !text_mode_ && early > 0;
+  }
+  {
+    const double grace = acfg_.contains("continue_grace_ms") && acfg_["continue_grace_ms"].is_number() ? acfg_["continue_grace_ms"].get<double>() : 600.0;
+    continue_grace_s_ = text_mode_ ? 0.0 : std::max(0.0, grace) / 1000.0;
+  }
   ack_active_ = !text_mode_ && chimes_ && acfg_.value("ack_chime", true);
   if (ack_active_) ears_->set_on_capture([this] { on_capture(); });
   voice_->set_on_first_audio([this] { timer()->mark("audio_first"); });
@@ -179,16 +230,21 @@ std::optional<std::string> MaxApp::listen(double timeout_s, bool gate) {
       MaxApp& a;
       State prev;
       bool gate;
+      bool pause = true;
       ~Restore() {
-        try {
-          a.ears_->pause();
-        } catch (const std::exception&) {
+        if (pause) {
+          try {
+            a.ears_->pause();
+          } catch (const std::exception&) {
+          }
         }
         a.set_state(prev != State::Listening ? prev : State::Thinking, !gate);
       }
     } restore{*this, previous, gate};
-    auto r = ears_->listen(timeout_s);
+    auto r = gate ? ears_->listen_reply(timeout_s) : ears_->listen(timeout_s);
     heard = r ? strip(*r) : std::string();
+    // A request was heard: the microphone stays open so that the rest of a sentence, after a long pause, is not lost (turn()).
+    if (!gate && !heard.empty() && continue_grace_s_ > 0) restore.pause = false;
   }
   log_debug("app", "heard {} characters", heard.size());
   if (!heard.empty() && !gate) emit("listening", heard);
@@ -290,7 +346,7 @@ void MaxApp::cycle() {
   std::string first;
   try {
     ears_->resume();
-    first = ears_->wait_for_wake();
+    first = wait_for_wake_early();
   } catch (const ears::InputClosed&) {
     exit_requested_ = true;
     return;
@@ -309,13 +365,14 @@ void MaxApp::cycle() {
     if (exit_requested_.load()) return;
     log_error("app", "conversation failed: {}", e.what());
   }
+  cancel_spec();
   set_state(State::Idle);
 }
 
 void MaxApp::converse(const std::string& first_text) {
-  ears_->pause();
   std::optional<std::string> text;
   if (!strip(first_text).empty()) text = strip(first_text);
+  if (!(text && continue_grace_s_ > 0)) ears_->pause();  // with a request in hand the mic stays open for a continuation (turn())
   if (!text || (chimes_ && !ack_active_)) chime_if_enabled("wake");
   if (!text) {
     text = answer_to_name();
@@ -326,6 +383,7 @@ void MaxApp::converse(const std::string& first_text) {
   while (text && !text->empty() && !exit_requested_.load()) {
     const std::string action = local_command(*text);
     if (!action.empty()) {
+      cancel_spec();
       local(action);
       return;
     }
@@ -341,7 +399,34 @@ void MaxApp::converse(const std::string& first_text) {
     if (followup_s_ <= 0) return;  // text mode, or the reply was cut short by "stop": back to the wake word
     set_state(State::Followup);
     text = listen_followup();
+    if (text && ears::is_bare_name(*text, names_)) text = after_bare_name();
   }
+}
+
+std::optional<std::string> MaxApp::after_bare_name() {
+  // "Max." alone, said without the wake word, in the follow-up window.  Sending it to the model would get a chatty "I'm here.
+  // What do you need?" and then the request as a second turn; instead hold the name for a moment: if the request follows (the
+  // comma in "Max, tell me a joke" can be a pause long enough to close the utterance) it is the request, otherwise answer the name.
+  if (continue_grace_s_ > 0) {
+    bool watching = false;
+    try {
+      watching = ears_->watch_continuation([] {});
+    } catch (const std::exception&) {
+    }
+    if (watching) {
+      const auto until = Clock::now() + std::chrono::milliseconds(800);
+      while (Clock::now() < until && !exit_requested_.load() && !ears_->continuation_speaking())
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      std::optional<std::string> more;
+      if (ears_->continuation_speaking()) more = ears_->take_continuation(25.0);
+      ears_->end_continuation();
+      if (more && !ears::is_filler_only(*more)) {
+        emit("listening", *more);
+        return more;
+      }
+    }
+  }
+  return answer_to_name();
 }
 
 std::optional<std::string> MaxApp::answer_to_name() {
@@ -351,15 +436,16 @@ std::optional<std::string> MaxApp::answer_to_name() {
     emit("listening", *interruption->text);
     return interruption->text;
   }
-  return listen(acfg_.value("listen_timeout_s", 8.0));
+  return listen_early(acfg_.value("listen_timeout_s", 8.0));
 }
 
 std::optional<std::string> MaxApp::listen_followup() {
   const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(followup_s_));
   double window = followup_s_;
   for (;;) {
-    auto heard = listen(window);
+    auto heard = listen_early(window);
     if (!heard || !ears::is_side_talk(*heard)) return heard;
+    cancel_spec();
     log_info("app", "ignored speech that was not meant for Max");
     window = std::chrono::duration<double>(deadline - Clock::now()).count();
     if (window < 0.5) return std::nullopt;
@@ -381,17 +467,144 @@ void MaxApp::local(const std::string& action) {
   }
 }
 
+// ------------------------------------------------------------------------------------------ speculative turns
+
+// The owner paused briefly but the utterance is not closed yet (the ears call this on the listening thread with the
+// transcript so far).  Start the model on it now, so that if nothing more is said its head start is saved.  Until the
+// utterance is confirmed final: no tool runs (the brain holds every tool request before the risk gate), nothing is
+// prepared or spoken, no chime plays, no state change is announced and nothing is written to memory.
+void MaxApp::on_early(const std::string& raw) {
+  const std::string text = strip(raw);
+  if (text.empty() || exit_requested_.load() || stop_.load()) return;
+  if (!local_command(text).empty() || ears::is_stop_word(text)) return;
+  if (ears::is_bare_name(text, names_)) return;  // just the name: not a request, nothing to think about yet
+  const std::string key = normalise_key(text);
+  if (spec_ && spec_->key == key) return;
+  cancel_spec();
+  log_debug("app", "speculative turn started ({} characters)", text.size());
+  brain_->hold_tools();
+  try {
+    spec_ = start_run(take_superseded() + text, key, false);
+  } catch (const std::exception& e) {
+    brain_->release_tools();
+    log_warn("app", "speculative turn did not start: {}", e.what());
+  }
+}
+
+// Throw a speculative turn away: held tool requests are answered "denied", the model is interrupted through the same route
+// as barge-in, and the next prompt tells the model the earlier fragment is superseded.  Nothing it produced is used.
+void MaxApp::cancel_spec() {
+  if (!spec_) return;
+  std::unique_ptr<Run> run = std::move(spec_);
+  log_debug("app", "speculative turn dropped");
+  cancel_run(*run);
+  run.reset();
+}
+
+void MaxApp::cancel_run(Run& run) {
+  brain_->deny_held_tools();
+  for (;;) {
+    try {
+      brain_->interrupt();
+    } catch (const std::exception&) {
+    }
+    std::unique_lock lk(turn_mu_);
+    if (turn_cv_.wait_for(lk, std::chrono::milliseconds(150), [&] { return run.producer_done; })) break;
+  }
+  if (run.producer.joinable()) run.producer.join();
+  brain_->release_tools();
+  superseded_ = true;
+}
+
+std::string MaxApp::take_superseded() {
+  if (!superseded_) return {};
+  superseded_ = false;
+  return kSupersededNote;
+}
+
+void MaxApp::set_early(bool on) {
+  if (!speculative_) return;
+  try {
+    if (on) ears_->set_on_early([this](const std::string& t) { on_early(t); });
+    else ears_->set_on_early({});
+  } catch (const std::exception&) {
+  }
+}
+
+std::string MaxApp::wait_for_wake_early() {
+  set_early(true);
+  struct Off {
+    MaxApp& a;
+    ~Off() { a.set_early(false); }
+  } off{*this};
+  return ears_->wait_for_wake();
+}
+
+std::optional<std::string> MaxApp::listen_early(double timeout_s) {
+  set_early(true);
+  struct Off {
+    MaxApp& a;
+    ~Off() { a.set_early(false); }
+  } off{*this};
+  return listen(timeout_s);
+}
+
+std::unique_ptr<MaxApp::Run> MaxApp::start_run(const std::string& prompt, const std::string& key, bool confirmed) {
+  auto run = std::make_unique<Run>();
+  Run* r = run.get();
+  r->key = key;
+  r->confirmed = confirmed;
+  r->producer = std::thread([this, r, prompt] {
+    try {
+      brain::TurnResult res = brain_->ask(prompt, [this, r](const std::string& sentence) {
+        if (brain::is_gate_imitation(sentence)) {
+          log_warn("app", "dropped spoofed prompt");  // model speech must never pass for a gate prompt
+          return;
+        }
+        if (r->first_at.load() < 0) r->first_at = monotonic_seconds();
+        Prepared p;
+        if (r->confirmed.load()) p = prepare(sentence);  // a speculative run prepares nothing until confirmed
+        {
+          std::lock_guard lk(turn_mu_);
+          r->model_spoke = true;
+          r->queue.push_back(Item{sentence, std::move(p), false});
+        }
+        turn_cv_.notify_all();
+      });
+      std::lock_guard lk(turn_mu_);
+      r->result_failed = res.failed;
+    } catch (const std::exception& e) {
+      log_error("app", "turn failed: {}", e.what());
+      std::lock_guard lk(turn_mu_);
+      r->thrown = true;
+    }
+    {
+      std::lock_guard lk(turn_mu_);
+      r->producer_done = true;
+    }
+    turn_cv_.notify_all();
+  });
+  return run;
+}
+
 // ------------------------------------------------------------------------------------------ a model turn
 
-namespace {
-struct Item {
-  std::string sentence;
-  Prepared prepared;
-  bool filler = false;
-};
-}  // namespace
-
 std::optional<Interruption> MaxApp::turn(const std::string& text, const std::string& note) {
+  std::string current = text;
+  for (int attempt = 0;; ++attempt) {
+    std::string more;
+    auto outcome = turn_once(current, note, attempt < 3 ? &more : nullptr);
+    if (more.empty()) return outcome;
+    // The owner went on after a pause: the first part and the rest are one request.
+    const std::string head = strip(current);
+    const bool open = !head.empty() && (head.back() == '.' || head.back() == ',');
+    current = (open ? head.substr(0, head.size() - 1) : head) + " " + more;
+    log_info("app", "the owner went on talking: the request is now one sentence ({} characters)", current.size());
+    emit("listening", current);
+  }
+}
+
+std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std::string& note, std::string* continuation) {
   set_state(State::Thinking);
   begin_turn_timer();
   // One call per owner utterance (the acknowledgement, the progress line and the gate's own prompts never come through
@@ -407,38 +620,53 @@ std::optional<Interruption> MaxApp::turn(const std::string& text, const std::str
   std::vector<std::string> spoken;
   bool failed = false;
   std::optional<Interruption> interruption;
-  std::deque<Item> queue;
-  bool producer_done = false, model_spoke = false, thrown = false, result_failed = false;
+  struct BargeScope {
+    MaxApp& a;
+    explicit BargeScope(MaxApp& app) : a(app) {
+      a.in_turn_ = true;
+      a.barge_flag_ = false;
+    }
+    ~BargeScope() {
+      a.in_turn_ = false;
+      a.stop_barge_watch();
+    }
+  } barge_scope{*this};
 
-  std::thread producer([&] {
+  // The utterance is final.  A speculative turn started on exactly this text becomes the real one (its head start is the
+  // saving); anything else is thrown away and the turn starts fresh on the complete text.
+  std::unique_ptr<Run> run_owner;
+  const std::string key = normalise_key(text);
+  if (spec_ && note.empty() && spec_->key == key) {
+    run_owner = std::move(spec_);
+    log_debug("app", "speculative turn confirmed");
+    run_owner->confirmed = true;
+    // Audio is prepared once the continuation window closes (it would be wasted if the owner goes on).
+  } else {
+    cancel_spec();
+    if (continue_grace_s_ > 0 && continuation) brain_->hold_tools();
+    run_owner = start_run(take_superseded() + note + text, key, true);
+  }
+  Run& R = *run_owner;
+  // Continuation window: from now until Max starts to speak (or the first tool goes through) the microphone stays open.  If the
+  // owner starts talking again the turn is cancelled like a speculative one (tools still held, nothing spoken, nothing
+  // remembered) and turn() starts a new one on the whole sentence.  Tool requests wait `continue_grace_s_` for that.
+  bool watching = false, tools_gated = false;
+  const int tool_base = brain_->tool_requests();
+  const auto grace_deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(continue_grace_s_));
+  cont_flag_ = false;
+  if (continue_grace_s_ > 0 && continuation) {
     try {
-      brain::TurnResult r = brain_->ask(note + text, [&](const std::string& sentence) {
-        if (brain::is_gate_imitation(sentence)) {
-          log_warn("app", "dropped spoofed prompt");  // model speech must never pass for a gate prompt
-          return;
-        }
-        tm->mark("model_first");
-        Prepared p = prepare(sentence);
-        {
-          std::lock_guard lk(turn_mu_);
-          model_spoke = true;
-          queue.push_back(Item{sentence, std::move(p), false});
-        }
+      watching = ears_->watch_continuation([this] {
+        cont_flag_ = true;
+        { std::lock_guard lk(turn_mu_); }
         turn_cv_.notify_all();
       });
-      std::lock_guard lk(turn_mu_);
-      result_failed = r.failed;
     } catch (const std::exception& e) {
-      log_error("app", "turn failed: {}", e.what());
-      std::lock_guard lk(turn_mu_);
-      thrown = true;
+      log_debug("app", "continuation watch failed: {}", e.what());
     }
-    {
-      std::lock_guard lk(turn_mu_);
-      producer_done = true;
-    }
-    turn_cv_.notify_all();
-  });
+  }
+  tools_gated = watching;
+  if (!watching) brain_->release_tools();  // nothing to wait for: held tool requests now go on, through the normal risk gate
   struct Join {
     MaxApp& a;
     std::thread& t;
@@ -453,57 +681,164 @@ std::optional<Interruption> MaxApp::turn(const std::string& text, const std::str
       }
       t.join();
     }
-  } join{*this, producer};
+  } join{*this, R.producer};
+  // Declared after `join`, so it runs first: nothing may stay held or watched when the turn ends, however it ends.
+  struct WindowGuard {
+    MaxApp& a;
+    bool& watching;
+    bool& gated;
+    ~WindowGuard() {
+      if (watching) {
+        try {
+          a.ears_->end_continuation();
+        } catch (const std::exception&) {
+        }
+      }
+      if (gated) a.brain_->release_tools();
+    }
+  } window_guard{*this, watching, tools_gated};
+  // The window closes: Max starts to speak, or an action is about to run.
+  auto close_window = [&] {
+    if (watching) {
+      try {
+        ears_->end_continuation();
+      } catch (const std::exception&) {
+      }
+      watching = false;
+    }
+    if (tools_gated) {
+      brain_->release_tools();
+      tools_gated = false;
+    }
+    std::lock_guard lk(turn_mu_);
+    for (auto& it : R.queue)
+      if (!it.prepared && !it.filler) it.prepared = prepare(it.sentence);
+  };
+  if (!watching) {
+    std::lock_guard lk(turn_mu_);
+    for (auto& it : R.queue)
+      if (!it.prepared) it.prepared = prepare(it.sentence);
+  }
 
   const auto progress_deadline =
       Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, progress_after_s_)));
   bool progress_pending = progress_after_s_ > 0;
   for (;;) {
     std::optional<Item> item;
-    bool quit = false, fire_progress = false;
+    bool quit = false, fire_progress = false, barge = false, cont = false, tick = false;
     {
       std::unique_lock lk(turn_mu_);
-      auto ready = [&] { return !queue.empty() || producer_done || stop_.load(); };
-      if (progress_pending && !model_spoke) {
-        if (!turn_cv_.wait_until(lk, progress_deadline, ready)) fire_progress = true;
+      auto ready = [&] { return !R.queue.empty() || R.producer_done || stop_.load() || barge_flag_.load() || (watching && cont_flag_.load()); };
+      std::optional<Clock::time_point> until;
+      auto sooner = [&](Clock::time_point t) { until = until ? std::min(*until, t) : t; };
+      if (progress_pending && !R.model_spoke) sooner(progress_deadline);
+      if (tools_gated) sooner(grace_deadline);
+      if (watching) sooner(Clock::now() + std::chrono::milliseconds(100));
+      bool timed_out = false;
+      if (until) timed_out = !turn_cv_.wait_until(lk, *until, ready);
+      else turn_cv_.wait(lk, ready);
+      if (barge_flag_.load()) {
+        barge = true;
+      } else if (timed_out) {
+        if (progress_pending && !R.model_spoke && Clock::now() >= progress_deadline) fire_progress = true;
+        else tick = true;
+      } else if (watching && cont_flag_.load()) {
+        cont = true;
+      } else if (stop_.load()) {
+        quit = true;
+      } else if (!R.queue.empty()) {
+        item = std::move(R.queue.front());
+        R.queue.pop_front();
       } else {
-        turn_cv_.wait(lk, ready);
+        quit = true;  // the producer finished and everything it produced was spoken
       }
-      if (!fire_progress) {
-        if (stop_.load()) {
-          quit = true;
-        } else if (!queue.empty()) {
-          item = std::move(queue.front());
-          queue.pop_front();
-        } else {
-          quit = true;  // the producer finished and everything it produced was spoken
+    }
+    if (tick) {
+      if (tools_gated && Clock::now() >= grace_deadline && !ears_->continuation_speaking()) {
+        brain_->release_tools();  // the grace period is over: held tool requests go on, through the normal risk gate
+        tools_gated = false;
+      }
+      if (watching && !tools_gated && brain_->tool_requests() > tool_base) {  // an action went through: too late to take back
+        try {
+          ears_->end_continuation();
+        } catch (const std::exception&) {
         }
+        watching = false;
       }
+      continue;
+    }
+    if (watching && quit && !stop_.load() && ears_->continuation_speaking()) {
+      cont_flag_ = true;  // the reply ended while the owner is still talking: that is a continuation too
+      continue;
+    }
+    if (cont || (watching && (item || fire_progress) && ears_->continuation_speaking())) {
+      if (item) {
+        std::lock_guard lk(turn_mu_);
+        R.queue.push_front(std::move(*item));
+        item.reset();
+      }
+      cont_flag_ = false;
+      const std::optional<std::string> more = ears_->take_continuation(25.0);
+      if (more && !ears::is_filler_only(*more)) {
+        log_info("app", "the owner resumed talking before the answer started ({} characters): the turn is cancelled", more->size());
+        cancel_run(R);
+        if (ears::is_stop_word(*more)) {
+          Interruption stop_now;
+          stop_now.text = *more;
+          return stop_now;
+        }
+        if (continuation) *continuation = *more;
+        return std::nullopt;
+      }
+      continue;  // a noise or an empty transcript: carry on
+    }
+    if (item || fire_progress) close_window();
+    if (barge) {
+      // The owner started talking while no sentence was playing (the model is still working on the next one).
+      interruption = barge_in_gap();
+      if (!interruption) {
+        arm_barge_in();  // a gate prompt or a false alarm: keep watching
+        continue;
+      }
+      if (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text))) {  // a cough or one stray word: carry on
+        log_info("app", "ignored a noise that interrupted the pause");
+        interruption.reset();
+        arm_barge_in();
+        continue;
+      }
+      break;
     }
     if (quit) break;
     if (fire_progress) {
       progress_pending = false;
       {
         std::lock_guard lk(turn_mu_);
-        if (model_spoke || producer_done) continue;  // the model's own sentence came first
+        if (R.model_spoke || R.producer_done) continue;  // the model's own sentence came first
       }
       if (dialog_locked()) continue;  // a gate prompt is already talking to the owner
       std::string line = progress_line();
       item = Item{line, prepare(line), true};
     }
     if (!item->filler) spoken.push_back(item->sentence);
+    if (R.first_at.load() >= 0) tm->mark("model_first", R.first_at.load());
     interruption = say_model(item->sentence, item->prepared);
+    if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
+      // A cough, a stray word: not a request.  The cut sentence is dropped and Max goes on with the next one.
+      log_info("app", "ignored a noise that interrupted a sentence");
+      interruption.reset();
+      continue;
+    }
     if (interruption) break;
   }
   if (interruption || stop_.load()) join.interrupt = true;
   join.interrupt = join.interrupt || interruption.has_value();
   if (!interruption && !stop_.load()) {
-    if (producer.joinable()) producer.join();
+    if (R.producer.joinable()) R.producer.join();
     bool t;
     {
       std::lock_guard lk(turn_mu_);
-      t = thrown;
-      failed = result_failed;
+      t = R.thrown;
+      failed = R.result_failed;
     }
     if (t) {
       failed = true;
@@ -518,12 +853,17 @@ std::optional<Interruption> MaxApp::turn(const std::string& text, const std::str
     } catch (const std::exception& e) {
       log_debug("app", "interrupt failed: {}", e.what());
     }
-    if (producer.joinable()) producer.join();
+    if (R.producer.joinable()) R.producer.join();
   }
   tm->mark("done");
   {
     const std::string s = tm->summary();
     if (!s.empty()) log_info("app", "turn timing ms: {}", s);
+  }
+  {
+    size_t chars = 0;
+    for (const auto& s : spoken) chars += s.size();
+    log_info("app", "spoke {} sentence(s), {} characters", spoken.size(), chars);
   }
   log_turn(text, spoken, failed);
   if (interruption) interruption->spoken = spoken;
@@ -542,11 +882,70 @@ bool MaxApp::arm_barge_in() {
   if (!barge_in_) return false;
   bargein::EchoReference* ref = voice_->reference();
   if (ref == nullptr) return false;
-  return ears_->arm_barge_in(ref, [this] { voice_->stop(); });
+  const bool ok = ears_->arm_barge_in(ref, [this] {
+    // Monitor thread: stop the voice at once, then wake the turn (it may be waiting for the model's next sentence).
+    voice_->stop();
+    log_debug("app", "barge-in: the voice was stopped");
+    barge_flag_ = true;
+    { std::lock_guard lk(turn_mu_); }
+    turn_cv_.notify_all();
+  });
+  barge_armed_ = ok || barge_armed_;
+  return ok;
+}
+
+void MaxApp::stop_barge_watch() {
+  if (!barge_armed_) return;
+  barge_armed_ = false;
+  try {
+    ears_->disarm_barge_in();  // the mic goes back to half-duplex
+  } catch (const std::exception& e) {
+    log_debug("app", "disarm failed: {}", e.what());
+  }
+}
+
+std::optional<Interruption> MaxApp::take_interruption() {
+  barge_flag_ = false;
+  barge_armed_ = false;
+  voice_->stop();  // idempotent: the monitor already did it; also drops anything still queued in the output
+  set_state(State::Listening);
+  std::optional<std::string> heard = ears_->listen_interrupt();
+  ears_->pause();
+  set_state(State::Thinking);
+  Interruption out;
+  if (heard) {
+    const std::string h = strip(*heard);
+    if (!h.empty()) out.text = h;
+  }
+  log_info("app", "interrupted by the owner ({})", out.text ? "speech" : "nothing intelligible");
+  return out;
+}
+
+std::optional<Interruption> MaxApp::barge_in_gap() {
+  std::unique_lock dialog(*dialog_, std::try_to_lock);
+  if (!dialog.owns_lock()) {  // a gate prompt is on: it pauses the ears itself and its answer is never a barge-in
+    barge_flag_ = false;
+    return std::nullopt;
+  }
+  std::lock_guard io(io_mu_);
+  if (!ears_->barge_in_pending()) {
+    barge_flag_ = false;
+    return std::nullopt;
+  }
+  ears_->disarm_barge_in();
+  return take_interruption();
 }
 
 std::optional<Interruption> MaxApp::speak_reply(const std::string& sentence, const Prepared& prepared) {
   std::lock_guard io(io_mu_);
+  // The owner started talking while this sentence was being fetched or rendered: do not start it (Voice::say would clear the
+  // stop the monitor just issued and play it to the end).  Take what they are saying instead.
+  if (in_turn_ && barge_armed_ && ears_->barge_in_pending()) {
+    ears_->disarm_barge_in();
+    barge_armed_ = false;
+    log_debug("app", "barge-in: the owner spoke before this sentence started; not speaking it");
+    return take_interruption();
+  }
   const State previous = state();
   const bool armed = arm_barge_in();
   if (!armed) ears_->pause();
@@ -558,21 +957,20 @@ std::optional<Interruption> MaxApp::speak_reply(const std::string& sentence, con
   } catch (const std::exception& e) {
     log_warn("app", "speaking failed: {}", e.what());
   }
-  if (armed) fired = ears_->disarm_barge_in();
+  // The monitor stays armed through the pauses between the sentences of a turn (turn() stops it); outside a turn (the
+  // acknowledgement to the name) it is stopped here.
+  if (armed && ears_->barge_in_pending()) log_debug("app", "barge-in: the sentence returned from the voice");
+  if (armed) {
+    fired = ears_->barge_in_pending();
+    if (fired || !in_turn_) {
+      const bool was = ears_->disarm_barge_in();
+      barge_armed_ = false;
+      fired = fired || was;
+    }
+  }
   set_state(previous != State::Speaking ? previous : State::Thinking);
   if (!fired) return std::nullopt;
-  voice_->stop();
-  set_state(State::Listening);
-  std::optional<std::string> heard = ears_->listen_interrupt();
-  ears_->pause();
-  set_state(State::Thinking);
-  log_info("app", "interrupted by the owner ({})", heard ? "speech" : "nothing intelligible");
-  Interruption out;
-  if (heard) {
-    const std::string h = strip(*heard);
-    if (!h.empty()) out.text = h;
-  }
-  return out;
+  return take_interruption();
 }
 
 void MaxApp::log_turn(const std::string& request, const std::vector<std::string>& spoken, bool failed) {
@@ -616,6 +1014,10 @@ void MaxApp::maybe_rollover(bool force) {
 void MaxApp::shutdown() {
   if (shutdown_done_.exchange(true)) return;
   exit_requested_ = true;
+  try {
+    cancel_spec();
+  } catch (const std::exception&) {
+  }
   try {
     voice_->stop();
   } catch (const std::exception& e) {

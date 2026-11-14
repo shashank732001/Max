@@ -1,5 +1,7 @@
 #include "app/checks.hpp"
 
+#include "ask/endpoint.hpp"
+
 #include <chrono>
 #include <format>
 #include <iostream>
@@ -202,11 +204,25 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   rows.push_back(check_speakers(cfg));
   rows.push_back(check_voice(cfg));
   rows.push_back(check_claude(cfg));
+  {
+    const brain::BrainConfig bc = brain::BrainConfig::from_config(cfg);
+    if (bc.auto_model)
+      rows.push_back({"models", true, std::format("automatic: light {}, standard {}, deep {}; effort {}; memory compaction on {}", bc.light_model,
+                                                  bc.standard_model, bc.deep_model, bc.effort.empty() ? "default" : bc.effort, bc.cheap_model)});
+    else
+      rows.push_back({"models", true, std::format("fixed: {}; effort {}; memory compaction on {}", bc.model, bc.effort.empty() ? "default" : bc.effort, bc.cheap_model)});
+  }
   rows.push_back(check_gate(cfg, root));
   {
     const Json g = section(cfg, "gate");
     gate::PolicyContext c = make_policy_context(cfg, narrow(root.wstring()), {});
     rows.push_back({"gate profile", true, c.profile + (c.allow_security_changes ? "; security-setting changes allowed" : "")});
+  }
+  {
+    const ask::AskConfig ac = ask::AskConfig::from_config(cfg);
+    if (!ac.enabled) rows.push_back({"ask endpoint", true, "off ([ask] enabled = false)"});
+    else if (!ac.port_valid()) rows.push_back({"ask endpoint", false, "[ask] port must be 1-65535"});
+    else rows.push_back({"ask endpoint", true, std::format("on, 127.0.0.1:{} only; no-tools Claude session; token in data\\ask.token; timeout {:.0f} s", ac.port, ac.timeout_s)});
   }
   rows.push_back({"build flags", true,
                   std::string("kGateApprovedForTools=") + (kGateApprovedForTools ? "true (computer control ENABLED)" : "false (computer control DISABLED: memory tools only, no built-in tools)") +

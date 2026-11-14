@@ -77,6 +77,26 @@ std::optional<std::string> TextEars::listen(double timeout_s) {
   return line;
 }
 
+// A gate question is answered by a line typed AFTER it was asked.  Lines already waiting (piped input, type-ahead) are not
+// answers: they are left in place, in order, for the next request.
+std::optional<std::string> TextEars::listen_reply(double timeout_s) {
+  std::cout << "you> " << std::flush;
+  std::unique_lock lk(st_->mu);
+  const size_t before = st_->lines.size();
+  const bool got = st_->cv.wait_for(lk, std::chrono::duration<double>(std::max(timeout_s, 0.1)),
+                                    [&] { return st_->lines.size() > before || st_->eof || st_->closed; });
+  if (!got || st_->lines.size() <= before) {
+    std::cout << std::endl;
+    if (st_->closed) throw ears::EarsClosed("closed");
+    return std::nullopt;
+  }
+  // the lines before `before` may have been taken by another reader in between; the new one is the last
+  std::string line = std::move(st_->lines.back());
+  st_->lines.pop_back();
+  if (line.empty()) return std::nullopt;
+  return line;
+}
+
 void TextEars::close() {
   {
     std::lock_guard lk(st_->mu);

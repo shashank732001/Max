@@ -9,6 +9,7 @@
 //   hooks, plugins, skills or MCP servers load.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -22,8 +23,10 @@
 
 #include "brain/authorizer.hpp"
 #include "brain/messages.hpp"
+#include "brain/router.hpp"
 #include "brain/session.hpp"
 #include "brain/speech.hpp"
+#include "brain/tool_hold.hpp"
 #include "brain/tools.hpp"
 
 namespace max::brain {
@@ -33,7 +36,11 @@ struct ConfigRefused : std::runtime_error {
 };
 
 struct BrainConfig {
-  std::string model = "claude-sonnet-5-5";
+  std::string model = "claude-sonnet-5-5";       // the one model when auto_model = false
+  bool auto_model = true;                          // pick a tier per turn (router) and let the model escalate (think_harder)
+  std::string light_model = "claude-haiku-5-5";
+  std::string standard_model = "claude-sonnet-5-5";
+  std::string deep_model = "claude-opus-5-5";
   std::string cheap_model = "claude-haiku-5-5";
   std::filesystem::path cli_path;                // "" = find it (bundled copy, PATH)
   std::vector<std::filesystem::path> cli_search;  // extra folders holding claude.exe (the app adds <exe folder>\claude)
@@ -44,13 +51,15 @@ struct BrainConfig {
   double summarize_timeout_s = 90.0;
   double initialize_timeout_s = 60.0;
   int max_turns = 30;
-  std::string effort = "low";
+  std::string effort = "medium";
   std::string thinking = "disabled";
   bool require_subscription = true;
   std::vector<std::string> tools = {"Bash", "PowerShell", "Read",     "Write",     "Edit",     "MultiEdit",
                                     "NotebookEdit", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"};
   std::map<std::string, std::string> extra_env;  // tests only (e.g. the scripted fake CLI)
-  std::string system_prompt_override;            // tests only
+  std::string system_prompt_override;            // tests only; also the tool-less ask session (src/ask)
+  std::string disallowed_tools = "Task,Agent";   // --disallowedTools (the ask session lists every tool here as well)
+  bool speak_progress = true;                    // false: text written between tool calls is not spoken ([app] speak_progress; the app default)
 
   /// Read the [brain] section of a config (see config.toml); missing keys keep the defaults.
   static BrainConfig from_config(const nlohmann::json& cfg);
@@ -76,6 +85,10 @@ struct TurnResult {
   bool interrupted = false;
   std::string error;        // the spoken error sentence when failed
   TurnTiming timing;
+  std::string model;        // the model that answered (from the CLI), or the one asked for
+  std::string tier;         // "light" / "standard" / "deep"; empty when auto_model is off
+  std::string tier_reason;
+  int escalations = 0;      // think_harder switches during this turn
 };
 
 using SentenceCallback = std::function<void(const std::string& sentence)>;
@@ -96,6 +109,13 @@ class Brain {
   /// One-shot, tool-less, terse summary with the cheap model (memory rollover; port of Brain.summarize).  A separate CLI
   /// process with --tools "" and --max-turns 1, so nothing can run; throws std::runtime_error on failure or timeout.
   std::string summarize(const std::string& text);
+  /// Speculative turns (the owner may still be talking): hold_tools() makes every tool request wait before the risk gate;
+  /// release_tools() lets them go on to the normal gate; deny_held_tools() answers them all "denied".  Any thread.
+  void hold_tools() { hold_->hold(); }
+  void release_tools() { hold_->release(); }
+  void deny_held_tools() { hold_->deny(); }
+  /// Tool requests the hold has let through so far (a counter; compare two readings).
+  int tool_requests() const { return hold_->passed(); }
   /// Stop the running turn (safe from any thread); ask() then returns quickly with `interrupted`.
   void interrupt();
   /// Interrupt anything running and kill the CLI process tree.
@@ -108,16 +128,26 @@ class Brain {
   /// The argument list used to start the CLI (public for tests).
   std::vector<std::string> build_args(const std::optional<std::string>& resume) const;
   std::map<std::string, std::string> build_env() const;
+  /// The model the live session is on ("" = unknown / not connected).
+  std::string current_model() const;
+  /// The model for a tier (auto_model) and the model of the first connection.
+  std::string model_for(Tier t) const;
+  /// Called with a one-line summary after every turn (the --timing report); any thread.
+  void set_turn_report(std::function<void(const std::string&)> f) { turn_report_ = std::move(f); }
+  /// think_harder: switch the running turn to a stronger tier (public for tests).
+  ToolResult escalate(const std::string& level);
 
  private:
   struct Turn;
   void connect(const std::optional<std::string>& resume);
-  void run_turn(const std::string& text, Turn& turn, const SentenceCallback& cb, TurnTiming& timing);
+  void run_turn(const std::string& text, const std::string& want_model, Turn& turn, const SentenceCallback& cb, TurnTiming& timing);
   std::vector<std::string> handle(const nlohmann::json& msg, Turn& turn, SentenceStream& splitter);
+  std::vector<std::string> handle_raw(const nlohmann::json& msg, Turn& turn, SentenceStream& splitter);
   void handle_init(const nlohmann::json& init);
   bool speakable_and_speak(const std::string& sentence, Turn& turn, const SentenceCallback& cb, TurnTiming& timing);
   void abort_turn(const std::shared_ptr<ClaudeSession>& s);
   std::string decorate(const std::string& text);
+  std::string model_for_start() const;  // --model for a new CLI process
 
   BrainConfig cfg_;
   std::shared_ptr<Authorizer> authorizer_;
@@ -126,6 +156,7 @@ class Brain {
   std::filesystem::path cli_;
   std::filesystem::path cwd_;
   std::vector<std::string> tool_list_;
+  std::shared_ptr<ToolHold> hold_ = std::make_shared<ToolHold>();
 
   mutable std::mutex mu_;  // guards session_, session_id_, last_timing_
   std::shared_ptr<ClaudeSession> session_;
@@ -135,6 +166,20 @@ class Brain {
   std::atomic<bool> turn_active_{false};
   std::mutex turn_mu_;  // one turn at a time
   double last_stamp_ = 0;
+
+  // Model switching (auto_model).  tier_mu_ guards everything below it.
+  mutable std::mutex tier_mu_;
+  std::string current_model_;                 // what the CLI session is on
+  Tier last_tier_ = Tier::Standard;           // tier the previous turn ended on
+  std::chrono::steady_clock::time_point last_turn_end_{};
+  bool have_last_turn_ = false;
+  Tier turn_tier_ = Tier::Standard;           // tier of the running turn (raised by think_harder)
+  int turn_escalations_ = 0;
+  bool turn_quick_ = false;                 // the running turn is a "quick answer": think_harder is refused
+  std::atomic<bool> cue_pending_{false};      // say "One moment." after a think_harder switch
+  std::string turn_model_seen_;               // model reported by the CLI for the running turn
+  std::function<void(const std::string&)> turn_report_;
+  std::shared_ptr<ToolRegistry> inner_tools_;
 };
 
 }  // namespace max::brain

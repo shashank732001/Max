@@ -1,6 +1,6 @@
 # maxbrain: Claude Code CLI driver (speech splitter, process, control protocol, brain).
 add_library(maxbrain STATIC
-  speech.cpp persona.cpp messages.cpp authorizer.cpp tools.cpp process.cpp session.cpp brain.cpp)
+  speech.cpp router.cpp persona.cpp messages.cpp authorizer.cpp tools.cpp process.cpp session.cpp brain.cpp)
 max_target(maxbrain)
 target_link_libraries(maxbrain PUBLIC maxmemory psapi)
 

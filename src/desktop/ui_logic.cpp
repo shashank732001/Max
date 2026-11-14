@@ -458,11 +458,12 @@ const std::vector<std::vector<std::string>> kSendPhrases = {
     {"repost"},  {"share"},     {"submit"},       {"pay"},      {"buy"},      {"purchase"},  {"place", "order"},
     {"checkout"}, {"check", "out"}, {"donate"},   {"transfer"}, {"confirm", "payment"}, {"sign"}, {"subscribe"},
 };
-// Delete: the words of the owner's list, plus clear history / cache / data and the "don't save" choices.
+// Delete: the words of the owner's list, plus discard (Discard Changes destroys uncommitted work) and clear history / cache / data.  "Don't Save" and "Without saving"
+// are NOT deletes (closing an unsaved scratch document), unless combined with a delete word ("Delete without saving").
 const std::vector<std::vector<std::string>> kDeletePhrases = {
-    {"delete"},  {"remove"},        {"discard"},          {"erase"},       {"empty"},     {"trash"},    {"uninstall"},
-    {"format"},  {"clear", "all"},  {"permanently"},      {"clear", "history"}, {"clear", "cache"}, {"clear", "data"},
-    {"don", "t", "save"}, {"do", "not", "save"}, {"without", "saving"},
+    {"delete"},  {"remove"},        {"erase"},            {"empty"},       {"trash"},     {"uninstall"},
+    {"format"},  {"discard"},  {"clear", "all"},  {"permanently"},      {"clear", "history"}, {"clear", "cache"}, {"clear", "data"},
+    {"to", "recycle", "bin"},
 };
 
 bool matches_at(const std::vector<std::string>& toks, size_t at, const std::vector<std::string>& phrase) {

@@ -22,6 +22,9 @@ struct RememberOptions {
 };
 RememberOptions remember_options(const Json& cfg, const std::filesystem::path& data_dir);
 
+/// Process exit code when another Max already holds the data folder.
+inline constexpr int kExitAlreadyRunning = 3;
+
 /// Setup or unlock gave up (too many wrong passphrases, vault problem); `code` is the process exit code.
 struct StartupAbort : std::runtime_error {
   StartupAbort(int c, const std::string& m) : std::runtime_error(m), code(c) {}

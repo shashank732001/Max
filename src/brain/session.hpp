@@ -23,6 +23,7 @@
 
 #include "brain/authorizer.hpp"
 #include "brain/process.hpp"
+#include "brain/tool_hold.hpp"
 #include "brain/tools.hpp"
 
 namespace max::brain {
@@ -38,6 +39,7 @@ struct SessionOptions {
   double gate_timeout_s = 300.0;             // longest an Authorizer may take before the call is denied
   double initialize_timeout_s = 60.0;
   bool register_hook = true;                 // register the PreToolUse hook (always true for the real brain)
+  std::shared_ptr<ToolHold> hold;            // speculative turns: tool requests wait here (null = never held)
 };
 
 enum class EventStatus { Message, Timeout, Closed };
@@ -63,6 +65,8 @@ class ClaudeSession {
   void interrupt();
   /// Same request, but wait for the CLI's control_response; true when it answered "success" (no model request involved).
   bool interrupt_sync(double timeout_s);
+  /// Switch the model of this conversation (control request set_model; the context is kept).  True when the CLI said success.
+  bool set_model(const std::string& model, double timeout_s);
   /// Close stdin, give the CLI a moment, then kill the whole process tree.  Idempotent.
   void close();
 
@@ -98,6 +102,7 @@ class ClaudeSession {
   nlohmann::ordered_json handle_can_use_tool(const nlohmann::ordered_json& req);
   nlohmann::ordered_json handle_mcp_message(const nlohmann::ordered_json& req);
   nlohmann::json mcp_dispatch(const nlohmann::json& message);
+  nlohmann::ordered_json held_denial(const std::string& subtype, const nlohmann::ordered_json& req);
   AuthDecision authorize_fail_closed(const std::string& name, const nlohmann::ordered_json& input);
   std::optional<nlohmann::ordered_json> pinned_input(const std::string& name, const nlohmann::ordered_json& original, const AuthDecision& d);
   bool write_json(const nlohmann::ordered_json& j);

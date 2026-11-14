@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 
 #include "audio/resampler.hpp"
 #include "audio/wav.hpp"
@@ -87,6 +88,7 @@ std::unique_ptr<MicStream> MicStream::from_config(const Json& cfg, std::unique_p
   audio::CaptureOptions opts;
   opts.communications = mode == EchoMode::Auto || mode == EchoMode::System;
   opts.system_echo_reference = opts.communications;
+  opts.require_reference = mode == EchoMode::Auto;  // auto only keeps the system canceller when it has a reference
   auto mic = std::make_unique<MicStream>(std::make_unique<WasapiSource>(device, opts), frames, guard);
   mic->configure_echo(mode, EchoGateConfig::from_config(cfg));
   return mic;
@@ -101,9 +103,17 @@ std::string MicStream::echo_status() const {
   std::string s = std::string("echo_cancel ") + echo_mode_name(echo_mode_);
   if (source_ && (echo_mode_ == EchoMode::Auto || echo_mode_ == EchoMode::System))
     s += source_->system_aec_active() ? "; system AEC active" : "; system AEC not active";
-  s += (gate_ && gate_->active()) ? "; gate on (" + gate_->status() + ")" : std::string("; gate off");
+  if (gate_) s += std::string(gate_->active() ? "; gate on (" : "; gate stopped (") + gate_->status() + ")";  // stays readable after stop()
+  else s += "; gate off";
   if (!echo_note_.empty()) s += "; " + echo_note_;
   return s;
+}
+
+std::string MicStream::aec_status() const {
+  if (!gate_ || !gate_->active()) return {};
+  const EchoCanceller& a = gate_->canceller();
+  return std::format("echo canceller: delay {:.0f} ms (peak {:.1f}), ERLE {:.1f} dB, {} delay changes, {} reference runs, {} microphone resyncs", a.delay_ms(),
+                     a.delay_prominence(), a.erle_db(), a.delay_changes(), a.reference_runs(), a.mic_resyncs());
 }
 
 void MicStream::start() {
@@ -134,6 +144,7 @@ void MicStream::start() {
 }
 
 void MicStream::stop() {
+  std::lock_guard serial(stop_mu_);
   stop_ = true;
   cv_.notify_all();
   if (thread_.joinable()) thread_.join();
@@ -163,8 +174,24 @@ void MicStream::feed(const float* frame, double ts) {
   if (paused_.load() || now < ignore_until_.load()) return;
   Frame f;
   f.samples.assign(frame, frame + kFrame);
-  // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_).
-  if (gate_ && !gate_bypass_.load()) gate_->apply(f.samples.data(), kFrame, ts);
+  // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_): then the adaptive echo
+  // canceller subtracts it (the owner's voice, however quiet next to the echo, stays), or the raw microphone passes.
+  if (gate_ && !gate_bypass_.load()) {
+    gate_->apply(f.samples.data(), kFrame, ts);
+  } else if (gate_) {
+    auto out = std::make_unique<EchoCanceller::Out>();
+    if (gate_->cancel(f.samples.data(), ts, *out)) {
+      f.samples.assign(out->residual, out->residual + kFrame);
+      f.ref.assign(out->ref, out->ref + kFrame);
+      f.ref_ms = out->ref_ms;
+      f.ref_recent_ms = out->ref_recent_ms;
+      f.ref_tail_ms = out->ref_tail_ms;
+      f.echo_corr = out->echo_corr;
+      f.aec_delay_known = out->delay_known;
+      f.aec_epoch = out->epoch;
+      f.cancelled = true;
+    }
+  }
   f.ts = ts;
   push(std::move(f));
 }

@@ -94,6 +94,9 @@ struct BargeInConfig {
   bool level_fallback = true;
   double vad_threshold = 0.6;
   double min_speech_ms = 300.0;
+  /// The sustained-speech time of the level detector on a plain microphone (no echo canceller in front of it): there is no echo to
+  /// be fooled by, and a one-word "Stop." is only about 300 ms long.  Never longer than min_speech_ms.
+  double plain_min_speech_ms = 192.0;
   double margin_db = 3.0;        // echo-model detector: owner energy above the predicted echo
   double band_fraction = 0.375;  // echo-model detector: share of the 8 bands that must be over
   double direct_margin_db = 6.0;  // level detector: owner energy above the residual level of Max's own voice
@@ -157,6 +160,9 @@ class BargeInDetector {
   /// detector runs from the first frame of playback and the echo model is never learned.  Set once per session.
   void set_direct(bool on);
   bool direct() const { return direct_; }
+  /// How much sustained speech (ms) the level detector wants before it fires; the monitor sets the plain-microphone value
+  /// while the frames come without the echo canceller and the normal one otherwise.
+  void set_min_speech_ms(double ms);
   /// Level detector: the residual level of Max's own playback (sum of band energies); 0 until measured.
   double baseline_level() const { return baseline_ready_ ? baseline_ : 0.0; }
 

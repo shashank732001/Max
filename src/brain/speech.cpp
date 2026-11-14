@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 
 #include "core/text.hpp"
 
@@ -708,6 +709,125 @@ std::vector<std::string> split_sentences(std::string_view text) {
   auto rest = st.flush();
   out.insert(out.end(), rest.begin(), rest.end());
   return out;
+}
+
+namespace {
+std::string ascii_lower(std::string_view s) {
+  std::string o(s);
+  for (auto& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return o;
+}
+
+bool says_trouble(const std::string& s) {
+  const std::string l = ascii_lower(s);
+  static const char* const kMarks[] = {"couldn't", "could not", "can't", "cannot", "wasn't", "weren't", "didn't", "don't", "doesn't", "isn't",
+                                       "won't", "failed", "unable", "blocked", "denied", "not allowed", "refus", "sorry", "unfortunately",
+                                       "instead", "error", "problem", "not found", "no luck", "?"};
+  for (const char* m : kMarks)
+    if (l.find(m) != std::string::npos) return true;
+  return false;
+}
+}  // namespace
+
+namespace {
+/// Lower case, without the app's leading bracketed notes ("[It is now ...]", "[Earlier fragments ...]").
+std::string owner_body(std::string_view owner_text) {
+  std::string t = ascii_lower(owner_text);
+  while (!t.empty()) {
+    const size_t a = t.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    t.erase(0, a);
+    if (t[0] != '[') break;
+    const size_t nl = t.find('\n');
+    if (nl == std::string::npos) break;
+    t.erase(0, nl + 1);
+  }
+  return t;
+}
+
+bool has_any_of(const std::string& t, std::initializer_list<const char*> needles) {
+  for (const char* n : needles)
+    if (t.find(n) != std::string::npos) return true;
+  return false;
+}
+
+/// A first-person failure or refusal ("I couldn't", "sorry", "blocked"): never cut.  Narrower than says_trouble: an explanation
+/// may well contain "isn't" or "instead".
+bool reports_failure(const std::string& s) {
+  const std::string l = ascii_lower(s);
+  return has_any_of(l, {"i couldn't", "i could not", "i can't", "i cannot", "i wasn't able", "i'm unable", "i am unable", "unable to", "sorry",
+                        "unfortunately", "failed", "blocked", "denied", "not allowed", "refus"});
+}
+}  // namespace
+
+bool owner_wants_depth(std::string_view owner_text) {
+  const std::string t = owner_body(owner_text);
+  return has_any_of(t, {"research", "deep dive", "in depth", "in-depth", "thorough", "investigate", "investigation", "comprehensive",
+                        "in detail", "detailed", "go deep", "elaborate", "at length"});
+}
+
+bool owner_wants_long_content(std::string_view owner_text) {
+  const std::string t = owner_body(owner_text);
+  if (has_any_of(t, {"a list", "list of", "list the", "list all", "list my", "list every", "list some", "list me", "make a list", "read it to me",
+                     "read this", "read that", "read me", "read out", "read aloud", "read the", "step by step", "step-by-step", "all the"}))
+    return true;
+  static const char* const kWords[] = {"story", "stories", "poem", "poems", "essay", "haiku", "limerick", "song", "lyrics", "speech", "recite",
+                                       "dictate", "dictation", "dictating", "bullets"};
+  size_t i = 0;
+  while (i < t.size()) {
+    while (i < t.size() && !std::isalpha(static_cast<unsigned char>(t[i]))) ++i;
+    size_t j = i;
+    while (j < t.size() && std::isalpha(static_cast<unsigned char>(t[j]))) ++j;
+    if (j > i) {
+      const std::string w = t.substr(i, j - i);
+      for (const char* k : kWords)
+        if (w == k) return true;
+    }
+    i = j;
+  }
+  return false;
+}
+
+bool owner_asks_for_content(std::string_view owner_text) {
+  std::string t = owner_body(owner_text);
+  size_t i = 0;
+  while (i < t.size() && !std::isalnum(static_cast<unsigned char>(t[i]))) ++i;
+  size_t j = i;
+  while (j < t.size() && (std::isalnum(static_cast<unsigned char>(t[j])) || t[j] == '\'')) ++j;
+  const std::string first = t.substr(i, j - i);
+  static const char* const kLead[] = {"what", "what's", "whats", "which", "who", "whom", "where", "when", "why", "how", "is", "are", "was",
+                                      "were", "does", "did", "tell", "show", "list", "read", "give", "check", "find", "search", "summarize",
+                                      "summarise", "explain", "describe", "count", "look", "get"};
+  for (const char* l : kLead)
+    if (first == l) return true;
+  return false;
+}
+
+std::vector<std::string> condense_reply(std::vector<std::string> sentences, const ReplyContext& ctx) {
+  size_t limit = sentences.size();
+  const char* offer = nullptr;  // appended when the reply was cut because it ran long
+  bool narrow_check = false;    // an ordinary answer: only real failures and a closing question stop the cut
+  if (ctx.quick) {
+    limit = 2;
+  } else if (ctx.used_tools && !ctx.owner_asked_content && sentences.size() > 2) {
+    limit = 1;
+  } else if (!ctx.long_content) {
+    limit = ctx.deep ? 8 : 3;
+    offer = ctx.deep ? "Want me to go deeper?" : "Want more?";
+    narrow_check = true;
+  }
+  if (sentences.size() <= limit) return sentences;
+  if (narrow_check) {
+    if (!sentences.empty() && !sentences.back().empty() && sentences.back().back() == '?') return sentences;  // a question for the owner
+    for (const auto& s : sentences)
+      if (reports_failure(s)) return sentences;
+  } else {
+    for (const auto& s : sentences)
+      if (says_trouble(s)) return sentences;  // failures, refusals and questions are never cut
+  }
+  sentences.resize(limit);
+  if (offer) sentences.emplace_back(offer);
+  return sentences;
 }
 
 }  // namespace max::brain

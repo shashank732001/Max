@@ -16,6 +16,9 @@ using namespace max::text;
 
 const std::vector<std::string> kDefaultAliases = {"hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx",
                                                   "hi max",  "ok max",  "okay max", "yo max",     "hello max", "hey mac"};
+// Moonshine hears "Hey Max" as these when the room is noisy.  Matched exactly (score 100), never fuzzily: "a max" would
+// otherwise also catch "at max" ("at max volume") and "okay mask" would catch "okay mas".
+const std::vector<std::string> kDefaultStrictAliases = {"a max", "amax", "hey mask", "okay mask"};
 const std::vector<std::string> kDefaultNames = {"max", "maxx", "maks"};
 
 namespace {
@@ -38,7 +41,7 @@ std::set<std::wstring> words(std::wstring_view s) {
 const std::set<std::wstring> kNotAddressedNext = words(
     L"is was has had said says always never loves likes wants got just also and who whose out volume speed level "
     L"power capacity size value brightness setting settings heart rate payne planck headroom limit length weight "
-    L"temperature score points damage");
+    L"temperature score points damage pane pain paint");  // "Max Payne" as Moonshine spells it
 const std::set<std::wstring> kNotVocativePrev = words(
     L"to the a an at of for on in up full mad my his her its their our your with by from as than is was are were be "
     L"that this and or but too so very hey hi hello ok okay yo it's its volume speed level power brightness capacity "
@@ -123,6 +126,7 @@ M match_alias(std::wstring_view transcript, const std::vector<Token>& tokens, co
     for (const auto& toks : alias_tokens) {
       std::wstring flat;
       for (const auto& t : toks) flat += t;
+      if (start > 0 && flat == L"amax") continue;  // "a max" is the greeting only at the very start ("set a max of 5")
       // Python iterates the set {len(toks), 1} in ascending order (small ints hash to themselves).
       std::vector<size_t> sizes{toks.size()};
       if (flat.size() >= 6 && toks.size() > 1) sizes.insert(sizes.begin(), 1);
@@ -217,7 +221,8 @@ std::string normalize(std::string_view text) {
 }
 
 WakeMatch match_wake_detail(std::string_view transcript_utf8, const std::vector<std::string>& aliases, double threshold,
-                            int max_lead_words, const std::vector<std::string>& names, int trailing_max_words) {
+                            int max_lead_words, const std::vector<std::string>& names, int trailing_max_words,
+                            const std::vector<std::string>& strict_aliases) {
   std::wstring transcript = widen(transcript_utf8);
   auto tokens = tokenize(transcript);
   WakeMatch out;
@@ -225,6 +230,7 @@ WakeMatch match_wake_detail(std::string_view transcript_utf8, const std::vector<
   std::vector<std::wstring> wnames;
   for (const auto& n : names) wnames.push_back(widen(n));
   M m = match_alias(transcript, tokens, aliases, threshold, max_lead_words);
+  if (!m.matched && !strict_aliases.empty()) m = match_alias(transcript, tokens, strict_aliases, 100.0, max_lead_words);
   if (!m.matched && !names.empty()) {
     m = match_leading_name(transcript, tokens, wnames, max_lead_words);
     if (!m.matched) m = match_trailing_name(transcript, tokens, wnames, trailing_max_words);
@@ -260,6 +266,8 @@ WakeMatcher WakeMatcher::from_config(const nlohmann::json& cfg) {
   if (cfg.is_object() && cfg.contains("wake") && cfg["wake"].is_object()) wake = cfg["wake"];
   bool has_aliases = wake.contains("aliases") && wake["aliases"].is_array() && !wake["aliases"].empty();
   if (has_aliases) m.aliases = wake["aliases"].get<std::vector<std::string>>();
+  m.strict_aliases = has_aliases ? std::vector<std::string>{} : kDefaultStrictAliases;
+  if (wake.contains("strict_aliases") && wake["strict_aliases"].is_array()) m.strict_aliases = wake["strict_aliases"].get<std::vector<std::string>>();
   std::vector<std::string> default_names = has_aliases ? std::vector<std::string>{} : kDefaultNames;
   std::vector<std::string> names = default_names;
   if (wake.contains("names")) {
@@ -278,7 +286,7 @@ WakeMatcher WakeMatcher::from_config(const nlohmann::json& cfg) {
 }
 
 WakeMatch WakeMatcher::match(std::string_view transcript) const {
-  return match_wake_detail(transcript, aliases, threshold, max_lead_words, names, trailing_max_words);
+  return match_wake_detail(transcript, aliases, threshold, max_lead_words, names, trailing_max_words, strict_aliases);
 }
 
 }  // namespace max::wake

@@ -20,6 +20,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
       segcfg_(audio::SegmenterConfig::from_config(cfg)),
       segmenter_(d_.vad, segcfg_, d_.vad_reset),
       matcher_(wake::WakeMatcher::from_config(cfg)),
+      kws_policy_(wake::KwsPolicy::from_config(cfg)),
       barge_cfg_(bargein::BargeInConfig::from_config(cfg)),
       near_cfg_(NearEndConfig::from_config(cfg)),
       barge_off_(!barge_cfg_.enabled) {
@@ -119,7 +120,33 @@ std::string Ears::wait_for_wake() {
         last_near_miss_ = t;
       }
     }
-    log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake");
+    std::string kws_tag = "none";
+    if (d_.kws) {
+      // The spotter runs behind the microphone on its own thread: let it catch up, then take the hits that fall inside this burst.
+      d_.kws->sync(0.3);
+      const int64_t fed = d_.kws->fed_samples();
+      const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
+      const int64_t begin = std::max<int64_t>(0, fed - burst - 8000);
+      auto hits = d_.kws->take_hits(begin);
+      for (auto& h : hits) h.offset_s = static_cast<double>(h.end_sample - (fed - burst)) / 16000.0;
+      if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
+        kws_tag = hit->keyword;
+        if (!match.matched) {
+          const wake::KwsDecision dec = wake::kws_decide(kws_policy_, *hit, text, clip.speech_ms / 1000.0, match.best_score);
+          kws_tag += dec.wake ? " (" + dec.why + ")" : " (rejected: " + dec.why + ")";
+          if (dec.wake) {
+            match.matched = true;
+            match.remainder = wake::strip_leading_words(text, dec.strip_words);
+            match.words = dec.strip_words;
+            match.trailing = false;
+            match.via = std::format("keyword spotter: {}, threshold {:.2f}, at +{:.2f} s, {}", hit->keyword, static_cast<double>(hit->threshold),
+                                    hit->offset_s, dec.why);
+            last_near_miss_ = 0;
+          }
+        }
+      }
+    }
+    log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake", kws_tag);
     if (!match.matched) continue;
     last_near_miss_ = 0;
     if (marginal) fire_capture();
@@ -649,16 +676,16 @@ size_t word_count(const std::string& t) {
 // One line per utterance heard while waiting for the wake word.  The transcript of ordinary speech is not written (privacy): only a
 // short one (4 words or fewer) or one that came near the threshold; otherwise just the word count.
 void Ears::log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip& clip, const std::string& text, const wake::WakeMatch& m,
-                          const char* verdict) {
+                          const char* verdict, const std::string& kws) {
   const size_t words = word_count(text);
   const bool show = words <= 4 || m.best_score >= matcher_.threshold - 25.0 || m.matched;
   const std::string heard = show ? "\"" + clip_text(text) + "\"" : std::format("{} words (text not logged)", words);
   const std::string cond = clip.conditioned ? std::format(", conditioned {:+.0f} dB", clip.gain_db) : std::string();
   const std::string alias = m.best_alias.empty() ? std::string("no alias") : "\"" + m.best_alias + "\"";
   const std::string via = m.matched ? " via " + m.via : std::string();
-  log_info("ears", "wake: heard {:.0f} ms (speech {:.0f} ms{}), peak {:.1f} dBFS, rms {:.1f} dBFS, vad max {:.2f}; {}; best wake score {:.0f} ({}); {}{}",
+  log_info("ears", "wake: heard {:.0f} ms (speech {:.0f} ms{}), peak {:.1f} dBFS, rms {:.1f} dBFS, vad max {:.2f}; {}; best wake score {:.0f} ({}); kws={}; {}{}",
            st.duration_ms, clip.speech_ms > 0 ? clip.speech_ms : st.speech_ms, cond, st.peak_db, st.rms_db, static_cast<double>(st.max_prob), heard,
-           m.best_score, alias, verdict, via);
+           m.best_score, alias, kws, verdict, via);
   const double now = now_s();
   if (win_start_ <= 0) win_start_ = now;
   if (now - win_start_ >= 60.0) {
@@ -765,6 +792,7 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
       continue;
     }
+    if (early_mode_ == 1 && d_.kws) d_.kws->feed(frame->samples.data(), frame->samples.size());  // idle only: not while Max speaks, not during a command
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
     report_discards();
     maybe_early();
@@ -779,6 +807,7 @@ bool Ears::sync_epoch() {
     seen_epoch_ = epoch_;
   }
   segmenter_.reset();
+  if (d_.kws) d_.kws->reset();  // the microphone was paused / resumed: whatever the spotter holds is from before
   return true;
 }
 

@@ -65,6 +65,24 @@
 #                              # all in this list.  Longer sentences keep the strict rules ("at max volume", "Max Payne", "set a max of 5").  [] = off
 # short_max_ms = 1200.0
 # short_max_words = 2
+# kws = true                   # acoustic wake-word spotter next to the transcript matcher (sherpa-onnx KeywordSpotter, zipformer 3.3M, folder
+#                              # sherpa-onnx-kws-* in models\, from tools\fetch_models.ps1).  It listens for "Max", "Hey Max", "Okay Max", "Hi Max" by
+#                              # sound, only while Max waits for his name, and wakes him in addition to the transcript (either path wakes).  A missing
+#                              # model = transcript only (not an error; max.exe --check says so)
+# kws_model = ""               # folder of the spotter model ("" = the newest sherpa-onnx-kws-* in models\)
+# kws_mode = "corroborated"    # "Hey/Okay/Hi Max" wakes by itself.  A bare "Max" needs the transcript to agree: a short burst (kws_short_ms, kws_short_words)
+#                              # made only of kws_confusion words ("months", "match", ...) or of an unrecognised word, or an empty transcript, or a
+#                              # kws_confusion word first in a longer sentence ("Months what time is it").  Never inside "at max volume" / "Max Payne" /
+#                              # "Max is a good dog" (a transcript that names Max in a sentence is the matcher's call).  "direct" = a hit alone wakes
+# kws_short_ms = 1500.0
+# kws_short_words = 3
+# kws_confusion = ["months", "month", "match", "mats", "mets", "mass", "macs", "amex", "amx", "mex", "maths", "mags"]   # what Moonshine writes for a spoken "Max"
+# kws_real_words = ["mac", "mark", "marks", "maximum", "mask", "mix", ...]   # real words the spotter also fires on: no wake on a near miss
+# kws_threshold = 0.25         # trigger threshold of "Hey/Okay/Hi Max" (larger = stricter)
+# kws_boost = 2.0
+# kws_bare_threshold = 0.10    # of a bare "Max"
+# kws_bare_boost = 1.5
+# kws_threads = 1
 
 [stt]
 # engine = "moonshine"         # "moonshine" (sherpa-onnx, ~0.1-0.4 s per utterance, scales with length) or "whisper"

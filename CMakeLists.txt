@@ -62,13 +62,13 @@ add_library(maxvault STATIC src/vault/crypto.cpp src/vault/vault.cpp)
 max_target(maxvault)
 target_link_libraries(maxvault PUBLIC maxcore argon2 miniz bcrypt crypt32 normaliz)
 
-add_library(maxwake STATIC src/wake/wake.cpp)
+add_library(maxwake STATIC src/wake/wake.cpp src/wake/kws_policy.cpp)
 max_target(maxwake)
 target_link_libraries(maxwake PUBLIC maxcore)
 
 add_library(maxaudio STATIC
   src/audio/resampler.cpp src/audio/wav.cpp src/audio/wasapi.cpp src/audio/capture.cpp src/audio/playback.cpp
-  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/clip.cpp src/audio/stt.cpp)
+  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/clip.cpp src/audio/stt.cpp src/audio/kws.cpp)
 max_target(maxaudio)
 target_include_directories(maxaudio SYSTEM PUBLIC ${ORT_DIR}/include ${SHERPA_DIR}/include)
 target_link_libraries(maxaudio PUBLIC maxcore maxwake ${ORT_DIR}/lib/onnxruntime.lib

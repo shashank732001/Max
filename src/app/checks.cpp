@@ -14,6 +14,7 @@
 #include "app/gate_authorizer.hpp"
 #include "app/runner.hpp"
 #include "audio/playback.hpp"
+#include "audio/kws.hpp"
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
 #include "brain/brain.hpp"
@@ -63,6 +64,22 @@ CheckRow check_stt(const Json& cfg) {
             std::format("{} loaded in {:.0f} ms; 2 s of audio decoded in {:.0f} ms", narrow(found->filename().wstring()), load_ms, ms)};
   } catch (const std::exception& e) {
     return {"speech-to-text (moonshine " + size + ")", false, brief(e)};
+  }
+}
+
+CheckRow check_kws(const Json& cfg) {
+  const char* name = "wake-word spotter (kws)";
+  if (!wake::kws_enabled(cfg)) return {name, true, "off ([wake] kws = false): the wake word is decided from the transcript only"};
+  auto dir = ears::kws_model_path(cfg);
+  if (!dir) return {name, true, "model missing under " + narrow(ears::models_dir(cfg).wstring()) + " (tools\fetch_models.ps1): the wake word falls back to the transcript only"};
+  try {
+    const auto t0 = Clock::now();
+    audio::KeywordSpotter k(*dir, audio::KwsConfig::from_config(cfg));
+    const double load_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    return {name, true, std::format("{} loaded in {:.0f} ms (keywords: Max, Hey/Okay/Hi Max; mode {})", narrow(dir->filename().wstring()), load_ms,
+                                    wake::KwsPolicy::from_config(cfg).corroborate ? "corroborated" : "direct")};
+  } catch (const std::exception& e) {
+    return {name, true, std::string("model would not load, the wake word falls back to the transcript only: ") + brief(e)};
   }
 }
 
@@ -200,6 +217,7 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   }
   rows.push_back(check_stt(cfg));
   rows.push_back(check_vad(cfg));
+  rows.push_back(check_kws(cfg));
   rows.push_back(check_mic(cfg));
   rows.push_back(check_speakers(cfg));
   rows.push_back(check_voice(cfg));

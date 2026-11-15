@@ -1,6 +1,6 @@
-# Acoustic keyword spotter for "Max" (not implemented)
+# Acoustic keyword spotter for "Max"
 
-Status: planned, not built. `[wake] kws` does not exist. Nothing was downloaded, so no model, size, licence or SHA-256 has been verified.
+Status: built (see README, "Acoustic wake word", and `[wake] kws` in config.example.toml). Model: sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 (Apache 2.0, release tag kws-models, archive SHA-256 f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a). The plan below is the original; the decision rule differs: a bare "Max" hit is corroborated by the transcript (see src/wake/kws_policy.cpp).
 
 Why: the text wake (VAD, Moonshine, matcher) has to guess a lone "Max" from one syllable with no context. A streaming keyword spotter
 decides on the sound directly and does not depend on what Moonshine writes.

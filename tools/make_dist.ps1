@@ -26,10 +26,15 @@ foreach ($f in 'MaxApp.exe', 'max.exe', 'onnxruntime.dll', 'sherpa-onnx-c-api.dl
 }
 Write-Host "copied MaxApp.exe, max.exe, onnxruntime.dll, sherpa-onnx-c-api.dll"
 
-# models: Moonshine folders + silero_vad*.onnx (get them with tools\fetch_models.ps1)
+# models: Moonshine folders + the optional keyword-spotter folder + silero_vad*.onnx (get them with tools\fetch_models.ps1)
 $mdst = Join-Path $dist 'models'
 New-Item -ItemType Directory -Force $mdst | Out-Null
 if ((Test-Path $ModelsSrc) -and ((Resolve-Path $ModelsSrc).Path -ne (Resolve-Path $mdst).Path)) {
+  Get-ChildItem $ModelsSrc -Directory -Filter 'sherpa-onnx-kws-*' | ForEach-Object {
+    $d = Join-Path $mdst $_.Name
+    New-Item -ItemType Directory -Force $d | Out-Null
+    Get-ChildItem $_.FullName -File | ForEach-Object { Copy-Item $_.FullName $d -Force }
+  }
   Get-ChildItem $ModelsSrc -Directory -Filter 'sherpa-onnx-moonshine-*' | ForEach-Object {
     & robocopy $_.FullName (Join-Path $mdst $_.Name) /E /XD test_wavs /NFL /NDL /NJH /NJS | Out-Null
   }

@@ -21,6 +21,7 @@
 #include "core/config.hpp"
 #include "ears/mic.hpp"
 #include "ears/near_end.hpp"
+#include "wake/kws.hpp"
 #include "wake/wake.hpp"
 
 namespace max::ears {
@@ -109,6 +110,7 @@ struct EarsDeps {
   std::function<BargeVad()> make_barge_vad;   // a second VAD instance for the barge-in detector (lazy)
   std::function<void()> preload;              // load the models now (stt.preload); may be empty
   std::optional<bool> single_pass;            // default: wake_stt == command_stt
+  std::shared_ptr<wake::IKeywordSpotter> kws;  // acoustic wake-word spotter ([wake] kws); null = transcript matching only
 };
 
 /// Defaults of ears.py.
@@ -159,7 +161,7 @@ class Ears final : public IEars {
   void fire_capture();  // the "I heard you" tick and the mic mute that goes with it
   void report_discards();
   void log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip& clip, const std::string& text, const wake::WakeMatch& m,
-                      const char* verdict);
+                      const char* verdict, const std::string& kws);
   /// Condition the wake-pass audio (short idle clips) and transcribe it; `clip` receives what was decoded.
   std::string transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip);
   void maybe_early();
@@ -181,6 +183,7 @@ class Ears final : public IEars {
   audio::SegmenterConfig segcfg_;
   audio::Segmenter segmenter_;
   wake::WakeMatcher matcher_;
+  wake::KwsPolicy kws_policy_;
   bool single_pass_;
   double dangling_wait_s_;
   std::atomic<bool> closed_{false};

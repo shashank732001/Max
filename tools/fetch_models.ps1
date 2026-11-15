@@ -4,7 +4,9 @@
 #   sherpa-onnx-moonshine-base-en-quantized-2026-02-27   Moonshine speech-to-text, base   (~135 MB)  Moonshine Licence, see LICENSE in the folder
 #   sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27   Moonshine speech-to-text, tiny   (~43 MB)
 #   silero_vad_v6.onnx                                   Silero voice-activity detector   (~1.2 MB)
-# Sources: the k2-fsa/sherpa-onnx GitHub release tag "asr-models" and the snakers4/silero-vad repository (both official).
+#   sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 Acoustic wake-word spotter (streaming zipformer, BPE) (~6 MB installed; archive 17.6 MB)
+#                                                        Apache License 2.0 (stated in the model's README.md); optional: without it [wake] kws falls back to the transcript only
+# Sources: the k2-fsa/sherpa-onnx GitHub release tags "asr-models" and "kws-models", and the snakers4/silero-vad repository (all official).
 # Nothing downloaded is executed.  A file whose hash does not match the value below (computed from the copies this
 # project was verified with) is rejected and not installed.  Rollback: delete the models folder.
 param(
@@ -28,6 +30,17 @@ $moon = @{
     'encoder_model.ort'        = '94e90a4654fc45cdfedb77c4c08e1739f48862998e58fada384b25118134f221'
     'tokens.txt'               = '2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049'
   }
+}
+# Keyword spotter: archive SHA-256 is the value published in the release's checksum.txt; the files below are the ones Max loads (int8 encoder / joiner, float decoder).
+$kwsBase = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models'
+$kwsName = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01'
+$kwsArchiveHash = 'f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a'
+$kwsFiles = @{
+  'README.md'                                          = '74e42d37d63acd2366b042151d576fcc0c4917a41de339414a37f1e79f4e80e2'
+  'tokens.txt'                                         = 'fd2ded4050a55d2b1578870ba8697d02371980217806b7558bd0a5cc60f3ba53'
+  'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx'  = '1e721676515bcd42a186979733981213c66c80db680e1cc582dfedf3be76e678'
+  'decoder-epoch-12-avg-2-chunk-16-left-64.onnx'       = 'f61ebd3eed3773a44d088d53dfae92dbb6aec4839f4dcaee2d402414741663a3'
+  'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx'   = 'eae9da0c7e1e6c6a3f4cc42d167899c388f6c6701b94cb96320e4f55df79624c'
 }
 $sileroUrl = 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.0/src/silero_vad/data/silero_vad.onnx'
 $sileroName = 'silero_vad_v6.onnx'
@@ -60,6 +73,29 @@ try {
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($f in $moon[$name].Keys) { Copy-Item -LiteralPath (Join-Path $src $f) -Destination (Join-Path $dir $f) -Force }
     Write-Host "installed $name"
+  }
+  # acoustic wake-word spotter
+  $kdir = Join-Path $Dest $kwsName
+  $kok = -not $Force
+  foreach ($f in $kwsFiles.Keys) { if (-not (Test-Hash (Join-Path $kdir $f) $kwsFiles[$f])) { $kok = $false } }
+  if ($kok) {
+    Write-Host "ok       $kwsName (already present, hashes match)"
+  } else {
+    $karc = Join-Path $tmp "$kwsName.tar.bz2"
+    Write-Host "download $kwsBase/$kwsName.tar.bz2"
+    Invoke-WebRequest -Uri "$kwsBase/$kwsName.tar.bz2" -OutFile $karc -UseBasicParsing
+    if (-not (Test-Hash $karc $kwsArchiveHash)) { throw "SHA-256 mismatch for $kwsName.tar.bz2: not installing" }
+    $kx = Join-Path $tmp "x_$kwsName"
+    New-Item -ItemType Directory -Force $kx | Out-Null
+    & tar.exe -xjf $karc -C $kx
+    if ($LASTEXITCODE -ne 0) { throw "tar failed on $kwsName" }
+    $ksrc = Join-Path $kx $kwsName
+    foreach ($f in $kwsFiles.Keys) {
+      if (-not (Test-Hash (Join-Path $ksrc $f) $kwsFiles[$f])) { throw "SHA-256 mismatch for $kwsName\$f: not installing" }
+    }
+    New-Item -ItemType Directory -Force $kdir | Out-Null
+    foreach ($f in $kwsFiles.Keys) { Copy-Item -LiteralPath (Join-Path $ksrc $f) -Destination (Join-Path $kdir $f) -Force }
+    Write-Host "installed $kwsName"
   }
   $sv = Join-Path $Dest $sileroName
   if ((-not $Force) -and (Test-Hash $sv $sileroHash)) {

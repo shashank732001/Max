@@ -1,5 +1,6 @@
 #include "ears/factory.hpp"
 
+#include "audio/kws.hpp"
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
 #include "core/log.hpp"
@@ -51,6 +52,12 @@ fs::path vad_model_path(const Json& cfg) {
   throw audio::VadError("no silero_vad*.onnx in " + narrow(models_dir(cfg).wstring()) + " (put it there or set [wake] vad_model)");
 }
 
+std::optional<fs::path> kws_model_path(const Json& cfg) {
+  Json wake = section(cfg, "wake");
+  const std::string m = wake.value("kws_model", std::string());
+  return audio::find_kws_dir(models_dir(cfg), m.empty() ? fs::path() : resolve_path(cfg, m));
+}
+
 std::shared_ptr<Ears> make_ears(const Json& cfg, std::unique_ptr<IFrameSource> source) {
   Json stt = section(cfg, "stt");
   const std::string engine = stt.value("engine", std::string("moonshine"));
@@ -79,6 +86,18 @@ std::shared_ptr<Ears> make_ears(const Json& cfg, std::unique_ptr<IFrameSource> s
     auto v = std::make_shared<audio::SileroVad>(vad_path);
     return BargeVad{[v](const float* f) { return (*v)(f); }, [v] { v->reset(); }};
   };
+  if (wake::kws_enabled(cfg)) {
+    if (auto kdir = kws_model_path(cfg)) {
+      try {
+        d.kws = std::make_shared<audio::KeywordSpotter>(*kdir, audio::KwsConfig::from_config(cfg));
+        log_info("ears", "wake: acoustic keyword spotter on ({})", narrow(kdir->filename().wstring()));
+      } catch (const std::exception& e) {
+        log_warn("ears", "wake: keyword spotter unavailable, using the transcript only: {}", e.what());
+      }
+    } else {
+      log_info("ears", "wake: [wake] kws is on but no sherpa-onnx-kws-* model is installed in {}; using the transcript only", narrow(models_dir(cfg).wstring()));
+    }
+  }
   return std::make_shared<Ears>(cfg, std::move(d));
 }
 

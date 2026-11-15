@@ -2,12 +2,13 @@
 set(MAX_EARS_TEST_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/test_fragments.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_ears.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_kws.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_echo.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_aec.cpp
   PARENT_SCOPE)
 
 # max_ears_tests: the maxears unit tests on their own (no app code), including the echo gate tests.
-add_executable(max_ears_tests test_main.cpp test_fragments.cpp test_ears.cpp test_echo.cpp test_aec.cpp)
+add_executable(max_ears_tests test_main.cpp test_fragments.cpp test_ears.cpp test_kws.cpp test_echo.cpp test_aec.cpp)
 max_target(max_ears_tests)
 target_include_directories(max_ears_tests SYSTEM PRIVATE ${TP}/doctest)
 target_include_directories(max_ears_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)

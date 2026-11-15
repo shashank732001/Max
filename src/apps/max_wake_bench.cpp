@@ -3,18 +3,27 @@
 // (tools\make_wake_wavs.ps1 -> DIR\pos, DIR\neg), no microphone and no speakers.
 //
 //   max_wake_bench --wavs DIR [--idle old|new] [--condition 0|1] [--short default|none|a,b,c] [--anywhere 0|1] [--set pos|neg|both]
-//                  [--dump FILE] [--room SECONDS] [--threads N] [--limit N]
+//                  [--dump FILE] [--room SECONDS] [--threads N] [--limit N] [--kws 0|1] [--kws-model DIR] [--kws-mode corroborated|direct]
+//                  [--kws-thr X] [--kws-bare-thr X] [--lone] [--stream DIR MINUTES] [--noise MINUTES]
+// --kws 1 (default 1 when the model is installed): every cell shows hits of the transcript alone | hits of transcript + keyword spotter.
+// --lone: the focused bare-"Max" set (w01-w03 x levels normal / -12 dB / -24 dB x clean / pink noise 15 dB SNR).
+// --stream DIR MIN: MIN minutes of continuous speech (DIR\*.wav sentences from tools\make_wake_stream.ps1, random order and gaps); --noise MIN: music-like noise.
 // --idle old = the old VAD profile for the wake wait; --condition 0 = no padding / normalising; --short = short-utterance aliases.
 // Levels: normal = peak -12 dBFS, m12 / m24 / m30 = that much quieter; pink15 / pink5 = normal level in pink noise at that SNR.
 // --room N: N seconds of a noisy room (pink noise plus random negative clips) in one stream: decodes, CPU seconds per audio minute.
 #include <windows.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <chrono>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <memory>
 #include <map>
 #include <optional>
 #include <random>
@@ -24,11 +33,13 @@
 
 #include "audio/capture.hpp"
 #include "audio/clip.hpp"
+#include "audio/kws.hpp"
 #include "audio/segmenter.hpp"
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
 #include "audio/wav.hpp"
 #include "core/util.hpp"
+#include "wake/kws.hpp"
 #include "wake/wake.hpp"
 
 using namespace max;
@@ -113,6 +124,10 @@ struct Setup {
   audio::ClipConfig clip;
   size_t decodes = 0;
   double decode_audio_s = 0;
+  audio::KeywordSpotter* kws = nullptr;
+  wake::KwsPolicy kpol;
+  std::map<std::string, int> kws_hits;     // keyword -> hits that were seen at all
+  std::map<std::string, int> kws_reject;   // why a hit did not wake
 };
 
 struct Heard {
@@ -121,6 +136,8 @@ struct Heard {
   std::string via;
   bool remainder = false;
   double speech_ms = 0;
+  bool kmatched = false;  // transcript or keyword spotter
+  std::string ktag = "none";
 };
 
 // What Ears::wait_for_wake does with one stream: feed frames, take utterances, condition, transcribe, match.
@@ -131,7 +148,9 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
   seg.hold_short = true;
   s.vad->reset();
   std::vector<Heard> out;
+  if (s.kws) s.kws->reset();
   for (size_t i = 0; i + audio::kFrameSamples <= x.size(); i += audio::kFrameSamples) {
+    if (s.kws) s.kws->feed(x.data() + i, audio::kFrameSamples);
     auto u = seg.feed(x.data() + i);
     if (!u) continue;
     if (opened) ++*opened;
@@ -152,6 +171,29 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
     h.matched = m.matched;
     h.via = m.via;
     h.remainder = m.matched && !m.remainder.empty();
+    h.kmatched = m.matched;
+    if (s.kws) {
+      s.kws->sync(5.0);
+      const int64_t fed = s.kws->fed_samples();
+      const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
+      auto hits = s.kws->take_hits(std::max<int64_t>(0, fed - burst - 8000));
+      for (auto& k : hits) k.offset_s = static_cast<double>(k.end_sample - (fed - burst)) / 16000.0;
+      if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
+        h.ktag = hit->keyword;
+        ++s.kws_hits[hit->keyword];
+        if (!m.matched) {
+          const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score);
+          if (dec.wake) {
+            h.kmatched = true;
+            h.via = "kws:" + hit->keyword + ":" + dec.why;
+            h.ktag += "(" + dec.why + ")";
+          } else {
+            ++s.kws_reject[dec.why];
+            h.ktag += "(rejected:" + dec.why + ")";
+          }
+        }
+      }
+    }
     out.push_back(std::move(h));
   }
   if (discards) *discards += seg.discarded();
@@ -195,6 +237,12 @@ void probe(Setup& s, const std::string& label, const std::vector<float>& x) {
   std::printf("%-34s no utterance\n", label.c_str());
 }
 
+double working_set_mb() {
+  PROCESS_MEMORY_COUNTERS pmc{};
+  GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+  return static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+}
+
 double cpu_seconds() {
   FILETIME c, e, k, u;
   GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
@@ -226,7 +274,9 @@ int main(int argc, char** argv) {
   bool condition = true, anywhere = true;
   int threads = 4, limit = 0;
   double room_s = 0;
-  bool do_probe = false;
+  bool do_probe = false, use_kws = true, lone = false;
+  std::string kws_model, kws_mode = "corroborated", stream_dir;
+  double kws_thr = -1, kws_bare_thr = -1, kws_bare_boost = -1, stream_min = 0, noise_min = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -241,6 +291,17 @@ int main(int argc, char** argv) {
     else if (a == "--threads") threads = std::stoi(next());
     else if (a == "--probe") do_probe = true;
     else if (a == "--limit") limit = std::stoi(next());
+    else if (a == "--kws") use_kws = next() != "0";
+    else if (a == "--kws-model") kws_model = next();
+    else if (a == "--kws-mode") kws_mode = next();
+    else if (a == "--kws-thr") kws_thr = std::stod(next());
+    else if (a == "--kws-bare-thr") kws_bare_thr = std::stod(next());
+    else if (a == "--kws-bare-boost") kws_bare_boost = std::stod(next());
+    else if (a == "--lone") lone = true;
+    else if (a == "--stream") {
+      stream_dir = next();
+      stream_min = std::stod(next());
+    } else if (a == "--noise") noise_min = std::stod(next());
   }
   if (wavs.empty()) {
     std::fprintf(stderr, "usage: max_wake_bench --wavs DIR [--idle old|new] [--condition 0|1] [--short default|none|a,b] [--set pos|neg|both] [--dump FILE] [--room S]\n");
@@ -261,6 +322,26 @@ int main(int argc, char** argv) {
   s.matcher.name_anywhere = anywhere;
   s.condition = condition;
   s.clip = audio::ClipConfig();
+  std::unique_ptr<audio::KeywordSpotter> kws;
+  const double ws_before_kws = working_set_mb();
+  if (use_kws) {
+    nlohmann::json kc = nlohmann::json::object();
+    kc["wake"] = nlohmann::json::object();
+    kc["wake"]["kws_mode"] = kws_mode;
+    if (kws_thr > 0) kc["wake"]["kws_threshold"] = kws_thr;
+    if (kws_bare_thr > 0) kc["wake"]["kws_bare_threshold"] = kws_bare_thr;
+    if (kws_bare_boost >= 0) kc["wake"]["kws_bare_boost"] = kws_bare_boost;
+    const auto dir = audio::find_kws_dir(models, kws_model);
+    if (dir) {
+      kws = std::make_unique<audio::KeywordSpotter>(*dir, audio::KwsConfig::from_config(kc));
+      s.kws = kws.get();
+      s.kpol = wake::KwsPolicy::from_config(kc);
+      std::printf("working set: %.0f MB before the spotter, %.0f MB after (+%.0f MB)\n", ws_before_kws, working_set_mb(), working_set_mb() - ws_before_kws);
+      std::printf("keyword spotter: %s mode=%s\n", narrow(dir->filename().wstring()).c_str(), kws_mode.c_str());
+    } else {
+      std::printf("keyword spotter model not found: transcript only\n");
+    }
+  }
   if (shortl == "none") s.matcher.short_aliases.clear();
   else if (shortl != "default") s.matcher.short_aliases = split(shortl, ',');
   std::printf("idle=%s condition=%d name_anywhere=%d short=[", idle.c_str(), condition ? 1 : 0, anywhere ? 1 : 0);
@@ -270,16 +351,24 @@ int main(int argc, char** argv) {
   std::ofstream dumpf;
   if (!dump.empty()) dumpf.open(dump);
 
-  auto run_set = [&](const std::string& which, const std::vector<Cond>& conds) {
+  auto run_set = [&](const std::string& which, const std::vector<Cond>& conds, const std::function<bool(const std::string&)>& keep_id = {}) {
     const fs::path dir = wavs / which;
     const auto phrases = read_phrases(fs::path(MAXCPP_SOURCE_DIR) / "tools" / "eval" / ("wake_" + which + ".tsv"));
     std::vector<fs::path> files;
     for (const auto& e : fs::directory_iterator(dir))
       if (e.path().extension() == ".wav") files.push_back(e.path());
     std::sort(files.begin(), files.end());
+    if (keep_id) {
+      std::vector<fs::path> kept;
+      for (const auto& f : files) {
+        const std::string n = f.stem().string();
+        if (keep_id(n.substr(0, n.find('_')))) kept.push_back(f);
+      }
+      files = kept;
+    }
     if (limit > 0 && static_cast<int>(files.size()) > limit) files.resize(static_cast<size_t>(limit));
-    std::map<std::string, std::map<std::string, std::pair<int, int>>> table;  // phrase -> cond -> hits/total
-    std::map<std::string, std::pair<int, int>> by_cond;
+    std::map<std::string, std::map<std::string, std::array<int, 3>>> table;  // phrase -> cond -> transcript hits, transcript+kws hits, total
+    std::map<std::string, std::array<int, 3>> by_cond;
     std::map<std::string, std::map<std::string, int>> missed;  // phrase -> transcript -> n (positives) / false wake texts (negatives)
     std::map<std::string, int> no_open;
     for (const auto& f : files) {
@@ -292,49 +381,63 @@ int main(int argc, char** argv) {
         const auto x = make_input(clean, c.level_db, c.snr, static_cast<unsigned>(std::hash<std::string>{}(name + c.name)));
         size_t disc = 0, opened = 0;
         const auto heard = run_stream(s, x, &disc, &opened);
-        bool hit = false;
+        bool hit = false, khit = false;
         std::string texts;
         for (const auto& h : heard) {
           hit = hit || h.matched;
+          khit = khit || h.kmatched;
           texts += (texts.empty() ? "" : " / ") + h.text;
         }
         auto& cell = table[text][c.name];
-        cell.first += hit ? 1 : 0;
-        cell.second += 1;
+        cell[0] += hit ? 1 : 0;
+        cell[1] += khit ? 1 : 0;
+        cell[2] += 1;
         auto& bc = by_cond[c.name];
-        bc.first += hit ? 1 : 0;
-        bc.second += 1;
-        if (which == "pos" && !hit) {
+        bc[0] += hit ? 1 : 0;
+        bc[1] += khit ? 1 : 0;
+        bc[2] += 1;
+        if (which == "pos" && !khit) {
           const std::string key = heard.empty() ? (disc ? "<discarded: too little speech>" : "<VAD never opened>") : texts;
           ++missed[text][key];
         }
-        if (which == "neg" && hit) ++missed[text][texts];
+        if (which == "neg" && khit) ++missed[text][texts + (s.kws ? " {kws " + heard.front().ktag + "}" : std::string())];
         if (dumpf) {
           std::string via;
-          for (const auto& h : heard) via += (h.matched ? h.via : std::string()) + (h.remainder ? "+rem" : "");
-          dumpf << which << '\t' << name << '\t' << c.name << '\t' << (hit ? 1 : 0) << '\t' << (heard.empty() ? std::string("<none>") : texts) << '\t' << via << '\t' << opened << '\t' << disc << '\n';
+          for (const auto& h : heard) via += (h.kmatched ? h.via : std::string()) + (h.remainder ? "+rem" : "") + "[" + h.ktag + "]";
+          dumpf << which << '\t' << name << '\t' << c.name << '\t' << (hit ? 1 : 0) << '\t' << (khit ? 1 : 0) << '\t' << (heard.empty() ? std::string("<none>") : texts) << '\t' << via << '\t' << opened << '\t' << disc << '\n';
         }
       }
     }
     std::printf("\n== %s set: %s per condition (%zu clips x %zu conditions)\n", which.c_str(), which == "pos" ? "wake hits" : "FALSE WAKES", files.size(), conds.size());
     std::printf("%-28s", "phrase");
-    for (const auto& c : conds) std::printf(" %9s", c.name.c_str());
+    for (const auto& c : conds) std::printf(" %11s", c.name.c_str());
     std::printf("\n");
     if (which == "pos") {
       for (const auto& [phrase, row] : table) {
         std::printf("%-28s", phrase.c_str());
-        for (const auto& c : conds) std::printf(" %5d/%-3d", row.at(c.name).first, row.at(c.name).second);
+        for (const auto& c : conds) std::printf(" %3d|%3d/%-3d", row.at(c.name)[0], row.at(c.name)[1], row.at(c.name)[2]);
         std::printf("\n");
       }
     }
     std::printf("%-28s", "TOTAL");
-    int th = 0, tt = 0;
+    int th = 0, tk = 0, tt = 0;
     for (const auto& c : conds) {
-      std::printf(" %5d/%-3d", by_cond[c.name].first, by_cond[c.name].second);
-      th += by_cond[c.name].first;
-      tt += by_cond[c.name].second;
+      std::printf(" %3d|%3d/%-3d", by_cond[c.name][0], by_cond[c.name][1], by_cond[c.name][2]);
+      th += by_cond[c.name][0];
+      tk += by_cond[c.name][1];
+      tt += by_cond[c.name][2];
     }
-    std::printf("   = %d/%d (%.1f%%)\n", th, tt, 100.0 * th / std::max(1, tt));
+    std::printf("   = transcript %d/%d (%.1f%%) | transcript+kws %d/%d (%.1f%%)\n", th, tt, 100.0 * th / std::max(1, tt), tk, tt, 100.0 * tk / std::max(1, tt));
+    if (s.kws) {
+      std::printf("kws hits seen:");
+      for (const auto& [k, n] : s.kws_hits) std::printf(" %s=%d", k.c_str(), n);
+      std::printf("; hits that did not wake:");
+      for (const auto& [k, n] : s.kws_reject) std::printf(" [%s]=%d", k.c_str(), n);
+      std::printf("\n");
+      s.kws_hits.clear();
+      s.kws_reject.clear();
+    }
+    th = tk;
     if (which == "neg" && th > 0) {
       std::printf("false wakes by phrase:\n");
       for (const auto& [phrase, m] : missed) {
@@ -365,6 +468,74 @@ int main(int argc, char** argv) {
       for (const auto& c : std::vector<Cond>{{"m30", -30, std::nullopt}, {"pink5", 0, 5.0}})
         probe(s, name + " " + c.name, make_input(w.mono, c.level_db, c.snr, static_cast<unsigned>(std::hash<std::string>{}(name + c.name))));
     }
+    return 0;
+  }
+  if (lone) {
+    run_set("pos", {{"normal", 0, std::nullopt}, {"m12", -12, std::nullopt}, {"m24", -24, std::nullopt}, {"pink15", 0, 15.0}, {"m12_pink15", -12, 15.0}, {"m24_pink15", -24, 15.0}},
+            [](const std::string& id) { return id == "w01" || id == "w02" || id == "w03"; });
+    return 0;
+  }
+  if (stream_min > 0 || noise_min > 0) {
+    std::mt19937 rng(777);
+    std::vector<float> x;
+    size_t sentences = 0;
+    double speech_s = 0;
+    if (stream_min > 0) {
+      std::vector<fs::path> files;
+      for (const auto& e : fs::directory_iterator(stream_dir))
+        if (e.path().extension() == ".wav") files.push_back(e.path());
+      std::sort(files.begin(), files.end());
+      x.assign(static_cast<size_t>(2 * kRate), 0.0f);
+      while (speech_s < stream_min * 60.0) {
+        const auto w = audio::read_wav(files[rng() % files.size()]);
+        float peak = 0;
+        for (float v : w.mono) peak = std::max(peak, std::fabs(v));
+        const double lvl = -12.0 - static_cast<double>(rng() % 13);  // -12 .. -24 dBFS peak
+        const float g = static_cast<float>(db_gain(lvl) / std::max(peak, 1e-4f));
+        for (float v : w.mono) x.push_back(v * g);
+        speech_s += static_cast<double>(w.mono.size()) / kRate;
+        x.resize(x.size() + static_cast<size_t>((0.4 + static_cast<double>(rng() % 3600) / 1000.0) * kRate), 0.0f);
+        ++sentences;
+      }
+      std::normal_distribution<float> floor_noise(0.0f, 0.0004f);
+      for (auto& v : x) v += floor_noise(rng);
+    } else {
+      // music-like: slow chord changes of harmonic tones with a tremolo, over pink noise at -35 dBFS
+      const size_t total = static_cast<size_t>(noise_min * 60.0 * kRate);
+      x = pink(total, rng);
+      const double gp = db_gain(-35.0) / rms_all(x);
+      const double chords[4][3] = {{220.0, 277.2, 329.6}, {196.0, 246.9, 293.7}, {174.6, 220.0, 261.6}, {196.0, 246.9, 392.0}};
+      for (size_t i = 0; i < total; ++i) {
+        const double t = static_cast<double>(i) / kRate;
+        const auto& ch = chords[static_cast<size_t>(t / 2.0) % 4];
+        double v = 0;
+        for (double f : ch)
+          for (int h = 1; h <= 4; ++h) v += std::sin(2 * 3.14159265358979 * f * h * t) / h;
+        v *= 0.04 * (0.7 + 0.3 * std::sin(2 * 3.14159265358979 * 5.0 * t));
+        x[i] = static_cast<float>(x[i] * gp + v);
+      }
+      speech_s = noise_min * 60.0;
+    }
+    const double c0 = cpu_seconds();
+    size_t disc = 0, opened = 0;
+    const auto heard = run_stream(s, x, &disc, &opened);
+    size_t wakes = 0, kwakes = 0, kwhits = 0;
+    for (const auto& h : heard) {
+      wakes += h.matched ? 1 : 0;
+      kwakes += h.kmatched ? 1 : 0;
+      kwhits += h.ktag != "none" ? 1 : 0;
+      if (h.kmatched) std::printf("  false wake: [%s] via %s kws=%s\n", h.text.c_str(), h.via.c_str(), h.ktag.c_str());
+    }
+    std::printf("%s: %.1f min of audio (%.1f min of speech, %zu sentences); utterances opened %zu, decodes %zu; false wakes: transcript %zu, transcript+kws %zu; kws hits %zu (%.2f per 10 min)\n",
+                stream_min > 0 ? "continuous speech" : "music-like noise", static_cast<double>(x.size()) / kRate / 60.0, speech_s / 60.0, sentences, opened, s.decodes, wakes, kwakes, kwhits,
+                static_cast<double>(kwakes) * 10.0 / (static_cast<double>(x.size()) / kRate / 60.0));
+    std::printf("kws hits seen:");
+    for (const auto& [k, n] : s.kws_hits) std::printf(" %s=%d", k.c_str(), n);
+    std::printf("; did not wake:");
+    for (const auto& [k, n] : s.kws_reject) std::printf(" [%s]=%d", k.c_str(), n);
+    std::printf("\n");
+    std::printf("working set at the end: %.0f MB\n", working_set_mb());
+    std::printf("process CPU %.1f s for %.0f s of audio%s\n", cpu_seconds() - c0, static_cast<double>(x.size()) / kRate, kws ? std::format(" (kws worker {:.1f} s)", kws->worker_cpu_s()).c_str() : "");
     return 0;
   }
   if (room_s <= 0) {
@@ -404,7 +575,7 @@ int main(int argc, char** argv) {
   const double wall = std::chrono::duration<double>(Clock::now() - t0).count();
   const double cpu = cpu_seconds() - c0;
   size_t wakes = 0;
-  for (const auto& h : heard) wakes += h.matched ? 1 : 0;
+  for (const auto& h : heard) wakes += h.kmatched ? 1 : 0;
   const double minutes = room_s / 60.0;
   std::printf("room: %.0f s of audio, %zu speech clips in it; utterances opened %zu, discarded %zu, decodes %zu (%.1f per minute), decoded audio %.1f s, false wakes %zu\n",
               room_s, clips, opened, disc, s.decodes, static_cast<double>(s.decodes) / minutes, s.decode_audio_s, wakes);

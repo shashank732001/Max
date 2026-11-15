@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -60,6 +61,8 @@ struct BrainConfig {
   std::string system_prompt_override;            // tests only; also the tool-less ask session (src/ask)
   std::string disallowed_tools = "Task,Agent";   // --disallowedTools (the ask session lists every tool here as well)
   bool speak_progress = true;                    // false: text written between tool calls is not spoken ([app] speak_progress; the app default)
+  bool warm_models = true;                       // auto_model: touch every tier once after connecting so the first real switch is cheap ([brain] warm_models)
+  bool spec_tts = true;                          // hand not-yet-confirmed sentences to the app so their audio can be fetched early ([app] spec_tts)
 
   /// Read the [brain] section of a config (see config.toml); missing keys keep the defaults.
   static BrainConfig from_config(const nlohmann::json& cfg);
@@ -77,6 +80,10 @@ std::filesystem::path user_home();
 /// Milliseconds since the start of the request (-1 = did not happen); never any text.
 struct TurnTiming {
   double query_sent = -1, first_event = -1, first_sentence = -1, done = -1;
+  // Finer marks (always recorded, logged at debug level): the model switch before the request, the first streamed text,
+  // the first complete sentence in the stream (before any holding), the end of the first message, and when the request began
+  // (core monotonic_seconds, so the app can line these up with its own marks).
+  double switch_ms = -1, first_text = -1, first_raw = -1, msg_stop = -1, started_at = -1;
 };
 
 struct TurnResult {
@@ -120,6 +127,14 @@ class Brain {
   void interrupt();
   /// Interrupt anything running and kill the CLI process tree.
   void close();
+  /// Called (on the brain's thread) with a sentence that is complete in the stream but not yet known to be part of the final spoken
+  /// answer (speak_progress = false: a tool call may still follow in its message and then it is never spoken).  Only for fetching
+  /// audio ahead of time; nothing may be played from it.  `cancel` = the held sentences were dropped (a tool call came).
+  void set_provisional(std::function<void(const std::string&)> sentence, std::function<void()> cancel) {
+    std::scoped_lock lk(prov_mu_);
+    prov_sentence_ = std::move(sentence);
+    prov_cancel_ = std::move(cancel);
+  }
 
   std::string session_id() const;
   TurnTiming last_timing() const;
@@ -180,6 +195,12 @@ class Brain {
   std::string turn_model_seen_;               // model reported by the CLI for the running turn
   std::function<void(const std::string&)> turn_report_;
   std::shared_ptr<ToolRegistry> inner_tools_;
+  void warm_models();                         // thread body: switch through the tiers once, end on the light one
+  std::thread warm_thread_;
+  std::atomic<bool> warm_abort_{false};
+  std::mutex prov_mu_;
+  std::function<void(const std::string&)> prov_sentence_;
+  std::function<void()> prov_cancel_;
 };
 
 }  // namespace max::brain

@@ -18,7 +18,7 @@ const std::vector<std::string> kDefaultAliases = {"hey max", "hay max", "hey mac
                                                   "hi max",  "ok max",  "okay max", "yo max",     "hello max", "hey mac"};
 // Moonshine hears "Hey Max" as these when the room is noisy.  Matched exactly (score 100), never fuzzily: "a max" would
 // otherwise also catch "at max" ("at max volume") and "okay mask" would catch "okay mas".
-const std::vector<std::string> kDefaultStrictAliases = {"a max", "amax", "hey mask", "okay mask"};
+const std::vector<std::string> kDefaultStrictAliases = {"a max", "amax", "hey mask", "okay mask", "a mask", "paymax", "kmax"};
 const std::vector<std::string> kDefaultNames = {"max", "maxx", "maks"};
 
 namespace {
@@ -250,6 +250,36 @@ bool ends_with_dangling_word(std::string_view text, const std::vector<std::strin
   for (const auto& e : extra)
     if (widen(e) == last) return true;
   return false;
+}
+
+namespace {
+const std::set<std::wstring> kTrailingOpen = words(
+    L"in on um uh er erm hmm like then also because which who what where when how why can could would should will i you we "
+    L"he she they there here some any each every than so plus not ");
+const std::set<std::wstring> kOpeners = words(
+    L"what whats what's when where who whos who's how hows how's why which is are was do does did can could will would should have has "
+    L"open close play pause resume stop skip next previous mute unmute search google find look show tell give read set turn put "
+    L"switch launch start remind add create make send call text email write take go increase decrease volume what's "
+    L"yes yeah yep no nope okay ok sure cancel thanks thank please and but");
+const std::set<std::wstring> kBareComplete = words(L"yes yeah yep no nope stop cancel okay ok sure thanks pause resume mute unmute next previous");
+}  // namespace
+
+Completeness utterance_completeness(std::string_view text) {
+  std::wstring w = widen(text);
+  const auto trimmed = strip(w);
+  if (trimmed.empty()) return Completeness::Neutral;
+  const wchar_t tail = trimmed.back();
+  if (tail == L',' || tail == L':' || tail == L';' || tail == 0x2026 || trimmed.ends_with(L"..") || tail == L'-') return Completeness::Unfinished;
+  const auto tokens = tokenize(trimmed);
+  if (tokens.empty()) return Completeness::Neutral;
+  const std::wstring& last = tokens.back().tok;
+  if (kDangling.count(last) || kTrailingOpen.count(last)) return Completeness::Unfinished;
+  if (tokens.size() == 1) return kBareComplete.count(last) ? Completeness::Complete : Completeness::Neutral;
+  const std::wstring& first = tokens.front().tok;
+  // "and tomorrow?" / "but why?": a follow-up that starts on a conjunction counts when it is a question or a sentence end.
+  if (first == L"and" || first == L"but") return (tail == L'?' || tail == L'.') && tokens.size() >= 2 ? Completeness::Complete : Completeness::Neutral;
+  if (kOpeners.count(first) && tokens.size() >= 2) return Completeness::Complete;
+  return Completeness::Neutral;
 }
 
 std::string strip_leading_words(std::string_view text_utf8, int n) {

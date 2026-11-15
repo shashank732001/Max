@@ -1,6 +1,7 @@
 #include "audio/stt.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -90,6 +91,31 @@ std::string clean_moonshine_text(std::string_view text) {
   return narrow(t);
 }
 
+std::string fix_known_mishearings(std::string_view text) {
+  static const std::pair<const char*, const char*> kWords[] = {
+      {"getthub", "GitHub"}, {"getthup", "GitHub"}, {"spatifi", "Spotify"}, {"spatifia", "Spotify"}, {"patifi", "Spotify"}, {"spotifi", "Spotify"}, {"spotifye", "Spotify"}};
+  std::string out;
+  size_t i = 0;
+  while (i < text.size()) {
+    if (!std::isalnum(static_cast<unsigned char>(text[i]))) {
+      out.push_back(text[i++]);
+      continue;
+    }
+    size_t j = i;
+    while (j < text.size() && std::isalnum(static_cast<unsigned char>(text[j]))) ++j;
+    std::string word(text.substr(i, j - i)), low = word;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const char* fix = nullptr;
+    for (const auto& [from, to] : kWords)
+      if (low == from) fix = to;
+    // "getup.com" is how "github.com" sounds; "get up" alone is a normal phrase.
+    if (!fix && low == "getup" && text.substr(j, 4) == ".com") fix = "github";
+    out += fix ? fix : word.c_str();
+    i = j;
+  }
+  return out;
+}
+
 struct MoonshineTranscriber::Impl {
   const SherpaOnnxOfflineRecognizer* rec = nullptr;
   ~Impl() {
@@ -135,7 +161,7 @@ std::string MoonshineTranscriber::transcribe(const float* samples, size_t n) {
   std::string text = (r && r->text) ? r->text : "";
   if (r) SherpaOnnxDestroyOfflineRecognizerResult(r);
   SherpaOnnxDestroyOfflineStream(stream);
-  return clean_moonshine_text(text);
+  return fix_known_mishearings(clean_moonshine_text(text));
 }
 
 }  // namespace max::audio

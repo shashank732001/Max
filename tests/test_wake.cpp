@@ -97,3 +97,37 @@ TEST_CASE("wake: Moonshine mis-hearings of 'Hey Max' in noise still wake, ordina
   CHECK_FALSE(match_wake_detail("Max paint is a great game.").matched);
   CHECK(match_wake_detail("Max, pain relief tips").matched);  // an explicit vocative comma still calls him
 }
+
+TEST_CASE("wake: utterance_completeness (adaptive end-of-utterance silence)") {
+  using C = Completeness;
+  // finished requests
+  CHECK(utterance_completeness("What's on my calendar tomorrow?") == C::Complete);
+  CHECK(utterance_completeness("what time is it") == C::Complete);
+  CHECK(utterance_completeness("Set the volume to 30%.") == C::Complete);
+  CHECK(utterance_completeness("Open YouTube and play lo-fi music.") == C::Complete);
+  CHECK(utterance_completeness("And tomorrow?") == C::Complete);
+  CHECK(utterance_completeness("Yes.") == C::Complete);
+  CHECK(utterance_completeness("no, cancel that") == C::Complete);
+  // stops on a word that continues, or on a comma
+  CHECK(utterance_completeness("Open YouTube and") == C::Unfinished);
+  CHECK(utterance_completeness("What is the capital of") == C::Unfinished);
+  CHECK(utterance_completeness("remind me to") == C::Unfinished);
+  CHECK(utterance_completeness("what time is it in") == C::Unfinished);
+  CHECK(utterance_completeness("I want to, um") == C::Unfinished);
+  CHECK(utterance_completeness("Well,") == C::Unfinished);
+  CHECK(utterance_completeness("tell me about...") == C::Unfinished);
+  // not a recognisable request form: the normal silence applies
+  CHECK(utterance_completeness("") == C::Neutral);
+  CHECK(utterance_completeness("lo-fi music") == C::Neutral);
+  CHECK(utterance_completeness("Tomorrow.") == C::Neutral);
+  CHECK(utterance_completeness("the weather forecast for tomorrow") == C::Neutral);
+}
+
+TEST_CASE("wake: more noisy-room mis-hearings of 'Hey Max' wake him, ordinary speech with the same words does not") {
+  CHECK(match_wake_detail("A mask set the volume to 30%.").matched);
+  CHECK(match_wake_detail("Paymax, turn the brightness up.").matched);
+  CHECK(match_wake_detail("Kmax open notepad").matched);
+  CHECK_FALSE(match_wake_detail("I wore a mask to the shop").matched);
+  CHECK_FALSE(match_wake_detail("Please pay max attention to this").matched);
+  CHECK_FALSE(match_wake_detail("At max volume it distorts").matched);
+}

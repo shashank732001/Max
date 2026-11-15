@@ -65,6 +65,8 @@ std::vector<int16_t> synth_chime(std::string_view kind, double volume = 0.25, in
 const std::vector<std::string>& ack_phrases();
 const std::vector<std::string>& progress_phrases();
 const std::vector<std::string>& closing_phrases();
+/// "Done.", "Opened." ...: what Max says after an action; cached like the other stock phrases.
+const std::vector<std::string>& confirmation_phrases();
 inline constexpr const char* kOkay = "Okay.";
 inline constexpr const char* kSleepLine = "Okay. Just say my name when you need me.";
 inline constexpr const char* kShutdownLine = "Shutting down. Bye!";
@@ -105,6 +107,8 @@ class Voice {
   /// Start fetching `text`'s audio now (while an earlier sentence plays); say(text, handle) plays it.  Returns null
   /// when there is nothing to prefetch (offline voice, ElevenLabs paused) or two fetches are already running.
   std::shared_ptr<Prefetch> prepare(std::string_view text);
+  /// Abandon a prefetch that will not be played (cancels its request; null is fine).
+  void discard(const std::shared_ptr<Prefetch>& pf);
   /// Speak (blocks until done, stopped or failed).
   void say(std::string_view text, std::shared_ptr<Prefetch> prepared = nullptr);
   /// Cut playback immediately (any thread).

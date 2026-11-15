@@ -405,11 +405,19 @@ void ClaudeSession::handle_control_request(const ordered_json& msg, const std::s
         subtype == "hook_callback" || subtype == "can_use_tool" ||
         (subtype == "mcp_message" && req.contains("message") && req["message"].is_object() &&
          req["message"].value("method", std::string()) == "tools/call");
-    if (opts_.hold && is_tool_request && !opts_.hold->wait_allowed(closing_)) data = held_denial(subtype, req);
-    else if (subtype == "hook_callback") data = handle_hook_callback(req);
-    else if (subtype == "can_use_tool") data = handle_can_use_tool(req);
-    else if (subtype == "mcp_message") data = handle_mcp_message(req);
-    else throw std::runtime_error("Unsupported control request subtype: " + subtype);
+    const auto t_start = std::chrono::steady_clock::now();
+    auto ms_since_start = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count(); };
+    double held_ms = 0;
+    if (opts_.hold && is_tool_request && !opts_.hold->wait_allowed(closing_)) {
+      data = held_denial(subtype, req);
+    } else {
+      held_ms = ms_since_start();  // time spent waiting in the speculative / continuation hold
+      if (subtype == "hook_callback") data = handle_hook_callback(req);
+      else if (subtype == "can_use_tool") data = handle_can_use_tool(req);
+      else if (subtype == "mcp_message") data = handle_mcp_message(req);
+      else throw std::runtime_error("Unsupported control request subtype: " + subtype);
+    }
+    if (is_tool_request) log_debug("brain", "tool request {}: held {:.0f} ms, handled {:.0f} ms", subtype, held_ms, ms_since_start() - held_ms);
     response = {{"type", "control_response"}, {"response", {{"subtype", "success"}, {"request_id", id}, {"response", data}}}};
   } catch (const std::exception& e) {
     response = {{"type", "control_response"}, {"response", {{"subtype", "error"}, {"request_id", id}, {"error", e.what()}}}};

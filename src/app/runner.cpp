@@ -279,6 +279,23 @@ int AppRunner::run() {
     }
     emit(s, d);
   };
+  if (wiring.computer_control) {
+    // Local intents ("open Calculator", "volume up") run the desktop tool the model would have called: first the same
+    // authorizer (the risk gate; it writes the same audit entry), then the same registry.
+    ao.local_tool = [auth = wiring.authorizer, registry](const std::string& tool, const nlohmann::ordered_json& input) -> LocalToolResult {
+      LocalToolResult r;
+      const brain::AuthDecision d = auth->authorize("mcp__max__" + tool, input);
+      if (!d.allow) {
+        r.text = d.message;
+        return r;
+      }
+      r.allowed = true;
+      const brain::ToolResult tr = registry->call(tool, nlohmann::json::parse(input.dump()));
+      r.ok = !tr.is_error;
+      r.text = tr.text;
+      return r;
+    };
+  }
   if (wiring.gate) {
     ao.gate_begin_turn = [g = wiring.gate] { g->begin_turn(); };
     ao.gate_clear_grants = [g = wiring.gate] { g->clear_grants(); };

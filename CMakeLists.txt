@@ -88,6 +88,11 @@ add_executable(max_wake_check src/apps/max_wake_check.cpp)
 max_target(max_wake_check)
 target_link_libraries(max_wake_check PRIVATE maxwake)
 
+add_executable(max_stt_eval src/apps/max_stt_eval.cpp)
+max_target(max_stt_eval)
+target_link_libraries(max_stt_eval PRIVATE maxaudio)
+target_compile_definitions(max_stt_eval PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR}")
+
 # ---------------------------------------------------------------- tests
 add_executable(max_tests
   tests/test_main.cpp tests/test_core.cpp tests/test_vault.cpp tests/test_wake.cpp tests/test_audio.cpp)
@@ -98,7 +103,7 @@ target_compile_definitions(max_tests PRIVATE
   MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}" MAXCPP_BUILD_DIR="${CMAKE_BINARY_DIR}" MAX_MODELS_DIR="${MAX_MODELS_DIR}")
 
 # Runtime DLLs next to the executables (copies of the pinned, hash-verified official binaries).
-foreach(tgt max_listen max_tests)
+foreach(tgt max_listen max_tests max_stt_eval)
   add_custom_command(TARGET ${tgt} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:${tgt}>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_DIR}/lib/sherpa-onnx-c-api.dll $<TARGET_FILE_DIR:${tgt}>)

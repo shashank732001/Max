@@ -70,11 +70,11 @@ TEST_CASE("tts: cache key and file names are identical to the Python version (9 
 
 TEST_CASE("tts: stock phrases are the fixed lists of phrases.py, deduplicated") {
   const auto all = stock_phrases();
-  CHECK(all.size() == 14);
+  CHECK(all.size() == 20);
   CHECK(all.front() == "Yeah?");
   CHECK(all.back() == "Okay.");
   const auto more = stock_phrases({"Yeah?", "  New one.  ", "", "Okay."});
-  CHECK(more.size() == 15);
+  CHECK(more.size() == 21);
   CHECK(more.back() == "New one.");
   const auto s = TtsSettings::from_config(max::config_defaults());
   CHECK(s.stock_texts == all);

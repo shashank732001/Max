@@ -49,7 +49,11 @@ void Segmenter::reset_state() {
   speaking_ = false;
   candidate_run_ = silence_run_ = speech_frames_ = 0;
   early_fired_ = false;
+  close_override_ = 0;
+  snap_speech_end_ = 0;
 }
+
+void Segmenter::set_close_ms(double ms) { close_override_ = ms > 0 ? frames_for(ms) : 0; }
 
 void Segmenter::set_early_ms(double ms) { early_frames_ = ms > 0 ? frames_for(ms) : 0; }
 
@@ -61,7 +65,8 @@ bool Segmenter::early_due() {
   return true;
 }
 
-std::vector<float> Segmenter::snapshot() const {
+std::vector<float> Segmenter::snapshot() {
+  snap_speech_end_ = buffer_.size() >= silence_run_ ? buffer_.size() - silence_run_ : 0;
   std::vector<float> audio;
   audio.reserve(buffer_.size() * kFrameSamples);
   for (const auto& f : buffer_) audio.insert(audio.end(), f.begin(), f.end());
@@ -74,6 +79,7 @@ void Segmenter::reset() {
 }
 
 size_t Segmenter::frames_to_close() const {
+  if (close_override_ > 0) return close_override_;
   if (hold_short && speech_frames_ < short_speech_frames_) return short_silence_frames_;
   return silence_frames_;
 }
@@ -98,6 +104,7 @@ std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
   if (prob >= cfg_.neg_threshold) {
     silence_run_ = 0;
     early_fired_ = false;
+    close_override_ = 0;  // the owner went on: the next pause is judged again
     if (prob >= cfg_.threshold) ++speech_frames_;
   } else {
     ++silence_run_;
@@ -127,6 +134,7 @@ std::optional<std::vector<float>> Segmenter::finish() {
     for (size_t i = from; i < energy.size(); ++i) acc += energy[i];
     last_speech_db = 10.0 * std::log10(acc / static_cast<double>(energy.size() - from) + 1e-12);
   }
+  last_unchanged_since_snapshot = snap_speech_end_ > 0 && buffer_.size() >= silence_run_ && buffer_.size() - silence_run_ == snap_speech_end_;
   const bool enough = speech_frames_ >= min_speech_frames_;
   reset_state();
   if (reset_vad_) reset_vad_();

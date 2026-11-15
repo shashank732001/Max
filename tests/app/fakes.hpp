@@ -53,8 +53,22 @@ struct FakeVoice final : IVoice {
   std::atomic<bool> mic_open_while_speaking{false};
   std::atomic<bool> warmed{false};
   std::function<void()> first_audio;
+  // fetch-ahead (speculative synthesis): prepare() hands out a token naming its text, only when `fetch_ahead` is on
+  bool fetch_ahead = false;
+  std::vector<std::string> prepared_texts, discarded_texts, played_prepared;  // guarded by mu; played_prepared = say() got audio fetched ahead
 
-  void say(const std::string& text, Prepared) override;
+  Prepared prepare(const std::string& t) override {
+    if (!fetch_ahead) return nullptr;
+    std::lock_guard lk(mu);
+    prepared_texts.push_back(t);
+    return std::make_shared<std::string>(t);
+  }
+  void discard(const Prepared& p) override {
+    if (!p) return;
+    std::lock_guard lk(mu);
+    discarded_texts.push_back(*std::static_pointer_cast<std::string>(p));
+  }
+  void say(const std::string& text, Prepared prepared) override;
   void stop() override {
     ++stop_epoch;
     ++stop_calls;
@@ -281,7 +295,11 @@ struct FakeEars final : IEars {
   }
 };
 
-inline void FakeVoice::say(const std::string& text, Prepared) {
+inline void FakeVoice::say(const std::string& text, Prepared prepared) {
+  if (prepared) {
+    std::lock_guard lk(mu);
+    played_prepared.push_back(*std::static_pointer_cast<std::string>(prepared));
+  }
   if (active.fetch_add(1) > 0) overlap = true;
   if (ears && ears->mic_open.load() && !ears->armed.load()) mic_open_while_speaking = true;
   Said s;
@@ -310,6 +328,17 @@ struct FakeBrain final : IBrain {
   std::atomic<bool> started{false}, closed{false};
   bool throw_in_ask = false;
   bool start_fails = false;
+  // provisional sentences (speculative synthesis): offered before they are delivered; `dropped` are offered and then cancelled
+  // (narration before a tool call: never delivered)
+  bool offer_provisional = false;
+  std::vector<std::string> dropped;
+  std::function<void(const std::string&)> prov;
+  std::function<void()> prov_cancel;
+  void set_provisional(std::function<void(const std::string&)> s, std::function<void()> c) override {
+    std::lock_guard lk(mu);
+    prov = std::move(s);
+    prov_cancel = std::move(c);
+  }
   // speculative turns: the same hold the real brain uses; a "tool" is requested with try_tool()
   max::brain::ToolHold hold;
   std::atomic<int> tools_run{0}, tools_denied{0};
@@ -342,12 +371,24 @@ struct FakeBrain final : IBrain {
     const auto sentences = reply(text);
     for (int waited = 0; waited < first_delay_ms && !interrupted.load(); waited += 5) sleep_ms(5);
     brain::TurnResult r;
+    std::function<void(const std::string&)> p;
+    std::function<void()> pc;
+    {
+      std::lock_guard lk(mu);
+      p = prov;
+      pc = prov_cancel;
+    }
+    if (p && !dropped.empty()) {
+      for (const auto& d : dropped) p(d);
+      if (pc) pc();
+    }
     for (size_t i = 0; i < sentences.size(); ++i) {
       if (interrupted.load()) {
         r.interrupted = true;
         break;
       }
       if (i > 0) sleep_ms(gap_ms);
+      if (p && offer_provisional) p(sentences[i]);
       cb(sentences[i]);
       ++r.sentences;
       if (i == 0 && during) during(cb);
@@ -410,6 +451,7 @@ struct Rig {
     cfg["app"]["listen_timeout_s"] = 0.5;
     cfg["app"]["progress_after_s"] = 0.0;  // off unless a test turns it on
     cfg["app"]["barge_in"] = false;
+    cfg["app"]["local_intents"] = false;  // off unless a test turns it on (tests/app/test_local_intents.cpp)
     cfg["app"]["continue_grace_ms"] = 0;  // off unless a test turns it on (tests/app/test_continuation.cpp)
     opt.status = [](const std::string&) {};
     opt.notify = [](const std::string&) {};

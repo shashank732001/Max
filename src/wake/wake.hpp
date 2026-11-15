@@ -50,6 +50,12 @@ WakeMatch match_wake_detail(std::string_view transcript, const std::vector<std::
 /// True if the text stops on a word that normally continues ("open", "to", "and", ...).
 bool ends_with_dangling_word(std::string_view text, const std::vector<std::string>& extra = {});
 
+enum class Completeness { Unfinished, Neutral, Complete };
+/// How finished a request looks (the text after the wake phrase), for the adaptive end-of-utterance silence.  Complete: at least two
+/// words (or a bare yes/no/stop), opens like a question, command or confirmation, and does not stop on a word that continues
+/// ("and", "to", "the", "in", "um", ...).  Unfinished: stops on such a word or on a comma/colon/ellipsis.  Neutral: anything else.
+Completeness utterance_completeness(std::string_view text);
+
 /// Drop the first n words (used when only the wake model matched).
 std::string strip_leading_words(std::string_view text, int n);
 

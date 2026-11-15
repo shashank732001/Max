@@ -42,8 +42,14 @@ class Segmenter {
   /// True once per pause: the open utterance has been silent for the early time but is not closed yet (and had real speech).
   /// Re-armed when speech resumes.  Call after feed() returned nothing.
   bool early_due();
-  /// The audio of the open utterance so far (pre-roll + speech + the silence so far).
-  std::vector<float> snapshot() const;
+  /// The audio of the open utterance so far (pre-roll + speech + the silence so far).  Also marks the point where the speech ended.
+  std::vector<float> snapshot();
+  /// Adaptive end of utterance: close the OPEN utterance after `ms` of trailing silence instead of the configured one (also while
+  /// hold_short).  0 = back to the configured time.  Cleared when the utterance ends or the segmenter is reset.
+  void set_close_ms(double ms);
+  /// True if the utterance just returned had no speech after the last snapshot() (only silence since): a transcript of that
+  /// snapshot is still the transcript of the whole utterance.  False when no snapshot was taken.
+  bool last_unchanged_since_snapshot = false;
 
   bool hold_short = false;   // waiting for the wake phrase: short utterances then wait longer before closing
   double last_silence_s = 0; // trailing silence of the utterance most recently returned (or discarded)
@@ -64,6 +70,8 @@ class Segmenter {
   bool speaking_ = false;
   size_t candidate_run_ = 0, silence_run_ = 0, speech_frames_ = 0;
   size_t early_frames_ = 0;  // 0 = off
+  size_t close_override_ = 0;  // frames; 0 = none
+  size_t snap_speech_end_ = 0; // frames of buffer_ up to the last speech frame at snapshot(); 0 = no snapshot
   bool early_fired_ = false;
 };
 

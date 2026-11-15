@@ -106,6 +106,7 @@ that folder). Every key is optional; `config.example.toml` lists them with their
 - One copy per data folder: a second `max.exe` / `MaxApp.exe` on a data folder whose `.lock` is held by a live Max exits at once with a message and never asks for the passphrase (the lock is an OS file lock, so a `.lock` left by a crashed process does not block, and a normal exit removes the file). The remembered passphrase (`unlock.dpapi`) is deleted only when the vault says the remembered passphrase itself is wrong, never because of mistyped manual entries, a busy vault or a throttle.
 - `[wake] names`, `aliases`, `threshold`, `silence_ms`: how you call Max. The default aliases include Moonshine's common mis-hearings of "Hey Max" in noise ("A Max", "Amax", "Hey mask"); "Max Payne" spelled "Max pain/pane/paint" does not wake him.
 - `[stt] moonshine_model` and `moonshine_wake_model`: `base` or `tiny`. `download_root` overrides `models\`.
+- Speech-recognition evaluation: `build\bin\max_stt_eval.exe --wavs build\eval_wavs --phrases tools\eval\phrases.tsv [--size tiny] [--threads N] [--verbose]` (clips from `tools\make_eval_wavs.ps1`: 25 phrases x 2 SAPI voices x 3 rates, each clean, with pink noise at 10 dB SNR, and 30 dB quiet; reports word error rate, exact-command rate, wake hit/false wake, decode speed). Measured and dropped: high-pass, level normalisation and edge-silence trimming in front of Moonshine (no gain; trimming ruined noisy clips), tiny instead of base (WER 24% vs 16% in noise).
 - `[tts] voice_id`, `model_id`, `offline_voice`: voices. The ElevenLabs key is stored in the vault, never in this file.
 - `[gate] profile` (`relaxed` or `strict`), `allow_security_changes`, `extra_confirm_tools`.
 - `[audio] echo_cancel` (`auto`, `system`, `gate`, `off`), `echo_margin_db`: keeps Max's own voice out of the microphone. `auto` uses Windows' echo canceller only when Windows accepts the speakers as its reference (otherwise it would only colour your voice); else the plain microphone plus a loopback gate on the speaker output.
@@ -118,13 +119,14 @@ that folder). Every key is optional; `config.example.toml` lists them with their
   short "Done." and text written between tool calls is dropped (`true` speaks it too). The final message of an action turn that used tools
   is also cut to its first sentence when it runs past two (unless the owner asked a question or the reply reports a problem or asks something). The speaking rules are in
   `src\brain\persona_text.hpp`.
-- `[app] early_think_ms` (default `350`, `0` = off): speculative thinking. After this much silence inside an utterance the
+- `[app] early_think_ms` (default `250`, `0` = off): speculative thinking. After this much silence inside an utterance the
   ears transcribe what was said so far and the brain starts on it while the microphone keeps listening. If nothing more is
-  said by the normal end-of-utterance point (`[wake] silence_ms`) that turn simply continues (its head start is the saving);
+  said by the end-of-utterance point (`[wake] silence_ms`, or `complete_silence_ms` for a request that looks finished) that turn simply continues (its head start is the saving);
   if you carry on, it is interrupted and a fresh turn starts on the whole sentence, with a note that the fragment is
   superseded. While speculative, every tool request is held before the risk gate (nothing runs, nothing is asked aloud), and
   nothing is spoken, chimed or written to memory; a thrown-away turn has its held requests denied. The risk gate itself is
   unchanged.
+- `[wake] complete_silence_ms` (default `300`, `0` = off): adaptive end of utterance. The transcript made at the early pause is kept: when only silence follows it is the final transcript (no second decode, about 100-250 ms saved), and when it looks finished (`wake::utterance_completeness`: a question, command form or yes/no that does not stop on "and", "to", "the", "in", "um"...) the utterance closes after this much silence instead of `silence_ms` (500). Requests that act at once (local actions, "stop") keep the normal time; a wrong cut is repaired by the continuation watch, and the microphone mute after the tick is 200 ms instead of 350 ms after such a cut so the first word of the rest is kept. Unfinished-looking sentences keep waiting as before (`dangling_wait_ms`).
 - `[app] continue_grace_ms` (default `600`, `0` = off): continuing after a long pause. If a pause inside your sentence is
   longer than the closing silence, the utterance closes and Max starts thinking about the first part. From then until he
   starts to speak (or the first tool request goes through) the microphone stays open and, if you resume talking (no wake word
@@ -134,6 +136,28 @@ that folder). Every key is optional; `config.example.toml` lists them with their
   after your sentence closes, in front of the risk gate (which is unchanged), so an action never runs on half a request; this
   only costs time on action turns. Inside the follow-up window, the bare name ("Max.") waits a moment for the request that
   follows instead of being answered as a turn of its own.
+- `[app] local_intents` (default `true`): requests that need no model are handled at once. The whole utterance (after "Hey Max", "please",
+  "can you ...") must be exactly one of: the time, the date or the day of the week; "open/launch/start" plus a well-known app (Calculator,
+  Notepad, Paint, File Explorer, Task Manager, Settings, Chrome, Edge, Firefox, Word, Excel, PowerPoint, Outlook, Spotify, Snipping Tool,
+  Camera, VS Code) or "open/go to" plus a well-known site (YouTube, Gmail, Google, GitHub, Reddit, Wikipedia, ...); "volume up/down", "mute",
+  "unmute"; "pause", "resume", "next song", "previous song". Anything else, however close ("what time is the meeting", "open the pod bay
+  doors", "open Chrome and go to YouTube"), goes to the model. Actions are not shortcuts around the safety system: each one is sent
+  through the same risk gate and audit log, and the same `desktop_*` tool, as if the model had called it (`desktop_open_app`,
+  `desktop_press_keys`, `desktop_set_volume`). Max says "Opened." or "Done." (cached stock phrases); if the tool fails (app not installed)
+  the request goes to the model, and a denial is spoken. The exchange is written to memory like any other and the model's next prompt starts
+  with a one-line note of what was done, so "and close it" makes sense. The matcher is `src\app\local_intents.cpp`
+  (tests: `tests\app\test_local_intents.cpp`). `false` = everything goes to the model.
+- `[app] spec_tts` (default `true`): while the model is still finishing a message, the audio of its first sentences (up to three) is fetched
+  from ElevenLabs ahead of time, because a tool call can still follow in the same message and then the text is never spoken. Nothing is played
+  until the message is confirmed to be the final answer, so narration before a tool call is still never heard; the fetch is cancelled when a tool
+  call shows up. The cap on spoken length is unchanged. No effect with the offline voice. Stock phrases ("Done.", "Opened.", "Okay.") are
+  played from the cache without any request.
+- `[brain] warm_models` (default `true`): a fresh session starts on the light model and, in the background right after connecting, switches
+  through the standard and deep models and back once, because the first `set_model` to each model was measured at 0.55-0.62 s and later
+  ones at a few ms. A request that arrives meanwhile waits at most for the switch in flight. `false` = the old start (standard model, switch on demand).
+- Timing: the log (`[app] log_level = "DEBUG"`) has one `turn marks ms from speech end:` line per turn and a `brain marks ms:` line, with the
+  speech end, the model request, the first token, the end of the first sentence, the end of the message, the first audio sample and the
+  tool and hold times (`tool request ...`); `--timing` prints the per-turn summary.
 - Spoken answers are short: one to three sentences. When an answer that is not a long-by-nature request (a list, a story, a poem,
   dictation) runs past that, Max speaks the first three sentences and adds "Want more?" (a request for depth or research
   allows eight and "Want me to go deeper?"; a quick answer allows two). Failures, refusals and a closing question are never cut,

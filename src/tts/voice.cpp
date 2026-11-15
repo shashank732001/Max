@@ -157,11 +157,20 @@ std::shared_ptr<Voice::Prefetch> Voice::prepare(std::string_view text_in) {
   const std::string text = trim(text_in);
   if (text.empty() || api_key_.empty() || elevenlabs_paused()) return nullptr;
   {
+    // A stock phrase ("Done.") plays from the local cache: no request, no network latency.  say() looks it up when not prepared.
+    std::lock_guard lk(stock_mu_);
+    if (stock_.find(text) != stock_.end()) return nullptr;
+  }
+  {
     std::lock_guard lk(fetch_mu_);
     if (closed_ || outstanding_ >= static_cast<int>(kMaxOutstanding)) return nullptr;
     ++outstanding_;
   }
   return start_prefetch(text);
+}
+
+void Voice::discard(const std::shared_ptr<Prefetch>& pf) {
+  if (pf) pf->cancel();
 }
 
 std::shared_ptr<Voice::Prefetch> Voice::start_prefetch(std::string text) {

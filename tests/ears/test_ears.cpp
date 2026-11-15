@@ -673,3 +673,99 @@ TEST_CASE("ears: while the level detector is Learning or Ready, a louder residua
   CHECK_FALSE(triggered.load());
   h.ears->disarm_barge_in();
 }
+
+// ------------------------------------------------------------------------------------------ adaptive end of utterance
+
+namespace {
+// Frames are 32 ms: the early point (250 ms) is the 8th silent frame, the normal close (500 ms) the 16th, the shortened one (300 ms) the 9th.
+struct EarlyRig {
+  Harness h;
+  std::vector<std::string> early;
+  std::mutex mu;
+  EarlyRig() {
+    h.ears->set_on_early([this](const std::string& t) {
+      std::lock_guard lk(mu);
+      early.push_back(t);
+    });
+  }
+  size_t early_count() {
+    std::lock_guard lk(mu);
+    return early.size();
+  }
+};
+}  // namespace
+
+TEST_CASE("ears: a request that looks finished closes after the short silence, with one decode, and a resumed sentence is still caught") {
+  EarlyRig r;
+  r.h.stt->texts = {"what is the capital of France?", "and of Germany"};
+  Async<std::optional<std::string>> a([&] { return r.h.ears->listen(3.0); });
+  r.h.utterance(14, 10);  // 10 silent frames (320 ms) are not the 500 ms that normally close an utterance
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(*a.value == "what is the capital of France?");
+  CHECK(r.h.stt->calls() == 1);  // the decode at the pause was the final one
+  CHECK(r.early_count() == 1);
+  // the owner goes on after the cut: the continuation watch hears it, no wake word needed
+  r.h.frames(0.0f, 1);
+  std::atomic<int> started{0};
+  REQUIRE(r.h.ears->watch_continuation([&] { ++started; }));
+  r.h.utterance(14, 17);
+  REQUIRE(wait_until([&] { return started.load() == 1; }));
+  auto more = r.h.ears->take_continuation(3.0);
+  REQUIRE(more.has_value());
+  CHECK(*more == "and of Germany");
+}
+
+TEST_CASE("ears: a request that does not look finished keeps the normal silence, but still needs only one decode") {
+  EarlyRig r;
+  r.h.stt->texts = {"the weather forecast for tomorrow"};
+  Async<std::optional<std::string>> a([&] { return r.h.ears->listen(3.0); });
+  r.h.utterance(14, 10);
+  REQUIRE(wait_until([&] { return r.early_count() == 1; }));
+  sleep_ms(100);
+  CHECK_FALSE(a.done.load());  // 320 ms of silence: still open
+  r.h.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(*a.value == "the weather forecast for tomorrow");
+  CHECK(r.h.stt->calls() == 1);
+}
+
+TEST_CASE("ears: the veto (a request that acts at once) keeps the normal silence") {
+  EarlyRig r;
+  r.h.ears->set_early_veto([](const std::string& t) { return t.find("open") != std::string::npos; });
+  r.h.stt->texts = {"open youtube"};
+  Async<std::optional<std::string>> a([&] { return r.h.ears->listen(3.0); });
+  r.h.utterance(14, 10);
+  REQUIRE(wait_until([&] { return r.early_count() == 1; }));
+  sleep_ms(100);
+  CHECK_FALSE(a.done.load());
+  r.h.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(*a.value == "open youtube");
+}
+
+TEST_CASE("ears: a pause the owner talks through is judged again, and a sentence that stops on a word that continues is not cut") {
+  EarlyRig r;
+  r.h.stt->texts = {"what is the capital of France?", "the capital of France and Germany"};
+  Async<std::optional<std::string>> a([&] { return r.h.ears->listen(3.0); });
+  r.h.frames(0.5f, 14);
+  r.h.frames(0.0f, 8);   // the early point: decoded, looks finished, the close is shortened to 300 ms
+  r.h.frames(0.5f, 12);  // ... but the owner goes on before it was reached: the shortening is forgotten
+  r.h.frames(0.0f, 10);
+  sleep_ms(150);
+  CHECK_FALSE(a.done.load());  // the new text does not look finished: still the normal 500 ms
+  r.h.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(*a.value == "the capital of France and Germany");
+  CHECK(r.h.stt->calls() == 2);
+
+  EarlyRig d;
+  d.h.stt->texts = {"open youtube and"};
+  Async<std::optional<std::string>> b([&] { return d.h.ears->listen(3.0); });
+  d.h.utterance(14, 10);
+  sleep_ms(150);
+  CHECK(d.early_count() == 0);  // mid-phrase: no speculative start either
+  CHECK_FALSE(b.done.load());
+  d.h.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return b.done.load(); }));
+  CHECK(*b.value == "open youtube and");
+}

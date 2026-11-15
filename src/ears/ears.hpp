@@ -56,6 +56,10 @@ class IEars {
   /// (listening thread) with the transcript so far (after the wake phrase; never a sentence that ends mid-phrase).  The call
   /// returns normally with the final text later.  Empty `fn` = off; default: never called.
   virtual void set_on_early(std::function<void(const std::string&)> fn) { (void)fn; }
+  /// Adaptive end of utterance: after an early pause, a transcript that looks finished closes the utterance sooner
+  /// ([wake] complete_silence_ms instead of silence_ms).  `fn(text)` returning true vetoes that for a request that acts at once
+  /// (a local action, a stop word): it then waits the normal time.  Default: no veto.
+  virtual void set_early_veto(std::function<bool(const std::string&)> fn) { (void)fn; }
   /// Keep the mic open while Max speaks; `on_trigger` runs (monitor thread) when the owner talks over him.
   /// False (mic stays paused) if barge-in is off, unsupported or has disabled itself.
   virtual bool arm_barge_in(bargein::EchoReference* reference, std::function<void()> on_trigger) = 0;
@@ -106,9 +110,10 @@ struct EarsDeps {
 /// Defaults of ears.py.
 inline constexpr double kShortWakeOnlyS = 2.1;
 inline constexpr double kAckMuteS = 0.35;
+inline constexpr double kAckMuteShortS = 0.2;  // after an adaptive early cut
 inline constexpr double kDanglingWaitS = 1.5;
 inline constexpr int kDanglingMaxExtensions = 2;
-inline constexpr double kEarlyThinkMs = 350.0;  // [app] early_think_ms default: pause after which the app may start thinking early
+inline constexpr double kEarlyThinkMs = 250.0;  // [app] early_think_ms default: pause after which the app may start thinking early
 
 class Ears final : public IEars {
  public:
@@ -125,6 +130,7 @@ class Ears final : public IEars {
   void close() override;
   void set_on_capture(std::function<void()> fn) override;
   void set_on_early(std::function<void(const std::string&)> fn) override;
+  void set_early_veto(std::function<bool(const std::string&)> fn) override;
   bool arm_barge_in(bargein::EchoReference* reference, std::function<void()> on_trigger) override;
   bool disarm_barge_in() override;
   std::optional<std::string> listen_interrupt(double timeout_s = 6.0) override;
@@ -155,6 +161,8 @@ class Ears final : public IEars {
   void monitor_loop(std::function<void()> on_trigger);
   std::optional<Audio> seed_segmenter(const std::vector<std::vector<float>>& frames);
   std::string transcribe(ITranscriber& t, const Audio& a) { return t.transcribe(a.data(), a.size()); }
+  /// The transcript of the utterance that just closed: the early pause's decode when nothing but silence came after it, else a decode.
+  std::string transcribe_final(ITranscriber& t, const Audio& a);
 
   Json cfg_;
   EarsDeps d_;
@@ -170,6 +178,11 @@ class Ears final : public IEars {
   std::function<void()> on_capture_;
   std::mutex early_mu_;
   std::function<void(const std::string&)> on_early_;
+  std::function<bool(const std::string&)> early_veto_;  // under early_mu_
+  double complete_silence_ms_ = 300.0;                   // [wake] complete_silence_ms; 0 = off
+  ITranscriber* early_stt_ = nullptr;                    // the decode of the early pause (listening thread only)
+  std::string early_raw_;
+  bool adaptive_cut_ = false;                            // the open utterance was told to close early
   int early_mode_ = 0;  // 0 off, 1 waiting for the wake phrase, 2 listening for a command (listening thread only)
   // barge-in
   bargein::BargeInConfig barge_cfg_;

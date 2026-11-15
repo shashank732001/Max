@@ -265,9 +265,16 @@ const std::vector<std::string>& closing_phrases() {
   return v;
 }
 
+const std::vector<std::string>& confirmation_phrases() {
+  // The confirmations the persona prescribes after an action, and what the local intents say: they play from the cache.
+  static const std::vector<std::string> v = {"Done.", "Opened.", "Closed.", "Sent.", "Got it.", "Playing it now."};
+  return v;
+}
+
 std::vector<std::string> stock_phrases(const std::vector<std::string>& extra) {
   std::vector<std::string> all;
-  for (const auto* list : {&ack_phrases(), &progress_phrases(), &closing_phrases()}) all.insert(all.end(), list->begin(), list->end());
+  for (const auto* list : {&ack_phrases(), &progress_phrases(), &closing_phrases(), &confirmation_phrases()})
+    all.insert(all.end(), list->begin(), list->end());
   all.emplace_back(kOkay);
   all.insert(all.end(), extra.begin(), extra.end());
   std::vector<std::string> out;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <chrono>
 #include <iostream>
 #include <string_view>
@@ -89,6 +90,10 @@ struct MaxApp::Run {
   bool producer_done = false, model_spoke = false, thrown = false, result_failed = false;
   std::atomic<bool> confirmed{false};  // false while speculative: nothing is prepared, spoken or run
   std::atomic<double> first_at{-1};    // monotonic time of the first sentence
+  double started_at = -1;              // monotonic time the request was handed to the brain (timing only; guarded by turn_mu_)
+  double confirmed_at = -1;            // monotonic time the utterance was confirmed final (timing only)
+  brain::TurnTiming timing;            // the brain's own marks, set when ask returns (guarded by turn_mu_)
+  std::vector<std::pair<std::string, Prepared>> prefetch;  // audio fetched ahead for sentences not yet confirmed as final (turn_mu_)
   std::thread producer;
   ~Run() {
     if (producer.joinable()) producer.join();
@@ -126,6 +131,13 @@ MaxApp::MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> vo
     const double grace = acfg_.contains("continue_grace_ms") && acfg_["continue_grace_ms"].is_number() ? acfg_["continue_grace_ms"].get<double>() : 600.0;
     continue_grace_s_ = text_mode_ ? 0.0 : std::max(0.0, grace) / 1000.0;
   }
+  local_intents_ = acfg_.value("local_intents", true);
+  // Requests that act at once (local actions, answers, "stop", "shut down") never get the shortened end-of-utterance silence:
+  // "open YouTube" + a pause + "and play lo-fi music" must not run the first half.
+  if (speculative_)
+    ears_->set_early_veto([this](const std::string& t) {
+      return !local_command(t).empty() || ears::is_stop_word(t) || (local_intents_ && static_cast<bool>(match_local_intent(t)));
+    });
   ack_active_ = !text_mode_ && chimes_ && acfg_.value("ack_chime", true);
   if (ack_active_) ears_->set_on_capture([this] { on_capture(); });
   voice_->set_on_first_audio([this] { timer()->mark("audio_first"); });
@@ -286,6 +298,32 @@ Prepared MaxApp::prepare(const std::string& sentence) {
   }
 }
 
+void MaxApp::discard_prefetch(Run& run) {
+  std::vector<std::pair<std::string, Prepared>> drop;
+  {
+    std::lock_guard lk(turn_mu_);
+    drop.swap(run.prefetch);
+  }
+  for (auto& d : drop) {
+    try {
+      voice_->discard(d.second);
+    } catch (const std::exception& e) {
+      log_debug("app", "discard failed: {}", e.what());
+    }
+  }
+}
+
+Prepared MaxApp::take_prefetch(Run& run, const std::string& sentence) {
+  std::lock_guard lk(turn_mu_);
+  for (auto it = run.prefetch.begin(); it != run.prefetch.end(); ++it) {
+    if (it->first != sentence) continue;
+    Prepared p = std::move(it->second);
+    run.prefetch.erase(it);
+    return p;
+  }
+  return nullptr;
+}
+
 // ------------------------------------------------------------------------------------------ loop
 
 int MaxApp::run() {
@@ -387,7 +425,8 @@ void MaxApp::converse(const std::string& first_text) {
       local(action);
       return;
     }
-    std::optional<Interruption> outcome = turn(*text, note);
+    std::optional<Interruption> outcome;
+    if (!local_intent_turn(*text, outcome)) outcome = turn(*text, note);
     note.clear();
     if (exit_requested_.load()) return;
     if (outcome && outcome->text && !ears::is_stop_word(*outcome->text)) {
@@ -467,6 +506,90 @@ void MaxApp::local(const std::string& action) {
   }
 }
 
+// A request that needs no model.  Actions go through the same authorizer (the risk gate, with its audit entry) and the same tool
+// registry as a model tool call; the owner hears a fixed short confirmation (a cached stock phrase).  The exchange is logged like any
+// other and told to the model on its next turn, so a follow-up ("and close it") makes sense.
+bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interruption>& outcome) {
+  if (!local_intents_) return false;
+  const LocalIntent in = match_local_intent(text);
+  if (!in) return false;
+  if (in.is_action() && !opt_.local_tool) return false;  // no computer control in this build: the model handles it
+  cancel_spec();
+  set_state(State::Thinking);
+  begin_turn_timer();
+  auto tm = timer();
+  std::string reply, did;
+  if (in.is_action()) {
+    if (opt_.gate_begin_turn) {
+      try {
+        opt_.gate_begin_turn();
+      } catch (const std::exception& e) {
+        log_warn("app", "gate begin_turn failed: {}", e.what());
+      }
+    }
+    LocalToolResult r;
+    r.allowed = true;
+    try {
+      if (in.volume_step != 0) {
+        // Read the volume, then set it a step higher or lower: two tool calls, each through the gate.
+        r = opt_.local_tool(in.tool, nlohmann::ordered_json::object());
+        const size_t at = r.text.find("Volume is ");
+        if (r.allowed && r.ok && at != std::string::npos) {
+          const int now = std::atoi(r.text.c_str() + at + 10);
+          r = opt_.local_tool(in.tool, nlohmann::ordered_json{{"level", std::clamp(now + in.volume_step, 0, 100)}});
+        } else if (r.allowed) {
+          r.ok = false;  // could not read the volume: the model deals with it
+        }
+      } else {
+        r = opt_.local_tool(in.tool, nlohmann::ordered_json(in.input));
+      }
+    } catch (const std::exception& e) {
+      log_warn("app", "local action failed: {}", e.what());
+      r.ok = false;
+    }
+    if (!r.allowed) {
+      reply = strip(r.text).empty() ? std::string("That was blocked.") : strip(r.text);
+      did = "tried it but the safety system blocked it";
+    } else if (!r.ok) {
+      log_info("app", "a local action did not work; the model takes the request");
+      return false;
+    } else {
+      reply = in.spoken;
+      did = in.summary;
+    }
+  } else {
+    reply = local_answer(in.kind, opt_.local_clock ? opt_.local_clock() : local_clock_now());
+    did = "answered from the clock";
+  }
+  log_info("app", "request handled locally, no model call");
+  tm->mark("model_first");
+  tm->note("say_start");
+  std::optional<Interruption> interruption = say_model(reply, nullptr);
+  if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
+    log_info("app", "ignored a noise that interrupted a local reply");
+    interruption.reset();
+  }
+  tm->mark("done");
+  {
+    const std::string s = tm->summary();
+    if (!s.empty()) log_info("app", "turn timing ms: {}", s);
+    const std::string o = tm->offsets();
+    if (!o.empty()) log_debug("app", "turn marks ms from speech end: {}", o);
+  }
+  log_turn(text, {reply}, false);
+  {
+    std::string said = strip(text);
+    for (char& c : said)
+      if (c == ']' || c == '\n' || c == '\r') c = ' ';
+    local_context_ += "[Handled on the device without you: the owner said \"" + said + "\"; Max " + did + " and said \"" + reply + "\".]\n";
+    // the last four lines only
+    while (std::count(local_context_.begin(), local_context_.end(), '\n') > 4) local_context_.erase(0, local_context_.find('\n') + 1);
+  }
+  if (interruption) interruption->spoken = {reply};
+  outcome = std::move(interruption);
+  return true;
+}
+
 // ------------------------------------------------------------------------------------------ speculative turns
 
 // The owner paused briefly but the utterance is not closed yet (the ears call this on the listening thread with the
@@ -478,13 +601,14 @@ void MaxApp::on_early(const std::string& raw) {
   if (text.empty() || exit_requested_.load() || stop_.load()) return;
   if (!local_command(text).empty() || ears::is_stop_word(text)) return;
   if (ears::is_bare_name(text, names_)) return;  // just the name: not a request, nothing to think about yet
+  if (local_intents_ && match_local_intent(text)) return;  // answered or done locally: no model call
   const std::string key = normalise_key(text);
   if (spec_ && spec_->key == key) return;
   cancel_spec();
   log_debug("app", "speculative turn started ({} characters)", text.size());
   brain_->hold_tools();
   try {
-    spec_ = start_run(take_superseded() + text, key, false);
+    spec_ = start_run(take_superseded() + local_context_ + text, key, false);
   } catch (const std::exception& e) {
     brain_->release_tools();
     log_warn("app", "speculative turn did not start: {}", e.what());
@@ -512,6 +636,7 @@ void MaxApp::cancel_run(Run& run) {
     if (turn_cv_.wait_for(lk, std::chrono::milliseconds(150), [&] { return run.producer_done; })) break;
   }
   if (run.producer.joinable()) run.producer.join();
+  discard_prefetch(run);
   brain_->release_tools();
   superseded_ = true;
 }
@@ -556,6 +681,25 @@ std::unique_ptr<MaxApp::Run> MaxApp::start_run(const std::string& prompt, const 
   r->confirmed = confirmed;
   r->producer = std::thread([this, r, prompt] {
     try {
+      {
+        std::lock_guard lk(turn_mu_);
+        r->started_at = monotonic_seconds();
+      }
+      // Speculative synthesis: the first sentences of a message are fetched as soon as they are complete, before it is known that
+      // no tool call follows in the same message (then they are never spoken).  Playing still waits for the brain's release.
+      brain_->set_provisional(
+          [this, r](const std::string& sentence) {
+            if (!r->confirmed.load()) return;
+            Prepared p = prepare(sentence);
+            if (!p) return;
+            std::lock_guard lk(turn_mu_);
+            r->prefetch.emplace_back(sentence, std::move(p));
+          },
+          [this, r] { discard_prefetch(*r); });
+      struct ClearProvisional {
+        IBrain& b;
+        ~ClearProvisional() { b.set_provisional({}, {}); }
+      } clear_provisional{*brain_};
       brain::TurnResult res = brain_->ask(prompt, [this, r](const std::string& sentence) {
         if (brain::is_gate_imitation(sentence)) {
           log_warn("app", "dropped spoofed prompt");  // model speech must never pass for a gate prompt
@@ -563,7 +707,10 @@ std::unique_ptr<MaxApp::Run> MaxApp::start_run(const std::string& prompt, const 
         }
         if (r->first_at.load() < 0) r->first_at = monotonic_seconds();
         Prepared p;
-        if (r->confirmed.load()) p = prepare(sentence);  // a speculative run prepares nothing until confirmed
+        if (r->confirmed.load()) {  // a speculative run prepares nothing until confirmed
+          p = take_prefetch(*r, sentence);  // fetched ahead while its message was still being written
+          if (!p) p = prepare(sentence);
+        }
         {
           std::lock_guard lk(turn_mu_);
           r->model_spoke = true;
@@ -573,6 +720,7 @@ std::unique_ptr<MaxApp::Run> MaxApp::start_run(const std::string& prompt, const 
       });
       std::lock_guard lk(turn_mu_);
       r->result_failed = res.failed;
+      r->timing = res.timing;
     } catch (const std::exception& e) {
       log_error("app", "turn failed: {}", e.what());
       std::lock_guard lk(turn_mu_);
@@ -640,11 +788,13 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     run_owner = std::move(spec_);
     log_debug("app", "speculative turn confirmed");
     run_owner->confirmed = true;
+    run_owner->confirmed_at = monotonic_seconds();
     // Audio is prepared once the continuation window closes (it would be wasted if the owner goes on).
   } else {
     cancel_spec();
     if (continue_grace_s_ > 0 && continuation) brain_->hold_tools();
-    run_owner = start_run(take_superseded() + note + text, key, true);
+    run_owner = start_run(take_superseded() + local_context_ + note + text, key, true);
+    run_owner->confirmed_at = monotonic_seconds();
   }
   Run& R = *run_owner;
   // Continuation window: from now until Max starts to speak (or the first tool goes through) the microphone stays open.  If the
@@ -821,6 +971,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     }
     if (!item->filler) spoken.push_back(item->sentence);
     if (R.first_at.load() >= 0) tm->mark("model_first", R.first_at.load());
+    tm->note("say_start");
     interruption = say_model(item->sentence, item->prepared);
     if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
       // A cough, a stray word: not a request.  The cut sentence is dropped and Max goes on with the next one.
@@ -856,9 +1007,27 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     if (R.producer.joinable()) R.producer.join();
   }
   tm->mark("done");
+  local_context_.clear();  // the model has been told what the local intents did (a turn cancelled for a continuation keeps it)
+  discard_prefetch(R);
   {
     const std::string s = tm->summary();
     if (!s.empty()) log_info("app", "turn timing ms: {}", s);
+    {
+      std::lock_guard lk(turn_mu_);
+      const auto& bt = R.timing;
+      if (R.started_at >= 0) tm->note("ask_called", R.started_at);
+      if (R.confirmed_at >= 0) tm->note("confirmed", R.confirmed_at);
+      if (bt.started_at >= 0) {
+        tm->note("sent", bt.started_at + std::max(0.0, bt.query_sent) / 1000.0);
+        if (bt.first_event >= 0) tm->note("cli_first_event", bt.started_at + bt.first_event / 1000.0);
+        if (bt.first_text >= 0) tm->note("first_text", bt.started_at + bt.first_text / 1000.0);
+        if (bt.first_raw >= 0) tm->note("sentence_raw", bt.started_at + bt.first_raw / 1000.0);
+        if (bt.msg_stop >= 0) tm->note("msg_stop", bt.started_at + bt.msg_stop / 1000.0);
+        if (bt.done >= 0) tm->note("brain_done", bt.started_at + bt.done / 1000.0);
+      }
+    }
+    const std::string o = tm->offsets();
+    if (!o.empty()) log_debug("app", "turn marks ms from speech end: {}", o);
   }
   {
     size_t chars = 0;

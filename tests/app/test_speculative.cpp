@@ -137,3 +137,44 @@ TEST_CASE("speculative: early_think_ms = 0 switches it off (the ears are never a
   CHECK(r.brain->tools_denied == 0);
   CHECK_FALSE(static_cast<bool>(r.ears->on_early));
 }
+
+// ------------------------------------------------------------------------------------------ speculative synthesis (spec_tts)
+
+TEST_CASE("spec_tts: audio fetched ahead is the audio played for the confirmed sentence; audio fetched for a dropped sentence is discarded") {
+  Rig r;
+  r.voice->fetch_ahead = true;
+  r.brain->offer_provisional = true;
+  r.brain->dropped = {"Opening it now."};  // narration before a tool call: offered while its message is open, then dropped
+  r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Done."}; };
+  r.ears->wakes = {"open youtube"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.voice->texts().size() == 1; }));
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  CHECK(r.voice->texts() == std::vector<std::string>{"Done."});  // the narration is never spoken
+  std::lock_guard lk(r.voice->mu);
+  CHECK(r.voice->prepared_texts == std::vector<std::string>{"Opening it now.", "Done."});  // each fetched once, ahead of time
+  CHECK(r.voice->discarded_texts == std::vector<std::string>{"Opening it now."});
+  CHECK(r.voice->played_prepared == std::vector<std::string>{"Done."});  // the sentence that came is played from what was fetched
+}
+
+TEST_CASE("spec_tts: a speculative turn fetches nothing ahead until it is confirmed") {
+  Rig r;
+  r.voice->fetch_ahead = true;
+  r.brain->offer_provisional = true;
+  r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Why did the chicken cross the road?"}; };
+  r.ears->wakes = {"tell me a joke"};
+  r.ears->early_scripts = {"tell me a joke"};
+  r.ears->early_gap_ms = 400;  // the owner is still "inside" the silence window
+  r.start();
+  REQUIRE(wait_until([&] { return r.brain->asked_copy().size() == 1; }));
+  sleep_ms(150);
+  {
+    std::lock_guard lk(r.voice->mu);
+    CHECK(r.voice->prepared_texts.empty());  // speculative: nothing prepared, and (like before) nothing spoken
+  }
+  CHECK(r.voice->texts().empty());
+  REQUIRE(wait_until([&] { return r.voice->texts().size() == 1; }));
+  std::lock_guard lk(r.voice->mu);
+  CHECK(r.voice->prepared_texts == std::vector<std::string>{"Why did the chicken cross the road?"});  // once confirmed
+  CHECK(r.voice->played_prepared.size() == 1);
+}

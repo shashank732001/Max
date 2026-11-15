@@ -301,28 +301,28 @@ TEST_CASE("tts: stock phrases are cached under the Python key, reloaded without 
   max::tts::TtsSettings s = max::tts::TtsSettings::from_config(max::config_defaults());
   s.cache_dir = td.path;
   const auto expected_texts = s.stock_texts;
-  CHECK(expected_texts.size() == 14);  // 5 ack + 4 progress + 4 closing + Okay.
+  CHECK(expected_texts.size() == 20);  // 5 ack + 4 progress + 4 closing + 6 confirmations + Okay.
   {
     Rig r("KEY", s);
     r.tp->script = [&](const HttpRequest& req) {
       const auto text = max::Json::parse(req.body)["text"].get<std::string>();
       return ok_stream(ramp(500 + text.size() * 10), {777});
     };
-    CHECK(r.voice->prepare_stock() == 14);
-    CHECK(r.transport->count() == 14);
+    CHECK(r.voice->prepare_stock() == 20);
+    CHECK(r.transport->count() == 20);
     for (const auto& t : expected_texts) CHECK(fs::exists(td.path / fs::path(max::widen(max::tts::stock_file_name(s, t)))));
     r.voice->say("Yeah?");  // from the cache: no request
-    CHECK(r.transport->count() == 14);
+    CHECK(r.transport->count() == 20);
     CHECK(all_samples(r.outs.list().back()) == ramp(500 + 5 * 10));
     r.voice->say("What the owner said, or a model reply.");  // not a stock phrase: requested, never stored
-    CHECK(r.transport->count() == 15);
+    CHECK(r.transport->count() == 21);
     size_t files = 0;
     for (auto& e : fs::directory_iterator(td.path)) files += e.path().extension() == ".pcm";
-    CHECK(files == 14);
+    CHECK(files == 20);
   }
   {
     Rig r("KEY", s);  // new session: everything comes from disk
-    CHECK(r.voice->prepare_stock() == 14);
+    CHECK(r.voice->prepare_stock() == 20);
     CHECK(r.transport->count() == 0);
   }
   {
@@ -331,13 +331,13 @@ TEST_CASE("tts: stock phrases are cached under the Python key, reloaded without 
     other.voice_id = "another-voice";
     Rig r("KEY", other);
     r.tp->script = [&](const HttpRequest&) { return ok_stream(ramp(400), {400}); };
-    CHECK(r.voice->prepare_stock() == 14);
+    CHECK(r.voice->prepare_stock() == 20);
     size_t files = 0;
     for (auto& e : fs::directory_iterator(td.path)) {
       ++files;
       CHECK(e.path().filename().string().starts_with(max::tts::stock_prefix(other) + "_"));
     }
-    CHECK(files == 14);
+    CHECK(files == 20);
   }
 }
 
@@ -352,7 +352,7 @@ TEST_CASE("tts: a failed stock synthesis is skipped, not fatal") {
     return sc;
   };
   CHECK(r.voice->prepare_stock() == 0);
-  CHECK(r.transport->count() == 14);
+  CHECK(r.transport->count() == 20);
 }
 
 TEST_CASE("tts: a cache directory written by the Python Voice is read as is") {
@@ -362,6 +362,9 @@ TEST_CASE("tts: a cache directory written by the Python Voice is read as is") {
   for (auto& f : meta["files"]) fs::copy_file(fixture / "py_cache" / f.get<std::string>(), td.path / f.get<std::string>());
   max::tts::TtsSettings s = max::tts::TtsSettings::from_config(max::config_defaults());
   s.cache_dir = td.path;
+  // the phrases the Python version cached (Max has since added confirmations such as "Done."; those are not in the fixture)
+  s.stock_texts.clear();
+  for (auto& [text, name] : meta["by_text"].items()) s.stock_texts.push_back(text);
   Rig r("KEY", s);
   CHECK(r.voice->prepare_stock() == meta["count"].get<int>());
   CHECK(r.transport->count() == 0);

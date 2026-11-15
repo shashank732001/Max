@@ -1,7 +1,7 @@
 # max_app_tests: unit tests of maxears and maxapp (state machine with fakes, GateAuthorizer against the fake CLI,
 # setup prompts, build switch).  The maxears test sources come from tests/ears (MAX_EARS_TEST_SOURCES).
 add_executable(max_app_tests
-  test_main.cpp test_commands.cpp test_app.cpp test_speculative.cpp test_continuation.cpp test_gate_authorizer.cpp test_setup.cpp test_wiring.cpp test_remember.cpp
+  test_main.cpp test_commands.cpp test_local_intents.cpp test_app.cpp test_speculative.cpp test_continuation.cpp test_gate_authorizer.cpp test_setup.cpp test_wiring.cpp test_remember.cpp
   ${MAX_EARS_TEST_SOURCES})
 max_target(max_app_tests)
 add_dependencies(max_app_tests max_fake_claude)

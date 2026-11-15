@@ -21,6 +21,10 @@ std::optional<std::filesystem::path> find_moonshine_dir(const std::filesystem::p
 /// Drop bracketed noise tags ("[BLANK_AUDIO]", "*sigh*") and repetition loops; collapse whitespace.
 std::string clean_moonshine_text(std::string_view text);
 
+/// Fix the product and site names Moonshine reliably mis-hears ("getthub.com", "spatifi"): measured on the SAPI evaluation set
+/// (tools/make_eval_wavs.ps1), whole words only.  Everything else is left alone.
+std::string fix_known_mishearings(std::string_view text);
+
 class MoonshineTranscriber {
  public:
   MoonshineTranscriber(const std::filesystem::path& models_dir, std::string_view size = "base", int num_threads = 4);

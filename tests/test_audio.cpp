@@ -289,6 +289,63 @@ TEST_CASE("segmenter: the early point fires once per pause, before the utterance
   CHECK(fired_late == 0);
 }
 
+TEST_CASE("segmenter: set_close_ms shortens the closing silence of the open utterance, until speech resumes or the utterance ends") {
+  SegmenterConfig c;  // silence_ms 500
+  c.min_speech_ms = 250;
+  {
+    Segmenter seg(energy_vad, c);
+    run(seg, frames_of(0.3, 0.8));
+    run(seg, frames_of(0, 0.2));
+    seg.set_close_ms(300);
+    auto out = run(seg, frames_of(0, 0.2));  // 0.4 s of silence in all: closed already (it would need 0.5 s)
+    REQUIRE(out.size() == 1);
+    CHECK(seg.last_silence_s < 0.45);
+    // the next utterance is back to the configured time
+    CHECK(run(seg, cat({frames_of(0.3, 0.8), frames_of(0, 0.4)})).empty());
+  }
+  {
+    Segmenter seg(energy_vad, c);
+    run(seg, frames_of(0.3, 0.8));
+    seg.set_close_ms(300);
+    CHECK(run(seg, cat({frames_of(0.3, 0.3), frames_of(0, 0.4)})).empty());  // speech resumed: 0.4 s no longer closes it
+    CHECK(run(seg, frames_of(0, 0.2)).size() == 1);
+  }
+}
+
+TEST_CASE("segmenter: last_unchanged_since_snapshot says whether only silence followed the last snapshot") {
+  SegmenterConfig c;
+  {
+    Segmenter seg(energy_vad, c);
+    run(seg, cat({frames_of(0.3, 0.8), frames_of(0, 0.3)}));
+    CHECK_FALSE(seg.snapshot().empty());
+    CHECK(run(seg, frames_of(0, 0.5)).size() == 1);
+    CHECK(seg.last_unchanged_since_snapshot);
+  }
+  {
+    Segmenter seg(energy_vad, c);
+    run(seg, cat({frames_of(0.3, 0.8), frames_of(0, 0.3)}));
+    seg.snapshot();
+    CHECK(run(seg, cat({frames_of(0.3, 0.4), frames_of(0, 0.6)})).size() == 1);  // the owner went on
+    CHECK_FALSE(seg.last_unchanged_since_snapshot);
+  }
+  {
+    Segmenter seg(energy_vad, c);  // no snapshot at all
+    CHECK(run(seg, cat({frames_of(0.3, 0.8), frames_of(0, 0.6)})).size() == 1);
+    CHECK_FALSE(seg.last_unchanged_since_snapshot);
+  }
+}
+
+TEST_CASE("stt: fix_known_mishearings repairs GitHub and Spotify and nothing else") {
+  CHECK(fix_known_mishearings("Max, go to getthub.com") == "Max, go to GitHub.com");
+  CHECK(fix_known_mishearings("play some jazz on spatifi") == "play some jazz on Spotify");
+  CHECK(fix_known_mishearings("Opens patifi.") == "Opens Spotify.");
+  CHECK(fix_known_mishearings("go to getup.com") == "go to github.com");
+  CHECK(fix_known_mishearings("go to getthup.com") == "go to GitHub.com");
+  CHECK(fix_known_mishearings("get up at seven") == "get up at seven");
+  CHECK(fix_known_mishearings("open Spotify and getting patient") == "open Spotify and getting patient");
+  CHECK(fix_known_mishearings("") == "");
+}
+
 // ------------------------------------------------------------------------------------------ Silero + Moonshine
 
 namespace {

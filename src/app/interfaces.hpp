@@ -25,6 +25,8 @@ class IVoice {
   virtual void say(const std::string& text, Prepared prepared = nullptr) = 0;
   /// Start fetching `text` while another sentence plays (null = nothing to prefetch).
   virtual Prepared prepare(const std::string&) { return nullptr; }
+  /// Abandon a prepared fetch that will not be played (cancels the network request).
+  virtual void discard(const Prepared&) {}
   /// Cut playback at once (any thread).
   virtual void stop() = 0;
   /// Short tone; throws std::invalid_argument for an unknown kind.
@@ -51,6 +53,10 @@ class IBrain {
   virtual void deny_held_tools() {}
   /// Counter of tool requests that went on to the risk gate (compare two readings: did anything run since?).
   virtual int tool_requests() { return 0; }
+  /// Sentences that are complete in the stream but not yet known to be part of the final answer (a tool call may still follow
+  /// in their message): `sentence` for each, `cancel` when they are dropped.  Only for fetching audio early; never speak from it.
+  /// Both empty = off.
+  virtual void set_provisional(std::function<void(const std::string&)>, std::function<void()>) {}
 };
 
 /// The slice of Memory the app uses.

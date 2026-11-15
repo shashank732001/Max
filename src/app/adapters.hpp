@@ -32,6 +32,7 @@ class VoiceAdapter final : public IVoice {
   explicit VoiceAdapter(std::shared_ptr<tts::Voice> v) : v_(std::move(v)) {}
   void say(const std::string& text, Prepared prepared) override;
   Prepared prepare(const std::string& text) override;
+  void discard(const Prepared& p) override { v_->discard(std::static_pointer_cast<tts::Voice::Prefetch>(p)); }
   void stop() override { v_->stop(); }
   void chime(const std::string& kind) override { v_->chime(kind); }
   bargein::EchoReference* reference() override { return &v_->reference(); }
@@ -55,6 +56,9 @@ class BrainAdapter final : public IBrain {
   void release_tools() override { b_->release_tools(); }
   void deny_held_tools() override { b_->deny_held_tools(); }
   int tool_requests() override { return b_->tool_requests(); }
+  void set_provisional(std::function<void(const std::string&)> s, std::function<void()> c) override {
+    b_->set_provisional(std::move(s), std::move(c));
+  }
   brain::Brain& brain() { return *b_; }
 
  private:

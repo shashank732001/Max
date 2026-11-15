@@ -86,6 +86,7 @@ BrainConfig BrainConfig::from_config(const json& cfg) {
   str("standard_model", c.standard_model);
   str("deep_model", c.deep_model);
   if (b.contains("auto_model") && b["auto_model"].is_boolean()) c.auto_model = b["auto_model"].get<bool>();
+  if (b.contains("warm_models") && b["warm_models"].is_boolean()) c.warm_models = b["warm_models"].get<bool>();
   str("effort", c.effort);
   str("thinking", c.thinking);
   // config_defaults() still carries the legacy effort "low" (pinned by a parity test), so in auto mode "low" means "not set":
@@ -102,6 +103,8 @@ BrainConfig BrainConfig::from_config(const json& cfg) {
   c.speak_progress = false;  // the app's default; [app] speak_progress = true brings the old behaviour back
   if (cfg.contains("app") && cfg["app"].is_object() && cfg["app"].contains("speak_progress") && cfg["app"]["speak_progress"].is_boolean())
     c.speak_progress = cfg["app"]["speak_progress"].get<bool>();
+  if (cfg.contains("app") && cfg["app"].is_object() && cfg["app"].contains("spec_tts") && cfg["app"]["spec_tts"].is_boolean())
+    c.spec_tts = cfg["app"]["spec_tts"].get<bool>();
   if (b.contains("require_subscription") && b["require_subscription"].is_boolean()) c.require_subscription = b["require_subscription"];
   if (b.contains("tools") && b["tools"].is_array()) {
     c.tools.clear();
@@ -226,6 +229,9 @@ struct Brain::Turn {
   std::string cur_block, msg_text;
   std::vector<std::string> held;  // speak_progress = false: sentences of the current message, spoken only if it is the last one
   bool msg_tool = false;          // the current message contains a tool call
+  int prov_count = 0;             // sentences of the current message already handed out as provisional (spec_tts)
+  bool has_first_raw = false;     // timing only: the first complete sentence appeared in the stream
+  Clock::time_point first_raw{};
   ReplyContext reply;             // what the final message is judged against (condense_reply)
   bool failed() const {
     return !error_kind.empty() || (error_status && *error_status != 0) || !error_text.empty() || max_turns;
@@ -358,7 +364,33 @@ std::string Brain::model_for(Tier t) const {
 std::string Brain::model_for_start() const {
   if (!cfg_.auto_model) return cfg_.model;
   std::scoped_lock lk(tier_mu_);
-  return current_model_.empty() ? cfg_.standard_model : current_model_;  // a reconnect keeps the model the conversation was on
+  // A reconnect keeps the model the conversation was on; a fresh session starts on the light tier (most requests are light, and a
+  // first-turn model switch costs hundreds of milliseconds).
+  if (!current_model_.empty()) return current_model_;
+  return cfg_.light_model.empty() || !cfg_.warm_models ? cfg_.standard_model : cfg_.light_model;
+}
+
+// Touch every tier once, off the hot path, and end on the light one.  The first set_model to a model the session has not used yet
+// was measured at 550-620 ms; later switches to it 6 ms.  Holds the turn lock; a request that arrives sets warm_abort_ and waits
+// at most for the switch in flight.
+void Brain::warm_models() {
+  std::scoped_lock turn_lock(turn_mu_);
+  std::shared_ptr<ClaudeSession> s = session();
+  if (!s) return;
+  for (const std::string& m : {cfg_.standard_model, cfg_.deep_model, cfg_.light_model}) {
+    if (warm_abort_.load() || m.empty()) break;
+    {
+      std::scoped_lock tl(tier_mu_);
+      if (current_model_ == m) continue;
+    }
+    const auto t = Clock::now();
+    if (!s->set_model(m, 10.0)) break;
+    {
+      std::scoped_lock tl(tier_mu_);
+      current_model_ = m;
+    }
+    log_debug("brain", "model warm-up: switched to {} in {:.0f} ms", m, ms_since(t));
+  }
 }
 
 std::string Brain::current_model() const {
@@ -413,16 +445,28 @@ void Brain::start() {
   } catch (const ConnectionLost& e) {
     throw BrainError(kMsgReconnectFailed, e.what());
   }
+  if (cfg_.auto_model && cfg_.warm_models && !warm_thread_.joinable()) {
+    warm_abort_ = false;
+    warm_thread_ = std::thread([this] {
+      try {
+        warm_models();
+      } catch (const std::exception&) {
+        log_debug("brain", "model warm-up stopped");
+      }
+    });
+  }
 }
 
 void Brain::close() {
+  warm_abort_ = true;
   interrupt();
   std::shared_ptr<ClaudeSession> s;
   {
     std::scoped_lock lk(mu_);
     s.swap(session_);
   }
-  if (s) s->close();
+  if (s) s->close();  // also fails a warm-up switch still waiting for its answer
+  if (warm_thread_.joinable() && warm_thread_.get_id() != std::this_thread::get_id()) warm_thread_.join();
 }
 
 void Brain::interrupt() {
@@ -478,8 +522,32 @@ static bool truthy(const json& j, const char* key) {
 // it is known that no tool call follows in the same message (message end), and are dropped when one does.
 std::vector<std::string> Brain::handle(const json& msg, Turn& turn, SentenceStream& splitter) {
   std::vector<std::string> out = handle_raw(msg, turn, splitter);
+  if (!out.empty() && !turn.has_first_raw) {
+    turn.has_first_raw = true;
+    turn.first_raw = Clock::now();
+  }
   if (cfg_.speak_progress) return out;
   turn.held.insert(turn.held.end(), out.begin(), out.end());
+  if (cfg_.spec_tts && !out.empty()) {
+    // The first sentences of a message are spoken whatever follows (condense_reply only ever cuts after them), unless a tool call
+    // turns out to be in this very message.  So their audio may be fetched now, played only once the message is known to be final.
+    const ReplyContext& rc = turn.reply;
+    const int limit = rc.quick ? 2 : (rc.used_tools && !rc.owner_asked_content) ? 1 : 3;
+    std::function<void(const std::string&)> cb;
+    {
+      std::scoped_lock lk(prov_mu_);
+      cb = prov_sentence_;
+    }
+    for (const std::string& s : out) {
+      if (!cb || turn.prov_count >= limit) break;
+      if (is_gate_imitation(s)) continue;
+      ++turn.prov_count;
+      try {
+        cb(s);
+      } catch (const std::exception&) {
+      }
+    }
+  }
   const std::string type = msg.value("type", std::string());
   enum class Act { None, Drop, Release } act = Act::None;
   auto is_tool_block = [](const std::string& bt) { return bt == "tool_use" || bt == "server_tool_use" || bt == "mcp_tool_use"; };
@@ -488,6 +556,7 @@ std::vector<std::string> Brain::handle(const json& msg, Turn& turn, SentenceStre
     const std::string et = event.value("type", std::string());
     if (et == "message_start") {
       turn.msg_tool = false;
+      turn.prov_count = 0;
     } else if (et == "content_block_start") {
       const json block = event.contains("content_block") && event["content_block"].is_object() ? event["content_block"] : json::object();
       if (is_tool_block(block.value("type", std::string()))) {
@@ -513,6 +582,20 @@ std::vector<std::string> Brain::handle(const json& msg, Turn& turn, SentenceStre
   }
   if (act == Act::Drop) {
     turn.held.clear();
+    if (turn.prov_count > 0) {
+      turn.prov_count = 0;
+      std::function<void()> cancel;
+      {
+        std::scoped_lock lk(prov_mu_);
+        cancel = prov_cancel_;
+      }
+      if (cancel) {
+        try {
+          cancel();
+        } catch (const std::exception&) {
+        }
+      }
+    }
     return {};
   }
   if (act == Act::Release) {
@@ -689,15 +772,18 @@ void Brain::run_turn(const std::string& text, const std::string& want_model, Tur
       same = current_model_ == want_model;
     }
     if (!same) {
+      const auto ts = Clock::now();
       if (s->set_model(want_model, 10.0)) {
         std::scoped_lock tl(tier_mu_);
         current_model_ = want_model;
       } else {
         log_warn("brain", "model switch failed; the turn runs on the previous model");
       }
+      timing.switch_ms = ms_since(ts);
     }
   }
   const auto t0 = Clock::now();
+  timing.started_at = monotonic_seconds();
   s->discard_events();
   s->send_user(decorate(text));
   timing.query_sent = ms_since(t0);
@@ -734,7 +820,18 @@ void Brain::run_turn(const std::string& text, const std::string& want_model, Tur
     }
     if (timing.first_event < 0) timing.first_event = ms_since(t0);
     log_debug("brain", "event {} {}", ev.value("type", std::string()), ev.value("subtype", std::string()));
+    if (timing.msg_stop < 0 && ev.value("type", std::string()) == "stream_event" && ev.contains("event") && ev["event"].is_object()) {
+      const json& e = ev["event"];
+      const std::string et = e.value("type", std::string());
+      if (et == "content_block_delta" && timing.first_text < 0 && e.contains("delta") && e["delta"].is_object() &&
+          e["delta"].value("type", std::string()) == "text_delta" && !truthy(ev, "parent_tool_use_id"))
+        timing.first_text = ms_since(t0);
+      else if (et == "message_stop" && !truthy(ev, "parent_tool_use_id"))
+        timing.msg_stop = ms_since(t0);
+    }
     deliver(handle(ev, turn, splitter));
+    if (turn.has_first_raw && timing.first_raw < 0)
+      timing.first_raw = std::chrono::duration<double, std::milli>(turn.first_raw - t0).count();
     if (cue_pending_.exchange(false)) speakable_and_speak("One moment.", turn, cb, timing);
     if (ev.value("type", std::string()) == "result") break;
   }
@@ -744,6 +841,7 @@ void Brain::run_turn(const std::string& text, const std::string& want_model, Tur
 }
 
 TurnResult Brain::ask(const std::string& text_in, const SentenceCallback& on_sentence) {
+  warm_abort_ = true;  // a request outranks the model warm-up
   std::scoped_lock turn_lock(turn_mu_);
   TurnResult result;
   const std::string text = trim(text_in);
@@ -892,6 +990,8 @@ TurnResult Brain::ask(const std::string& text_in, const SentenceCallback& on_sen
            result.timing.query_sent, result.timing.first_event, result.timing.first_sentence, result.timing.done);
   log_info("brain", "turn answered by model={} tier={} escalations={}", result.model.empty() ? "?" : result.model,
            result.tier.empty() ? "-" : result.tier, result.escalations);
+  log_debug("brain", "brain marks ms: switch={:.0f} first_text={:.0f} first_sentence_raw={:.0f} message_stop={:.0f}", result.timing.switch_ms,
+            result.timing.first_text, result.timing.first_raw, result.timing.msg_stop);
   if (turn_report_) {
     try {
       turn_report_(std::format("[turn] model={} tier={} escalations={} first_sentence={:.0f} ms done={:.0f} ms",

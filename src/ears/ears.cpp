@@ -28,6 +28,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
                      ? stt["single_pass"].get<bool>()
                      : (d_.single_pass ? *d_.single_pass : d_.wake_stt == d_.command_stt);
   dangling_wait_s_ = wake.value("dangling_wait_ms", kDanglingWaitS * 1000.0) / 1000.0;
+  complete_silence_ms_ = wake.value("complete_silence_ms", complete_silence_ms_);
   {
     const Json app = section(cfg, "app");
     if (app.contains("early_think_ms") && app["early_think_ms"].is_number()) segmenter_.set_early_ms(app["early_think_ms"].get<double>());
@@ -79,7 +80,7 @@ std::string Ears::wait_for_wake() {
     early_mode_ = 0;
     if (!audio) continue;
     note_capture();
-    const std::string text = transcribe(*d_.wake_stt, *audio);
+    const std::string text = transcribe_final(*d_.wake_stt, *audio);
     log_debug("ears", "wake pass heard {} characters", text.size());
     wake::WakeMatch match = matcher_.match(text);
     if (!match.matched) continue;
@@ -121,7 +122,7 @@ std::optional<std::string> Ears::listen(double timeout_s) {
   early_mode_ = 0;
   if (!audio) return std::nullopt;
   note_capture();
-  std::string text = transcribe(*d_.command_stt, *audio);
+  std::string text = transcribe_final(*d_.command_stt, *audio);
   extend_dangling(*audio, text);
   {
     std::lock_guard lk(timing_mu_);
@@ -172,31 +173,59 @@ void Ears::set_on_early(std::function<void(const std::string&)> fn) {
   on_early_ = std::move(fn);
 }
 
+void Ears::set_early_veto(std::function<bool(const std::string&)> fn) {
+  std::lock_guard lk(early_mu_);
+  early_veto_ = std::move(fn);
+}
+
+std::string Ears::transcribe_final(ITranscriber& t, const Audio& a) {
+  if (early_stt_ == &t && segmenter_.last_unchanged_since_snapshot) {
+    log_debug("ears", "final transcript taken from the pause decode (no speech since)");
+    early_stt_ = nullptr;
+    return std::move(early_raw_);
+  }
+  early_stt_ = nullptr;
+  return transcribe(t, a);
+}
+
 // A pause of early_think_ms inside an utterance that is not closed yet: transcribe what was said so far and hand it to the
 // app, which may start thinking about it.  Nothing here decides anything: the utterance is still open, and the final
 // transcript (later) is what counts.
 void Ears::maybe_early() {
   if (early_mode_ == 0 || !segmenter_.early_due()) return;
   std::function<void(const std::string&)> cb;
+  std::function<bool(const std::string&)> veto;
   {
     std::lock_guard lk(early_mu_);
     cb = on_early_;
+    veto = early_veto_;
   }
   if (!cb) return;
   try {
     const Audio audio = segmenter_.snapshot();
+    ITranscriber& stt = early_mode_ == 1 ? *d_.wake_stt : *d_.command_stt;
+    // Kept: if only silence follows, this is also the transcript of the closed utterance (no second decode).
+    early_raw_ = transcribe(stt, audio);
+    early_stt_ = &stt;
     std::string text;
     if (early_mode_ == 1) {
-      wake::WakeMatch m = matcher_.match(transcribe(*d_.wake_stt, audio));
+      wake::WakeMatch m = matcher_.match(early_raw_);
       if (!m.matched) return;
       text = m.remainder;
     } else {
-      text = transcribe(*d_.command_stt, audio);
+      text = early_raw_;
     }
     const auto a = text.find_first_not_of(" \t\r\n");
     if (a == std::string::npos) return;
     text = text.substr(a, text.find_last_not_of(" \t\r\n") - a + 1);
     if (wake::ends_with_dangling_word(text)) return;  // mid-phrase: wait for the rest
+    // A request that looks finished need not wait out the whole closing silence.  A wrong cut is recoverable: the continuation watch
+    // restarts the turn if the owner goes on, and no tool runs / nothing is said until its grace has passed.  Requests that act at once
+    // (local actions) keep the normal time.
+    if (complete_silence_ms_ > 0 && wake::utterance_completeness(text) == wake::Completeness::Complete && !(veto && veto(text))) {
+      segmenter_.set_close_ms(complete_silence_ms_);
+      adaptive_cut_ = true;
+    }
     cb(text);
   } catch (const std::exception& e) {
     log_debug("ears", "early transcript failed: {}", e.what());
@@ -530,7 +559,7 @@ void Ears::note_capture() {
   }
   track_owner_level();
   if (on_capture_) {
-    d_.mic->mute_for(kAckMuteS);
+    d_.mic->mute_for(adaptive_cut_ ? kAckMuteShortS : kAckMuteS);  // an early cut: the owner may well go on, keep their first word
     try {
       on_capture_();
     } catch (const std::exception& e) {
@@ -583,6 +612,8 @@ wake::WakeMatch Ears::extend_wake(Audio audio, wake::WakeMatch match) {
 }
 
 std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> timeout_s) {
+  adaptive_cut_ = false;
+  early_stt_ = nullptr;
   const auto deadline = timeout_s ? std::optional<double>(now_s() + *timeout_s) : std::nullopt;
   for (;;) {
     if (closed_.load()) throw EarsClosed("ears closed");

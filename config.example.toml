@@ -21,7 +21,7 @@
 
 [wake]
 # aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac",
-#            "a max", "amax", "hey mask", "okay mask"]   # the last four: how Moonshine mishears "Hey Max" in a noisy room ("a max" only at the very start)
+#            "a max", "amax", "hey mask", "okay mask", "a mask", "paymax", "kmax"]   # the last seven: how Moonshine mishears "Hey Max" in a noisy room ("a max" only at the very start)
 #                              # greeting + name phrases (fuzzy).  Replacing this list also turns the bare-name forms below off
 # names = ["max", "maxx", "maks"]   # spellings that call him on their own: "Max, open Chrome", "Max?", "what time is it, Max?"
 #                              # (set to [] to require "hey max").  "Mac", "Marks", "Matt" are not in the list: they only
@@ -35,6 +35,9 @@
 # vad_neg_threshold = 0.35     # default: vad_threshold - 0.15 (silence below this)
 # start_frames = 3             # consecutive speech frames that open an utterance
 # silence_ms = 500.0           # trailing silence that closes an utterance (was 700; lower = faster, risks cutting a pause)
+# complete_silence_ms = 300.0 # adaptive end of utterance: once the pause decode ([app] early_think_ms) shows a request that looks finished
+#                              # (a question, a command form, a yes/no), the utterance closes after this much silence instead of silence_ms.
+#                              # Never for requests that act at once (local actions).  0 = always wait silence_ms
 # short_silence_ms = 900.0     # an utterance with less than short_utterance_ms of speech (just "Hey Max") waits this long
 # short_utterance_ms = 1000.0
 # preroll_ms = 300.0           # audio kept from before speech started
@@ -123,6 +126,7 @@ summarize_timeout_s = 90.0
 max_turns = 30                     # max model/tool round trips per request
 effort = "medium"                  # low | medium | high | max ("" = SDK default); applies to every tier.  With auto_model = true, "low" counts as unset and runs medium
 thinking = "disabled"              # disabled | adaptive ("" = SDK default)
+warm_models = true                 # auto_model: start on the light model and touch every tier once in the background, so the first request and the first switch to a stronger model do not pay for it (~0.6 s each)
 require_subscription = true        # refuse to run if Claude would bill an API key instead of your subscription
 gate_timeout_s = 300.0             # how long the risk gate may wait for a spoken confirmation
 # Built-in tools Max may use.  Every call is still checked by the risk gate.  Task/Agent and any
@@ -161,9 +165,14 @@ barge_in = true            # you can talk over Max (he stops, listens without th
                            # stop words: stop, wait, hold on, Max stop).  Uses the echo canceller ([audio] echo_aec) when the loopback runs.
 ack_chime = true           # with chimes = true: short tick as soon as your sentence is captured
 log_turn_chars = 120       # max characters of each exchange stored in memory
+local_intents = true         # the time, date and day of the week, opening a well-known app or site ("open Calculator", "open YouTube"), volume up/down/mute and
+                           # pause/resume/next/previous are answered or done at once, with no model call.  Only exact phrasings count; anything else goes to the
+                           # model.  Actions go through the same risk gate (and audit log) as a model tool call.  false = everything goes to the model
+spec_tts = true            # fetch the audio of the first sentences of an answer while the model is still finishing its message (played only once it is
+                           # known that no tool call follows, so narration before a tool call is still never spoken).  ElevenLabs voice only
 speak_progress = false     # false = only the final message of a request is spoken (a short "Done."); text Claude writes between
                            # tool calls is dropped.  true = speak those too (the old, chatty behaviour)
-early_think_ms = 350       # speculative thinking: after this pause inside your sentence Max starts thinking about what he has
+early_think_ms = 250       # speculative thinking: after this pause inside your sentence Max starts thinking about what he has
                            # heard so far, while still listening.  If you keep talking he drops it and thinks again on the whole
                            # sentence; nothing runs, is spoken or remembered until you have finished.  0 = off
 continue_grace_ms = 600    # a long pause inside your sentence can close it early.  Until Max starts to answer (or an action goes

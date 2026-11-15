@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "app/interfaces.hpp"
+#include "app/local_intents.hpp"
 #include "app/timing.hpp"
 #include "core/config.hpp"
 
@@ -31,8 +32,20 @@ struct Interruption {
   std::vector<std::string> spoken;
 };
 
+/// What a local intent's tool call came to: `allowed` = the risk gate let it through (false = denied, `text` says why), `ok` = the tool
+/// succeeded.  The host runs the same authorizer and the same tool registry a model tool call goes through.
+struct LocalToolResult {
+  bool allowed = false;
+  bool ok = false;
+  std::string text;
+};
+
 struct AppOptions {
   bool text_mode = false;
+  /// Runs a desktop tool for a local intent (tool name without the "mcp__max__" prefix) through the risk gate.  Empty = no computer
+  /// control: local action intents are then left to the model (the time and date answers need no tool).
+  std::function<LocalToolResult(const std::string& tool, const nlohmann::ordered_json& input)> local_tool;
+  std::function<LocalClock()> local_clock;         // default: the system clock
   std::function<void(const std::string&)> status;  // "[idle]" lines; default: stdout; set to a no-op for a GUI
   std::function<void(const std::string&)> notify;  // user-visible notes; default: stdout
   StateFn on_state;                                // observer; never allowed to break the app
@@ -89,6 +102,9 @@ class MaxApp {
   /// utterance); if nothing follows, the same short acknowledgement as for a call from idle.
   std::optional<std::string> after_bare_name();
   void local(const std::string& action);
+  /// A request that needs no model (the time, opening a well-known app, the volume ...): handled here, through the risk gate for
+  /// actions.  False = not one (or the action failed): the model gets the request.  `outcome` = the owner talked over the reply.
+  bool local_intent_turn(const std::string& text, std::optional<Interruption>& outcome);
   /// One attempt of turn(); `continuation` (when not null) receives what the owner added if the attempt was cancelled for it.
   std::optional<Interruption> turn_once(const std::string& text, const std::string& note, std::string* continuation);
   std::optional<Interruption> say_model(const std::string& sentence, const Prepared& prepared);
@@ -117,6 +133,8 @@ class MaxApp {
   std::string take_superseded();
   std::shared_ptr<TurnTimer> timer() const;
   Prepared prepare(const std::string& sentence);
+  void discard_prefetch(Run& run);                                    // audio fetched ahead of a sentence that was dropped
+  Prepared take_prefetch(Run& run, const std::string& sentence);      // the audio fetched ahead for `sentence`, if any
 
   Json cfg_, acfg_;
   std::shared_ptr<IEars> ears_;
@@ -155,6 +173,8 @@ class MaxApp {
   std::unique_ptr<Run> spec_;   // the speculative turn in flight (app thread only)
   double continue_grace_s_ = 0;  // [app] continue_grace_ms: tools stay held this long after the utterance closes; 0 = off
   std::atomic<bool> cont_flag_{false};  // the ears heard the owner start talking again (watch thread)
+  bool local_intents_ = true;    // [app] local_intents
+  std::string local_context_;    // what local intents did since the model last ran (prefixed to its next prompt, then cleared)
   std::mutex ack_mu_;
   std::thread ack_thread_;
 };

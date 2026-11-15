@@ -810,6 +810,7 @@ TEST_CASE("brain: auto_model starts on the standard model and the router switche
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
+  cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
   f.set(cat(cat(cat(handshake(), json::array({expect("control_request:set_model", "sm"), set_model_ok("sm"), expect("user"), sys_init()})),
                  stream_text({"It is noon."})),
             json::array({result_ok()})));
@@ -834,6 +835,7 @@ TEST_CASE("brain: think_harder switches the running turn up, says One moment, an
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
+  cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
   auto mcp_call = [](const std::string& id, json args) {
     return send({{"type", "control_request"}, {"request_id", id},
                  {"request", {{"subtype", "mcp_message"}, {"server_name", "max"},
@@ -871,6 +873,7 @@ TEST_CASE("brain: think_harder outside a turn or to a bad level does nothing") {
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
+  cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
   Brain b(cfg, deny_all(), nullptr);
   CHECK(b.escalate("deep").is_error);
   CHECK(b.escalate("light").is_error);
@@ -882,6 +885,7 @@ TEST_CASE("brain: a quick-answer request is capped at two sentences, adds a note
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
+  cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
   cfg.speak_progress = false;
   f.set(cat(cat(cat(handshake(), json::array({expect("control_request:set_model", "sm"), set_model_ok("sm"), expect("user"), sys_init()})),
                  stream_message("One. Two. Three. Four.", false)),
@@ -902,6 +906,7 @@ TEST_CASE("brain: think_harder is refused during a quick-answer turn") {
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
+  cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
   const json call = send({{"type", "control_request"}, {"request_id", "m1"},
                           {"request", {{"subtype", "mcp_message"}, {"server_name", "max"},
                                        {"message", {{"jsonrpc", "2.0"}, {"id", 7}, {"method", "tools/call"},
@@ -928,6 +933,7 @@ TEST_CASE("brain: auto_model appends a one-line length reminder to the request: 
     Fake f;
     BrainConfig cfg = f.config();
     cfg.auto_model = true;
+    cfg.warm_models = false;  // the scripted CLI expects exactly the set_model requests each test lists
     f.set(cat(cat(cat(handshake(), json::array({expect("control_request:set_model", "sm"), set_model_ok("sm"), expect("user"), sys_init()})),
                    stream_text({"Fine."})),
               json::array({result_ok()})));
@@ -956,4 +962,86 @@ TEST_CASE("brain: [brain] auto_model keys, tier models and effort come from the 
   CHECK(c.effort == "low");
   CHECK(c.model == "claude-sonnet-5-5");
   CHECK(BrainConfig::from_config(nlohmann::json::object()).auto_model);
+}
+
+// ------------------------------------------------------------------------------------------ latency: warm-up and provisional sentences
+
+TEST_CASE("brain: a fresh auto_model session starts on the light model, warms every tier once, and the first light turn needs no switch") {
+  Fake f;
+  BrainConfig cfg = f.config();
+  cfg.auto_model = true;  // warm_models is on by default
+  json steps = handshake();
+  for (const char* v : {"s1", "s2", "s3"})
+    for (const auto& st : json::array({expect("control_request:set_model", v), set_model_ok(v)})) steps.push_back(st);
+  f.set(cat(cat(cat(steps, json::array({expect("user"), sys_init()})), stream_text({"It is noon."})), json::array({result_ok()})));
+  Brain b(cfg, deny_all(), nullptr);
+  b.start();
+  const auto args = b.build_args(std::nullopt);
+  REQUIRE(std::find(args.begin(), args.end(), "--model") != args.end());
+  CHECK(*(std::find(args.begin(), args.end(), "--model") + 1) == "claude-haiku-5-5");
+  for (int i = 0; i < 400 && set_model_requests(f).size() < 3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(set_model_requests(f) == std::vector<std::string>{"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"});
+  for (int i = 0; i < 100 && b.current_model() != "claude-haiku-5-5"; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  TurnResult r;
+  const auto s = ask_all(b, "what time is it", &r);  // light: already on the light model
+  CHECK(s == std::vector<std::string>{"It is noon."});
+  CHECK(r.tier == "light");
+  CHECK(r.timing.switch_ms < 0);  // no set_model before the request
+  b.close();
+  CHECK(set_model_requests(f).size() == 3);
+}
+
+TEST_CASE("brain: warm_models = false keeps the old start (standard model, no warm-up requests)") {
+  Fake f;
+  BrainConfig cfg = f.config();
+  cfg.auto_model = true;
+  cfg.warm_models = false;
+  f.set(cat(handshake(), json::array({expect("user"), sys_init()})));
+  Brain b(cfg, deny_all(), nullptr);
+  b.start();
+  const auto args = b.build_args(std::nullopt);
+  CHECK(*(std::find(args.begin(), args.end(), "--model") + 1) == "claude-sonnet-5-5");
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  CHECK(set_model_requests(f).empty());
+  b.close();
+}
+
+TEST_CASE("brain: provisional sentences are offered while the message is still open, cancelled when a tool call follows, and the final answer is unchanged") {
+  for (const bool tool : {false, true}) {
+    Fake f;
+    BrainConfig cfg = f.config();
+    cfg.speak_progress = false;
+    cfg.spec_tts = true;
+    json steps = cat(cat(handshake(), json::array({expect("user"), sys_init()})), stream_message("Opening it now.", tool));
+    if (tool) steps = cat(steps, stream_message("Done.", false));
+    f.set(cat(steps, json::array({result_ok()})));
+    Brain b(cfg, deny_all(), nullptr);
+    std::mutex mu;
+    std::vector<std::string> provisional;
+    int cancels = 0;
+    b.set_provisional([&](const std::string& s) { std::lock_guard lk(mu); provisional.push_back(s); },
+                      [&] { std::lock_guard lk(mu); ++cancels; });
+    TurnResult r;
+    const auto said = ask_all(b, "open it", &r);
+    std::lock_guard lk(mu);
+    CAPTURE(tool);
+    REQUIRE_FALSE(provisional.empty());
+    CHECK(provisional.front() == "Opening it now.");  // known as soon as the sentence is complete
+    CHECK(cancels == (tool ? 1 : 0));                  // a tool call in the same message: the sentence is never spoken
+    CHECK(said == (tool ? std::vector<std::string>{"Done."} : std::vector<std::string>{"Opening it now."}));
+    if (tool) CHECK(provisional.size() == 2);  // the final message's "Done." is offered too, and spoken
+  }
+}
+
+TEST_CASE("brain: spec_tts = false never offers provisional sentences") {
+  Fake f;
+  BrainConfig cfg = f.config();
+  cfg.speak_progress = false;
+  cfg.spec_tts = false;
+  f.set(cat(cat(cat(handshake(), json::array({expect("user"), sys_init()})), stream_message("Fine.", false)), json::array({result_ok()})));
+  Brain b(cfg, deny_all(), nullptr);
+  int calls = 0;
+  b.set_provisional([&](const std::string&) { ++calls; }, [&] { ++calls; });
+  CHECK(ask_all(b, "hi") == std::vector<std::string>{"Fine."});
+  CHECK(calls == 0);
 }

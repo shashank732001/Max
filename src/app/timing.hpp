@@ -1,5 +1,6 @@
 // maxapp: per-turn latency marks (port of timing.py).  Monotonic timestamps only: no transcript text goes through here.
 #pragma once
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <string>
@@ -45,6 +46,31 @@ class TurnTimer {
     if (known.size() >= 2) out.emplace_back("total", (known.back().second - known.front().second) * 1000.0);
     return out;
   }
+  /// An extra, unordered mark (first call wins), for the offsets() line only; `at` < 0 = now.
+  void note(const std::string& name, double at = -1.0) {
+    std::lock_guard lk(mu_);
+    extras_.emplace(name, at < 0 ? monotonic_seconds() : at);
+  }
+  /// Every mark (the stages and the notes) in time order, as "name=+ms" from speech_end (or the earliest mark).
+  std::string offsets() const {
+    std::vector<std::pair<double, std::string>> all;
+    double base_for_offsets_ = 0;
+    {
+      std::lock_guard lk(mu_);
+      for (const auto& [k, v] : marks_) all.emplace_back(v, k);
+      for (const auto& [k, v] : extras_) all.emplace_back(v, k);
+      if (all.empty()) return {};
+      std::sort(all.begin(), all.end());
+      if (auto it = marks_.find("speech_end"); it != marks_.end()) base_for_offsets_ = it->second;
+      else base_for_offsets_ = all.front().first;
+    }
+    std::string s;
+    for (const auto& [t, k] : all) {
+      if (!s.empty()) s += ' ';
+      s += k + "=" + std::to_string(static_cast<long long>((t - base_for_offsets_) * 1000.0 + ((t - base_for_offsets_) < 0 ? -0.5 : 0.5)));
+    }
+    return s;
+  }
   std::string summary() const {
     std::string s;
     for (const auto& [label, ms] : deltas_ms()) {
@@ -56,7 +82,7 @@ class TurnTimer {
 
  private:
   mutable std::mutex mu_;
-  std::map<std::string, double> marks_;
+  std::map<std::string, double> marks_, extras_;
 };
 
 }  // namespace max::app

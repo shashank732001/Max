@@ -109,7 +109,7 @@ class MicStream {
  public:
   using Clock = std::function<double()>;
   /// `source` may be null (frames are then only pushed with push(), as in tests).
-  explicit MicStream(std::unique_ptr<IFrameSource> source, size_t max_frames = 400, double guard_ms = 250.0, Clock clock = {});
+  explicit MicStream(std::unique_ptr<IFrameSource> source, size_t max_frames = 400, double guard_ms = 120.0, Clock clock = {});
   ~MicStream();
   MicStream(const MicStream&) = delete;
   MicStream& operator=(const MicStream&) = delete;
@@ -133,6 +133,11 @@ class MicStream {
   void flush();
   bool paused() const { return paused_.load(); }
   uint64_t dropped_frames() const { return dropped_.load(); }
+  /// Frames waiting to be read.
+  size_t queued_frames() const {
+    std::lock_guard lk(mu_);
+    return queue_.size();
+  }
   void pause();
   void resume();
   /// Open the mic while Max speaks (barge-in): flush, no resume guard, frames queue as usual.  The loopback gate is
@@ -168,7 +173,9 @@ class MicStream {
   std::atomic<uint64_t> dropped_{0};
   std::atomic<bool> started_{false};
   std::atomic<bool> stop_{false};
-  std::mutex mu_;
+  mutable std::mutex mu_;
+  size_t muted_loud_ = 0;      // loud frames dropped inside a mute window since the last accepted frame (reader thread only)
+  double muted_peak_ = 0;
   std::mutex stop_mu_;  // stop() runs from the app thread (shutdown) and from request_stop() at the same time: one joins, the other waits
   std::condition_variable cv_;
   std::deque<Frame> queue_;

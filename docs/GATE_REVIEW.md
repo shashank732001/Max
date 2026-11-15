@@ -183,3 +183,14 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
    (Replaces the discard part of item 5.)
 10. **"or Python" strip** (`gate_authorizer.cpp user_text`): rewrites only the gate's exact fixed wording ("Max's own program files or Python")
     instead of every " or Python" in the spoken text, so a model-chosen path or name like `x or Python.txt` is read out as it is.
+11. **`[gate] block_mode = "ask"`** (`PolicyContext::block_ask`, default false in the library; `make_policy_context` sets it to true unless the
+    profile says `block_mode = "deny"`). Incident: a DENY (`DESKTOP-MAX`, typing into Max's own window that had focus) made the model announce that its
+    tools were blocked. With the flag on, `RiskGate::decide` turns a DENY verdict into the strongest confirmation (REPEAT: two random words, no
+    grant is remembered) with the preface "I flagged this as risky, and I may have misheard you: <summary>. To go ahead, repeat: <words>."
+    Rules that stay DENY: `P-VAULT`, `P-CRED`, `P-BROWSER`, `SH-CRED`, `GLOB-SECRET` (Max's secret material, saved-credential extraction) and the
+    fail-closed `GATE-ERR`. `DESKTOP-MAX` becomes a silent tool error ("the window in front is Max's own window; focus the target app first"), not a
+    question: it is a focus mistake the model can fix itself. Former DENYs that now ask: `P-SELF`, `P-ROOTDEL`, `OBF-HIDDEN`, `OBF-DISGUISED`. Divergence: the
+    Python gate DENYs all of these; the parity corpus runs with the flag off (0 mismatches).
+    **Messages** (`gate_authorizer.cpp model_text`, all modes): the model-facing denial / decline / timeout texts are rewritten to say that only
+    THIS action was not carried out and nothing else is blocked (the gate library keeps the Python texts for the parity corpus). The gate keeps no
+    strike, lockout or persistent taint across requests (`begin_turn` clears taint; grants are per exact call, 120 s, and never issued for these).

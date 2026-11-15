@@ -10,7 +10,10 @@
 # input_device = ""            # "" = default microphone; otherwise a device index or name fragment
 # output_device = ""           # speakers/headphones for chimes and speech (tts.output_device wins)
 # queue_frames = 400           # mic frames buffered (32 ms each) before the oldest are dropped
-# resume_guard_ms = 250        # mic ignores audio this long after Max stops speaking (own-voice tail)
+# resume_guard_ms = 120        # mic ignores audio this long after Max stops speaking (own-voice tail; was 250: a "Max" said right after his reply lost its
+#                              # first half).  The echo gate / canceller already covers his own voice; the log says "mic: N loud frames ... mute window" when audio was lost
+# ack_mute_ms = 150            # mic ignores audio this long after your sentence was captured (the "I heard you" tick; was 350)
+# ack_mute_short_ms = 100      # the same after an early cut ([wake] complete_silence_ms; was 200)
 # echo_cancel = "auto"         # keeps the laptop's own sound (Max's voice) out of the mic.  auto = Windows' echo canceller only
 #                              # when Windows accepts the speakers as its reference, otherwise the plain mic + the loopback gate;
 #                              # system = Windows' communications stream (may colour your voice) ; gate = loopback gate only; off = nothing
@@ -43,6 +46,18 @@
 # preroll_ms = 300.0           # audio kept from before speech started
 # max_utterance_s = 20.0
 # min_speech_ms = 250.0        # shorter bursts (clicks, coughs) are discarded
+# idle_vad_threshold = 0.38    # while Max waits for his name (and only then) a gentler voice detector applies: a lone, normally spoken "Max" is
+# idle_vad_neg_threshold = 0.23  # 250-400 ms of voice and often peaks under vad_threshold.  Default: idle_vad_threshold - 0.15
+# idle_start_frames = 2        # frames (32 ms) that open an utterance while waiting for the wake word
+# idle_min_speech_ms = 140.0   # shorter bursts are dropped while waiting (such a short burst is only decoded when little audio is queued, and ticks only if it was the wake word)
+#                              # Set the four idle_* values to the vad_threshold / vad_neg_threshold / start_frames / min_speech_ms values to get the old behaviour
+# condition_short_clips = true # a quiet short clip (speech <= 1 s) is lifted to a normal level before the wake decode
+# condition_max_gain_db = 20.0 # ... by at most this much, and never when the clip is as quiet as room noise (peak below -50 dBFS)
+# short_aliases = ["amex", "amx", "mats", "mets"]   # what Moonshine says for a lone "Max" (measured with synthetic voices; add "mac" or "marks" here
+#                              # if your own log shows "wake: heard ... "Mac"" for a "Max" you said: they cost false wakes on the word itself).  Only counts when the whole utterance is a short clip (<= short_max_ms of speech) of at most short_max_words words,
+#                              # all in this list.  Longer sentences keep the strict rules ("at max volume", "Max Payne", "set a max of 5").  [] = off
+# short_max_ms = 1200.0
+# short_max_words = 2
 
 [stt]
 # engine = "moonshine"         # "moonshine" (sherpa-onnx, ~0.1-0.4 s per utterance, scales with length) or "whisper"
@@ -139,6 +154,7 @@ tools = [
 [gate]
 profile = "relaxed"                # "relaxed" (default if absent): Max acts on his own; only deletions and sending ask you.  "strict": the old, cautious rules
 allow_security_changes = false     # false = turning off the firewall, antivirus or UAC, or adding accounts, needs one spoken yes; true = no question
+block_mode = "ask"                 # "ask" (default): an action the gate would refuse is instead put to you aloud (Max says he flagged it and may have misheard, and you repeat two random words to go ahead).  "deny": refuse outright.  Max's own secrets (vault files, unlock.dpapi, ask.token) and saved-credential extraction are always refused
 extra_confirm_tools = []           # tool names that always need a spoken yes (this can only tighten the policy)
 require_console_for_repeat = false # true = the most dangerous actions also need Enter in this console
 

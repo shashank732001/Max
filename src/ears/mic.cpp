@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 
 #include "audio/resampler.hpp"
@@ -80,7 +81,7 @@ std::unique_ptr<MicStream> MicStream::from_config(const Json& cfg, std::unique_p
   Json a = section(cfg, "audio");
   std::string device = a.value("input_device", std::string());
   size_t frames = static_cast<size_t>(a.value("queue_frames", 400));
-  double guard = a.value("resume_guard_ms", 250.0);
+  double guard = a.value("resume_guard_ms", 120.0);
   bool bad = false;
   const EchoMode mode = parse_echo_mode(a.value("echo_cancel", std::string("auto")), &bad);
   if (bad) log_warn("ears", "[audio] echo_cancel is not auto, system, gate or off; using auto");
@@ -171,7 +172,22 @@ void MicStream::run() {
 
 void MicStream::feed(const float* frame, double ts) {
   const double now = clock_();
-  if (paused_.load() || now < ignore_until_.load()) return;
+  if (paused_.load()) return;
+  if (now < ignore_until_.load()) {
+    // A word spoken inside a mute window is lost: say so once the window is over (loud = above -30 dBFS).
+    float pk = 0;
+    for (size_t i = 0; i < kFrame; ++i) pk = std::max(pk, std::fabs(frame[i]));
+    if (pk > 0.03f) {
+      ++muted_loud_;
+      muted_peak_ = std::max(muted_peak_, static_cast<double>(pk));
+    }
+    return;
+  }
+  if (muted_loud_ > 0) {
+    log_info("ears", "mic: {} loud frames (peak {:.1f} dBFS) arrived inside a mute window and were ignored", muted_loud_, 20.0 * std::log10(muted_peak_ + 1e-9));
+    muted_loud_ = 0;
+    muted_peak_ = 0;
+  }
   Frame f;
   f.samples.assign(frame, frame + kFrame);
   // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_): then the adaptive echo

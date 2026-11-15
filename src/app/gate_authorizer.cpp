@@ -79,6 +79,9 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   c.extra_delete_shapes = true;  // node fs.rmSync / InvokeVerb("delete") / wmic delete ask too (the Python gate let them through)
   c.deny_audit_read = true;  // audit.log / max.log are Max's own records: the tools may not read them (the Python gate allowed it)
   c.deny_data_reach = true;  // wildcards / recursive Grep+Glob that reach audit.log, ask.token, unlock.dpapi, ... are refused like the literal path (C++ only)
+  // [gate] block_mode: "ask" (default; anything but "deny") turns former DENY verdicts into a spoken REPEAT confirmation, except
+  // Max's secret material and credential extraction; "deny" restores the hard refusals.
+  c.block_ask = !(g.contains("block_mode") && g["block_mode"].is_string() && g["block_mode"].get<std::string>() == "deny");
   c.allow_security_changes = g.contains("allow_security_changes") && g["allow_security_changes"].is_boolean() &&
                              g["allow_security_changes"].get<bool>();
   return c;
@@ -136,6 +139,32 @@ std::string user_text(std::string s) {
   static const std::string kOld = "Max's own program files or Python";
   static const std::string kNew = "Max's own program files";
   for (size_t at = s.find(kOld); at != std::string::npos; at = s.find(kOld, at + kNew.size())) s.replace(at, kOld.size(), kNew);
+  static const std::string kBlocked = "It's blocked for safety.";
+  static const std::string kOnly = "Only that one action is off the table; ask me anything else.";
+  for (size_t at = s.find(kBlocked); at != std::string::npos; at = s.find(kBlocked, at + kOnly.size())) s.replace(at, kBlocked.size(), kOnly);
+  return s;
+}
+
+/// What the MODEL is told when one action is not carried out.  The gate's fixed texts ("blocked ... cannot be performed even if
+/// the user asks", "do not retry or an equivalent") made the model announce that its tools were blocked and stop trying.  They
+/// are rewritten here (the gate library keeps the Python texts for the parity corpus) so that they say plainly that only THIS
+/// action was not carried out.
+std::string model_text(const std::string& s) {
+  auto starts = [&](const char* p) { return s.rfind(p, 0) == 0; };
+  static const char kTail[] = " Nothing else is blocked and no tool is disabled: other actions, searches and a corrected retry are fine, "
+                              "and the next request starts clean. Never tell the owner your tools are blocked.";
+  if (starts("This action is blocked by Max's security policy"))
+    return std::string("This one action was not carried out: it is refused by Max's security policy (it touches Max's own secrets or "
+                       "saved credentials).") + kTail + " Tell the owner briefly what was refused and carry on.";
+  if (starts("The user declined this action.")) {
+    const size_t said = s.find(" The user said:");
+    return std::string("The owner declined this one action, so it was not carried out. Do not repeat this same action unless they ask "
+                       "again.") + kTail + (said == std::string::npos ? std::string() : s.substr(said));
+  }
+  if (starts("No confirmation was received; the action was not performed."))
+    return std::string("No confirmation was heard, so this one action was not carried out.") + kTail;
+  if (starts("The security check failed, so the action was not performed."))
+    return std::string("The security check failed for this one action, so it was not carried out.") + kTail;
   return s;
 }
 
@@ -238,13 +267,13 @@ brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, cons
     auto [allowed, message] = run_gate(tool_name, input);
     brain::AuthDecision d;
     d.allow = allowed;
-    if (!allowed) d.message = message.empty() ? brain::kMsgGateDenied : user_text(message);
+    if (!allowed) d.message = message.empty() ? brain::kMsgGateDenied : model_text(user_text(message));
     if (allowed && ui_acting && (ui.kind == UiCheckResult::Kind::Send || ui.kind == UiCheckResult::Kind::Delete)) {
       auto [ok, why] = gate_->confirm_custom(tool_name, input, ui_prompt_summary(tool_name, ui),
                                              ui.kind == UiCheckResult::Kind::Send ? "UI-SEND" : "UI-DELETE");
       if (!ok) {
         d.allow = false;
-        d.message = why.empty() ? brain::kMsgGateDenied : user_text(why);
+        d.message = why.empty() ? brain::kMsgGateDenied : model_text(user_text(why));
       }
     }
     return d;

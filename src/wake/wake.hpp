@@ -11,7 +11,10 @@ namespace max::wake {
 extern const std::vector<std::string> kDefaultAliases;
 extern const std::vector<std::string> kDefaultNames;
 extern const std::vector<std::string> kDefaultStrictAliases;  // noisy-room mis-hearings of "Hey Max", exact match only
+extern const std::vector<std::string> kDefaultShortAliases;  // lone-word mis-hearings of "Max"; only for a short idle clip
 inline constexpr double kDefaultThreshold = 88.0;
+inline constexpr double kDefaultShortMaxMs = 1200.0;
+inline constexpr int kDefaultShortMaxWords = 2;
 inline constexpr int kDefaultMaxLeadWords = 1;
 inline constexpr int kDefaultTrailingMaxWords = 8;
 
@@ -20,6 +23,11 @@ struct WakeMatch {
   std::string remainder;  // UTF-8
   int words = 0;
   bool trailing = false;
+  // Diagnostics (WakeMatcher::match fills them): the best fuzzy score of any greeting / name window, the alias it was against, and how a
+  // match was made ("alias", "strict alias", "name", "trailing name", "short alias").
+  double best_score = 0;
+  std::string best_alias;
+  std::string via;
 };
 
 struct WakeMatcher {
@@ -29,10 +37,19 @@ struct WakeMatcher {
   std::vector<std::string> names = kDefaultNames;
   int trailing_max_words = kDefaultTrailingMaxWords;
   std::vector<std::string> strict_aliases = kDefaultStrictAliases;
+  std::vector<std::string> short_aliases = kDefaultShortAliases;  // single words; [] = off
+  double short_max_ms = kDefaultShortMaxMs;
+  int short_max_words = kDefaultShortMaxWords;
 
   /// From the config's [wake] section (same rules as WakeMatcher.from_config in Python).
   static WakeMatcher from_config(const nlohmann::json& cfg);
+  /// The plain matcher (the Python behaviour, pinned by the exported corpus).
   WakeMatch match(std::string_view transcript) const;
+  /// What the ears use: also drops a repeated name ("Max, Max" / "Hey Max Max" is one call, the remainder is what follows), and with
+  /// the length of the speech (seconds) of the clip the transcript came from: a short clip (<= short_max_ms) of at most
+  /// short_max_words words that are all short_aliases ("mac", "marks", ...) is a bare "Max" the transcriber misheard.  speech_s <= 0 =
+  /// unknown: no short rule.  Longer sentences keep the strict rules ("at max volume", "Max Payne" stay rejected).
+  WakeMatch match(std::string_view transcript, double speech_s) const;
 };
 
 /// Lowercase, drop punctuation/apostrophes, collapse whitespace.

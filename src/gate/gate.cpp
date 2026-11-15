@@ -10,6 +10,10 @@ namespace max::gate {
 namespace {
 constexpr double kGrantSeconds = 120.0;
 constexpr size_t kMaxGrants = 16;
+// C++ only (block_mode = ask): typing / keys while Max's own window is in front.  Plain tool error; says that only this call failed.
+constexpr const char* MSG_OWN_WINDOW =
+    "Not sent: the window in front is Max's own window, so nothing was typed or pressed. Only this call failed and no tool is blocked. "
+    "Bring the app you mean to the front with desktop_focus_window (or desktop_open_app), then try again.";
 
 Json strs(const std::vector<std::string>& v) { Json a = Json::array(); for (const auto& s : v) a.push_back(s); return a; }
 
@@ -177,6 +181,24 @@ std::pair<bool, std::string> RiskGate::decide(const Verdict& v, double started, 
   record["profile"] = relaxed ? "relaxed" : "strict";
   if (relaxed) record["tainted"] = state_.tainted;
   if (v.decision == Decision::Allow) return finish(record, started, tool, inp, true, "allowed", "", false);
+  if (v.decision == Decision::Deny && ctx_.block_ask) {
+    bool kept = false, own_window = false;
+    for (const auto& rule : v.rules) {
+      if (rule == "P-VAULT" || rule == "P-CRED" || rule == "P-BROWSER" || rule == "SH-CRED" || rule == "GLOB-SECRET" || rule == "GATE-ERR") kept = true;
+      if (rule == "DESKTOP-MAX") own_window = true;
+    }
+    if (!kept && own_window) {  // a focus mistake, not a risk: no question, no speech; the model fixes the focus itself
+      record["note"] = "own window: focus the target app first";
+      return finish(record, started, tool, inp, false, "denied", MSG_OWN_WINDOW, false);
+    }
+    if (!kept) {  // block_mode = ask: the former DENY becomes the strongest confirmation; nothing is remembered (no grant)
+      Verdict asked = v;
+      asked.decision = Decision::Repeat;
+      record["decision"] = decision_name(asked.decision);
+      record["was"] = "DENY";
+      return ask(asked, record, started, tool, inp, std::string(), relaxed && state_.tainted, /*grant=*/false, /*flagged=*/true);
+    }
+  }
   if (v.decision == Decision::Deny) {
     announce_deny(v);
     return finish(record, started, tool, inp, false, "denied", MSG_DENY, false);
@@ -239,14 +261,15 @@ std::tuple<std::string, std::optional<std::string>, std::string> RiskGate::dialo
 }
 
 std::pair<bool, std::string> RiskGate::ask(const Verdict& v, Json record, double started, const std::string& tool, const Json& inp, const std::string& key,
-                                           bool tainted, bool grant) {
+                                           bool tainted, bool grant, bool flagged) {
   bool repeat = v.decision == Decision::Repeat;
   std::string challenge = repeat ? pick_challenge() : "";
   const std::string& summary = v.spoken_summary;
   std::optional<std::string> reply;
   std::string outcome = "declined", message = MSG_DECLINED;
   std::string lead = tainted ? "After reading outside content, Max wants to" : "I'm about to";
-  std::string prompt = repeat ? "Security check. " + lead + " " + summary + ". This can't be undone. To confirm, say: " + challenge + "."
+  std::string prompt = flagged ? "I flagged this as risky, and I may have misheard you: " + summary + ". To go ahead, repeat: " + challenge + "."
+               : repeat ? "Security check. " + lead + " " + summary + ". This can't be undone. To confirm, say: " + challenge + "."
                               : "Security check. " + lead + " " + summary + ". Yes or no?";
   try {
     try {

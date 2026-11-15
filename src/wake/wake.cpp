@@ -20,6 +20,11 @@ const std::vector<std::string> kDefaultAliases = {"hey max", "hay max", "hey mac
 // otherwise also catch "at max" ("at max volume") and "okay mask" would catch "okay mas".
 const std::vector<std::string> kDefaultStrictAliases = {"a max", "amax", "hey mask", "okay mask", "a mask", "paymax", "kmax"};
 const std::vector<std::string> kDefaultNames = {"max", "maxx", "maks"};
+// Measured on the synthetic bare-"Max" set (tools/make_wake_wavs.ps1, max_wake_bench): what Moonshine says instead of "Max" when it
+// misses, and that nobody says alone in a room.
+// Rejected: mac (never came out of "Max" in the synthetic set, but 17 of 18 clips of the word "Mac" did: +1.4% false wakes), next, thanks,
+// match, mask, marks, matt, yes, amen: common words or names, which come out of ordinary single words as often as out of "Max".
+const std::vector<std::string> kDefaultShortAliases = {"amex", "amx", "mats", "mets"};
 
 namespace {
 
@@ -97,6 +102,7 @@ struct M {
   std::wstring remainder;
   int words = 0;
   bool trailing = false;
+  const char* via = "";
 };
 
 std::wstring join_tokens(const std::vector<Token>& t, size_t a, size_t b) {
@@ -230,15 +236,24 @@ WakeMatch match_wake_detail(std::string_view transcript_utf8, const std::vector<
   std::vector<std::wstring> wnames;
   for (const auto& n : names) wnames.push_back(widen(n));
   M m = match_alias(transcript, tokens, aliases, threshold, max_lead_words);
-  if (!m.matched && !strict_aliases.empty()) m = match_alias(transcript, tokens, strict_aliases, 100.0, max_lead_words);
+  m.via = "alias";
+  if (!m.matched && !strict_aliases.empty()) {
+    m = match_alias(transcript, tokens, strict_aliases, 100.0, max_lead_words);
+    m.via = "strict alias";
+  }
   if (!m.matched && !names.empty()) {
     m = match_leading_name(transcript, tokens, wnames, max_lead_words);
-    if (!m.matched) m = match_trailing_name(transcript, tokens, wnames, trailing_max_words);
+    m.via = "name";
+    if (!m.matched) {
+      m = match_trailing_name(transcript, tokens, wnames, trailing_max_words);
+      m.via = "trailing name";
+    }
   }
   out.matched = m.matched;
   out.remainder = narrow(m.remainder);
   out.words = m.words;
   out.trailing = m.trailing;
+  if (m.matched) out.via = m.via;
   return out;
 }
 
@@ -312,11 +327,97 @@ WakeMatcher WakeMatcher::from_config(const nlohmann::json& cfg) {
   m.threshold = wake.value("threshold", kDefaultThreshold);
   m.max_lead_words = wake.value("max_lead_words", kDefaultMaxLeadWords);
   m.trailing_max_words = wake.value("trailing_max_words", kDefaultTrailingMaxWords);
+  if (wake.contains("short_aliases") && wake["short_aliases"].is_array()) {
+    m.short_aliases.clear();
+    for (const auto& a : wake["short_aliases"]) m.short_aliases.push_back(narrow(lower(widen(a.get<std::string>()))));
+  }
+  m.short_max_ms = wake.value("short_max_ms", kDefaultShortMaxMs);
+  m.short_max_words = wake.value("short_max_words", kDefaultShortMaxWords);
   return m;
 }
 
+namespace {
+// Best fuzzy score of any greeting / name window near the start (for the diagnostics line; not used to decide).
+void best_window_score(std::string_view transcript, const std::vector<std::string>& aliases, const std::vector<std::string>& names,
+                       int max_lead_words, double& score, std::string& alias) {
+  const auto tokens = tokenize(widen(transcript));
+  score = 0;
+  if (tokens.empty()) return;
+  const long last_start = std::min<long>(max_lead_words, static_cast<long>(tokens.size()) - 1);
+  for (long start = 0; start <= last_start; ++start) {
+    const size_t st = static_cast<size_t>(start);
+    for (const auto& a : aliases) {
+      const auto at = tokenize(widen(a));
+      if (at.empty() || st + at.size() > tokens.size()) continue;
+      std::wstring flat;
+      for (const auto& t : at) flat += t.tok;
+      const double sc = fuzzy_ratio(join_tokens(tokens, st, st + at.size()), flat);
+      if (sc > score) {
+        score = sc;
+        alias = a;
+      }
+    }
+    for (const auto& n : names) {
+      const double sc = fuzzy_ratio(tokens[st].tok, widen(n));
+      if (sc > score) {
+        score = sc;
+        alias = n;
+      }
+    }
+  }
+}
+}  // namespace
+
+// "Max, Max" / "Hey Max Max": the name said twice is one call, not a command that starts with "Max".
+void strip_repeated_names(std::string_view transcript, const std::vector<std::string>& names, WakeMatch& r) {
+  if (!r.matched || r.trailing || names.empty()) return;
+  const std::wstring t = widen(transcript);
+  const auto tokens = tokenize(t);
+  std::vector<std::wstring> wnames;
+  for (const auto& n : names) wnames.push_back(widen(n));
+  size_t idx = static_cast<size_t>(r.words);
+  bool stripped = false;
+  while (idx < tokens.size() && in_names(tokens[idx].tok, wnames) && !(idx + 1 < tokens.size() && kNotAddressedNext.count(tokens[idx + 1].tok))) {
+    ++idx;
+    stripped = true;
+  }
+  if (!stripped) return;
+  r.words = static_cast<int>(idx);
+  r.remainder = narrow(remainder_after(t, tokens[idx - 1].end));
+}
+
+// The plain matcher: exactly the Python behaviour (pinned by the exported corpus).
 WakeMatch WakeMatcher::match(std::string_view transcript) const {
-  return match_wake_detail(transcript, aliases, threshold, max_lead_words, names, trailing_max_words, strict_aliases);
+  WakeMatch r = match_wake_detail(transcript, aliases, threshold, max_lead_words, names, trailing_max_words, strict_aliases);
+  if (r.matched && r.via.empty()) r.via = "name";
+  best_window_score(transcript, aliases, names, max_lead_words, r.best_score, r.best_alias);
+  return r;
+}
+
+WakeMatch WakeMatcher::match(std::string_view transcript, double speech_s) const {
+  WakeMatch r = match(transcript);
+  strip_repeated_names(transcript, names, r);
+  if (!r.matched && !short_aliases.empty() && speech_s > 0 && speech_s * 1000.0 <= short_max_ms) {
+    const auto tokens = tokenize(widen(transcript));
+    if (!tokens.empty() && tokens.size() <= static_cast<size_t>(std::max(short_max_words, 0))) {
+      bool all = true;
+      for (const auto& t : tokens) {
+        bool in = false;
+        for (const auto& a : short_aliases)
+          if (widen(a) == t.tok) in = true;
+        if (!in) all = false;
+      }
+      if (all) {
+        r.matched = true;
+        r.remainder.clear();
+        r.words = static_cast<int>(tokens.size());
+        r.via = "short alias";
+        r.best_score = std::max(r.best_score, 100.0);
+        r.best_alias = narrow(tokens.front().tok);
+      }
+    }
+  }
+  return r;
 }
 
 }  // namespace max::wake

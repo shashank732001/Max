@@ -131,3 +131,61 @@ TEST_CASE("wake: more noisy-room mis-hearings of 'Hey Max' wake him, ordinary sp
   CHECK_FALSE(match_wake_detail("Please pay max attention to this").matched);
   CHECK_FALSE(match_wake_detail("At max volume it distorts").matched);
 }
+
+TEST_CASE("wake: 'Max, Max' and 'Hey Max Max' are one call; the second name is not a command") {
+  const WakeMatcher m;
+  for (const char* t : {"Max, Max", "max max", "Max! Max!", "Hey Max Max", "Hey Max, Max?"}) {
+    const auto r = m.match(t, -1.0);
+    INFO(t);
+    CHECK(r.matched);
+    CHECK(r.remainder.empty());
+  }
+  const auto r = m.match("Max, max, open Chrome", -1.0);
+  CHECK(r.matched);
+  CHECK(r.remainder == "open Chrome");
+  CHECK(m.match("Hey Max Max, what time is it", -1.0).remainder == "what time is it");
+  CHECK(m.match("Max, open Chrome", -1.0).remainder == "open Chrome");        // unchanged
+  CHECK(m.match("Max Payne is a game", -1.0).matched == false);               // unchanged
+  CHECK(m.match("Max Max Payne", -1.0).remainder == "Max Payne");             // the second Max belongs to the game
+  CHECK(m.match("Max, Max").remainder == "Max");                              // the plain matcher is the Python one
+}
+
+TEST_CASE("wake: a short clip of lone-word mis-hearings of 'Max' wakes him; sentences and longer clips do not") {
+  const WakeMatcher m;
+  // short clip (speech 0.3-1.2 s), one or two words, all of them known mis-hearings
+  for (const char* t : {"Mets", "mets.", "Amex", "Mats", "Mets mats", "Amx"}) {
+    const auto r = m.match(t, 0.35);
+    INFO(t);
+    CHECK(r.matched);
+    CHECK(r.via == "short alias");
+    CHECK(r.remainder.empty());
+  }
+  // without the clip length (or with a long clip) the strict rules stay
+  CHECK_FALSE(m.match("Mets").matched);
+  CHECK_FALSE(m.match("Mets", 0.0).matched);
+  CHECK_FALSE(m.match("Mets", 2.5).matched);
+  // words people say alone, and sentences
+  for (const char* t : {"Next", "Thanks", "Match", "Mask", "Marks", "Matt", "Yes", "Mac", "Mac and cheese", "at max volume", "my Mac is slow", "Max Payne",
+                        "set a max of 5", "Mets Mets Mets"}) {
+    INFO(t);
+    CHECK_FALSE(m.match(t, 0.4).matched);
+  }
+  // the real matches still say how they matched; the score is there for the log
+  const auto hey = m.match("Hey Max, open Chrome", 2.0);
+  CHECK(hey.matched);
+  CHECK(hey.via == "alias");
+  CHECK(hey.best_score == doctest::Approx(100.0));
+  CHECK(m.match("Max, open Chrome", 2.0).via == "name");
+  const auto near = m.match("Hey Maxim", 0.5);
+  CHECK_FALSE(near.matched);
+  CHECK(near.best_score > 80.0);
+  CHECK(near.best_alias == "hey max");
+  // configurable / switched off
+  nlohmann::json cfg = {{"wake", {{"short_aliases", nlohmann::json::array({"marks"})}, {"short_max_ms", 800}, {"short_max_words", 1}}}};
+  const auto custom = WakeMatcher::from_config(cfg);
+  CHECK(custom.match("Marks", 0.5).matched);
+  CHECK_FALSE(custom.match("Mac", 0.5).matched);
+  CHECK_FALSE(custom.match("Marks", 0.9).matched);
+  CHECK_FALSE(custom.match("Marks marks", 0.5).matched);
+  CHECK_FALSE(WakeMatcher::from_config({{"wake", {{"short_aliases", nlohmann::json::array()}}}}).match("Mets", 0.5).matched);
+}

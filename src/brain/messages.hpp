@@ -20,8 +20,8 @@ inline constexpr const char* kMsgApiKey =
     "Remove the API key from the environment and restart me.";
 inline constexpr const char* kMsgGeneric = "Sorry, something went wrong on my end. Check the log if it keeps happening.";
 inline constexpr const char* kMsgReconnectFailed = "I lost my connection to Claude and couldn't get it back. Try again in a moment.";
-inline constexpr const char* kMsgGateError = "Blocked: the safety check failed, so this action was not run.";
-inline constexpr const char* kMsgGateDenied = "Blocked by the safety system.";
+inline constexpr const char* kMsgGateError = "The safety check failed for this one action, so it was not run. Nothing else is blocked: other actions and a corrected retry are fine.";
+inline constexpr const char* kMsgGateDenied = "This one action was not carried out by the safety system. Nothing else is blocked: other actions and a corrected retry are fine.";
 
 /// An error whose `spoken` text is safe and friendly to say out loud.
 struct BrainError : std::runtime_error {

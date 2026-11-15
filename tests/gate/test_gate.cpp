@@ -470,3 +470,26 @@ TEST_CASE("a forward-slash working folder (a sibling of Max's folder) is judged 
   }
   CHECK(assess("Read", Json::object({{"file_path", "note.txt"}}), fwd).decision == assess("Read", Json::object({{"file_path", "note.txt"}}), back).decision);
 }
+
+TEST_CASE("block_ask is off by default: DENY stays DENY (parity) and nothing is asked; on, approval is for this call only") {
+  PolicyContext ctx;
+  ctx.home = R"(C:\Users\u)";
+  ctx.max_root = R"(C:\Users\u\max)";
+  ctx.cwd = ctx.home;
+  ctx.profile = "relaxed";
+  CHECK_FALSE(ctx.block_ask);
+  const Json w = Json::object({{"file_path", R"(C:\Users\u\max\max.exe)"}, {"content", "x"}});
+  Rig r;
+  r.answers = {std::string("falcon falcon")};
+  RiskGate g(r.cb, ctx);
+  CHECK_FALSE(g.authorize("Write", w).first);
+  CHECK(r.next == 0);
+  ctx.block_ask = true;
+  Rig r2;
+  int picks = 0;
+  r2.cb.choice = [&picks] { return std::string(picks++ % 2 == 0 ? "falcon" : "wizard"); };  // the challenge is "falcon wizard"
+  r2.answers = {std::string("falcon wizard")};
+  RiskGate g2(r2.cb, ctx);
+  CHECK(g2.authorize("Write", w).first);
+  CHECK(g2.grant_count() == 0);
+}

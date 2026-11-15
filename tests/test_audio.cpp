@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "audio/capture.hpp"
+#include "audio/clip.hpp"
 #include "audio/playback.hpp"
 #include "audio/resampler.hpp"
 #include "audio/ringbuffer.hpp"
@@ -485,4 +486,109 @@ TEST_CASE("capture: the communications stream is kept only when auto's render re
   autom.require_reference = true;
   CHECK(max::audio::keep_communications_stream(autom, true));
   CHECK_FALSE(max::audio::keep_communications_stream(autom, false));
+}
+
+namespace {
+// A voice detector that finds quiet speech only weakly: loud = 0.95, quiet (rms 0.01 .. 0.05) = 0.42, else 0.02.
+float weak_vad(const float* f) {
+  double s = 0;
+  for (size_t i = 0; i < kFrameSamples; ++i) s += static_cast<double>(f[i]) * f[i];
+  const double rms = std::sqrt(s / kFrameSamples);
+  return rms > 0.05 ? 0.95f : rms > 0.01 ? 0.42f : 0.02f;
+}
+}  // namespace
+
+TEST_CASE("segmenter: the idle profile (waiting for the wake word) opens on a quiet short word the command profile misses") {
+  const auto word = cat({frames_of(0, 1), frames_of(0.04, 0.2), frames_of(0, 2)});  // 0.2 s, VAD probability 0.42
+  {
+    Segmenter seg(weak_vad);  // command profile: threshold 0.5
+    CHECK(run(seg, word).empty());
+  }
+  {
+    Segmenter seg(weak_vad);
+    seg.hold_short = true;
+    auto out = run(seg, word);
+    REQUIRE(out.size() == 1);
+    const auto& st = seg.last_stats;
+    CHECK(st.kept);
+    CHECK(st.max_prob == doctest::Approx(0.42f));
+    CHECK(st.speech_ms >= 128);
+    CHECK(st.span_end > st.span_begin);
+    CHECK(st.peak_db < -20.0);
+    CHECK(st.peak_db > -40.0);
+  }
+  {
+    SegmenterConfig c;
+    c.idle_like_command();  // the old behaviour
+    Segmenter seg(weak_vad, c);
+    seg.hold_short = true;
+    CHECK(run(seg, word).empty());
+  }
+  {
+    // a 3-frame blip opens the idle profile (2 frames) but has too little speech (needs 4 frames = 140 ms): dropped, and counted
+    Segmenter seg(weak_vad);
+    seg.hold_short = true;
+    CHECK(run(seg, cat({frames_of(0, 1), frames_of(0.04, 0.1), frames_of(0, 2)})).empty());
+    CHECK(seg.discarded() == 1);
+    CHECK_FALSE(seg.last_stats.kept);
+  }
+  {
+    // sound that never opens anything is reported once
+    Segmenter seg(weak_vad);
+    seg.hold_short = true;
+    run(seg, cat({frames_of(0, 0.5), frames_of(0.04, 0.032), frames_of(0, 0.5)}));
+    CHECK(seg.take_unopened().frames == 1);
+    CHECK(seg.take_unopened().frames == 0);
+  }
+  auto cfg = nlohmann::json{{"wake", {{"idle_vad_threshold", 0.3}, {"idle_start_frames", 1}, {"idle_min_speech_ms", 64}}}};
+  const auto sc = SegmenterConfig::from_config(cfg);
+  CHECK(sc.idle_threshold == doctest::Approx(0.3));
+  CHECK(sc.idle_neg_threshold == doctest::Approx(0.15));
+  CHECK(sc.idle_start_frames == 1);
+  CHECK(sc.threshold == doctest::Approx(0.5));  // the command profile is untouched
+  CHECK(sc.min_speech_ms == doctest::Approx(250.0));
+}
+
+TEST_CASE("clip: a quiet short wake clip is lifted by a bounded gain; noise, loud and long clips are left alone") {
+  using max::audio::ClipConfig;
+  using max::audio::prepare_wake_clip;
+  auto clip_at = [](double peak, double seconds) {
+    std::vector<float> v(static_cast<size_t>(seconds * kSampleRate), 0.0f);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = static_cast<float>(peak * std::sin(2 * std::numbers::pi * 200 * static_cast<double>(i) / kSampleRate));
+    return v;
+  };
+  auto peak_of = [](const std::vector<float>& v) {
+    float p = 0;
+    for (float x : v) p = std::max(p, std::fabs(x));
+    return p;
+  };
+  const ClipConfig c;
+  {
+    const auto a = clip_at(0.01, 1.5);  // -40 dBFS, 0.3 s of it speech
+    auto w = prepare_wake_clip(a, 4800, 9600, c);
+    CHECK(w.conditioned);
+    CHECK(w.gain_db == doctest::Approx(20.0));  // bounded: -40 -> -20, not -3
+    CHECK(peak_of(w.samples) == doctest::Approx(0.1f).epsilon(0.02));
+    CHECK(w.samples.size() == a.size());  // nothing cropped, nothing padded
+    CHECK(w.speech_ms == doctest::Approx(300.0));
+  }
+  {
+    const auto a = clip_at(0.1, 1.5);  // -20 dBFS: lifted to -3 dBFS
+    auto w = prepare_wake_clip(a, 4800, 9600, c);
+    CHECK(w.gain_db == doctest::Approx(17.0).epsilon(0.02));
+  }
+  {
+    const auto a = clip_at(0.001, 1.5);  // -60 dBFS: room noise, never amplified
+    auto w = prepare_wake_clip(a, 4800, 9600, c);
+    CHECK_FALSE(w.conditioned);
+    CHECK(peak_of(w.samples) == doctest::Approx(0.001f));
+  }
+  {
+    CHECK_FALSE(prepare_wake_clip(clip_at(0.7, 1.5), 4800, 9600, c).conditioned);   // already loud
+    CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 4.0), 4800, 48000, c).conditioned);  // 2.7 s of speech: a sentence, not a name
+    CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 1.5), 0, 0, c).conditioned);         // no speech span known
+    ClipConfig off;
+    off.enabled = false;
+    CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 1.5), 4800, 9600, off).conditioned);
+  }
 }

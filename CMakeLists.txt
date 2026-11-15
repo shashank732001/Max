@@ -68,7 +68,7 @@ target_link_libraries(maxwake PUBLIC maxcore)
 
 add_library(maxaudio STATIC
   src/audio/resampler.cpp src/audio/wav.cpp src/audio/wasapi.cpp src/audio/capture.cpp src/audio/playback.cpp
-  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/stt.cpp)
+  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/clip.cpp src/audio/stt.cpp)
 max_target(maxaudio)
 target_include_directories(maxaudio SYSTEM PUBLIC ${ORT_DIR}/include ${SHERPA_DIR}/include)
 target_link_libraries(maxaudio PUBLIC maxcore maxwake ${ORT_DIR}/lib/onnxruntime.lib
@@ -93,6 +93,11 @@ max_target(max_stt_eval)
 target_link_libraries(max_stt_eval PRIVATE maxaudio)
 target_compile_definitions(max_stt_eval PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR}")
 
+add_executable(max_wake_bench src/apps/max_wake_bench.cpp)
+max_target(max_wake_bench)
+target_link_libraries(max_wake_bench PRIVATE maxaudio)
+target_compile_definitions(max_wake_bench PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR}" MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # ---------------------------------------------------------------- tests
 add_executable(max_tests
   tests/test_main.cpp tests/test_core.cpp tests/test_vault.cpp tests/test_wake.cpp tests/test_audio.cpp)
@@ -103,7 +108,7 @@ target_compile_definitions(max_tests PRIVATE
   MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}" MAXCPP_BUILD_DIR="${CMAKE_BINARY_DIR}" MAX_MODELS_DIR="${MAX_MODELS_DIR}")
 
 # Runtime DLLs next to the executables (copies of the pinned, hash-verified official binaries).
-foreach(tgt max_listen max_tests max_stt_eval)
+foreach(tgt max_listen max_tests max_stt_eval max_wake_bench)
   add_custom_command(TARGET ${tgt} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:${tgt}>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_DIR}/lib/sherpa-onnx-c-api.dll $<TARGET_FILE_DIR:${tgt}>)

@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "audio/clip.hpp"
 #include "audio/segmenter.hpp"
 #include "bargein/bargein.hpp"
 #include "core/config.hpp"
@@ -109,8 +110,9 @@ struct EarsDeps {
 
 /// Defaults of ears.py.
 inline constexpr double kShortWakeOnlyS = 2.1;
-inline constexpr double kAckMuteS = 0.35;
-inline constexpr double kAckMuteShortS = 0.2;  // after an adaptive early cut
+inline constexpr double kAckMuteS = 0.15;      // [audio] ack_mute_ms: mic mute after an utterance closed (the tick plays); was 350 ms
+inline constexpr double kAckMuteShortS = 0.10;  // [audio] ack_mute_short_ms: after an adaptive early cut; was 200 ms
+inline constexpr size_t kWakeBacklogFrames = 40;  // marginal idle bursts are not decoded while more than this much audio (1.3 s) waits
 inline constexpr double kDanglingWaitS = 1.5;
 inline constexpr int kDanglingMaxExtensions = 2;
 inline constexpr double kEarlyThinkMs = 250.0;  // [app] early_think_ms default: pause after which the app may start thinking early
@@ -149,7 +151,13 @@ class Ears final : public IEars {
   using Audio = std::vector<float>;
   std::optional<Audio> next_utterance(std::optional<double> timeout_s);
   bool sync_epoch();
-  void note_capture();
+  void note_capture(bool ack = true);
+  void fire_capture();  // the "I heard you" tick and the mic mute that goes with it
+  void report_discards();
+  void log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip& clip, const std::string& text, const wake::WakeMatch& m,
+                      const char* verdict);
+  /// Condition the wake-pass audio (short idle clips) and transcribe it; `clip` receives what was decoded.
+  std::string transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip);
   void maybe_early();
   void track_owner_level();
   std::string command_remainder(const Audio& audio, const std::string& wake_remainder, int wake_words, bool trailing);
@@ -166,6 +174,7 @@ class Ears final : public IEars {
 
   Json cfg_;
   EarsDeps d_;
+  audio::SegmenterConfig segcfg_;
   audio::Segmenter segmenter_;
   wake::WakeMatcher matcher_;
   bool single_pass_;
@@ -179,6 +188,12 @@ class Ears final : public IEars {
   std::mutex early_mu_;
   std::function<void(const std::string&)> on_early_;
   std::function<bool(const std::string&)> early_veto_;  // under early_mu_
+  audio::ClipConfig clip_cfg_;
+  double ack_mute_s_ = kAckMuteS, ack_mute_short_s_ = kAckMuteShortS;
+  // diagnostics (listening thread only)
+  uint64_t seen_discards_ = 0, suppressed_lines_ = 0;
+  double last_discard_log_ = 0, last_unopened_check_ = 0, win_start_ = 0, win_decode_s_ = 0;
+  size_t win_decodes_ = 0;
   double complete_silence_ms_ = 300.0;                   // [wake] complete_silence_ms; 0 = off
   ITranscriber* early_stt_ = nullptr;                    // the decode of the early pause (listening thread only)
   std::string early_raw_;

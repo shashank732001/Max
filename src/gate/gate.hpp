@@ -56,7 +56,7 @@ class RiskGate {
  private:
   std::pair<bool, std::string> authorize_inner(const std::string& tool, const Json& inp, double started);
   std::pair<bool, std::string> decide(const Verdict& v, double started, const std::string& tool, const Json& inp, bool relaxed);
-  std::pair<bool, std::string> ask(const Verdict& v, Json record, double started, const std::string& tool, const Json& inp, const std::string& key, bool tainted, bool grant = true);
+  std::pair<bool, std::string> ask(const Verdict& v, Json record, double started, const std::string& tool, const Json& inp, const std::string& key, bool tainted, bool grant = true, bool flagged = false);
   std::tuple<std::string, std::optional<std::string>, std::string> dialogue(bool repeat, const std::string& challenge, const std::string& prompt);
   std::pair<bool, std::string> finish(Json record, double started, const std::string& tool, const Json& inp, bool allowed, const std::string& outcome,
                                       const std::string& message, bool asked, const std::optional<std::string>& reply = std::nullopt);

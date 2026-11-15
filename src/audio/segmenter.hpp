@@ -21,9 +21,41 @@ struct SegmenterConfig {
   double preroll_ms = 300.0;
   double max_utterance_s = 20.0;
   double min_speech_ms = 250.0;    // shorter bursts (clicks, coughs) are discarded
+  // Idle profile: used only while waiting for the wake word (hold_short).  A lone, normally spoken "Max" is only 250-400 ms of
+  // voiced sound and often peaks under the command threshold; the wake check can afford more bursts (a decode is ~0.2 s).
+  double idle_threshold = 0.38;
+  double idle_neg_threshold = 0.0; // 0 = idle_threshold - 0.15
+  int idle_start_frames = 2;
+  double idle_min_speech_ms = 140.0;
+
+  /// The old behaviour (idle profile = command profile), for before/after measurements.
+  void idle_like_command() {
+    idle_threshold = threshold;
+    idle_neg_threshold = neg_threshold;
+    idle_start_frames = start_frames;
+    idle_min_speech_ms = min_speech_ms;
+  }
 
   /// From the config's [wake] section (vad_threshold, vad_neg_threshold, start_frames, silence_ms, ...).
   static SegmenterConfig from_config(const nlohmann::json& cfg);
+};
+
+/// What the segmenter saw of the utterance most recently returned or discarded (or snapshotted).
+struct UtteranceStats {
+  double duration_ms = 0;
+  double speech_ms = 0;   // frames at or above the speech threshold
+  double peak_db = -120;  // dBFS
+  double rms_db = -120;
+  float max_prob = 0;
+  bool kept = false;
+  size_t span_begin = 0, span_end = 0;  // samples: first frame .. end of the last frame at or above the speech threshold (0,0 = none)
+};
+
+/// Sound that never opened an utterance (VAD probability 0.2 or more, but no run long enough), since the last take.
+struct UnopenedStats {
+  size_t frames = 0;
+  float max_prob = 0;
+  double peak_db = -120;
 };
 
 class Segmenter {
@@ -51,11 +83,20 @@ class Segmenter {
   /// snapshot is still the transcript of the whole utterance.  False when no snapshot was taken.
   bool last_unchanged_since_snapshot = false;
 
-  bool hold_short = false;   // waiting for the wake phrase: short utterances then wait longer before closing
+  bool hold_short = false;   // waiting for the wake phrase: short utterances wait longer before closing, and the idle VAD profile applies
   double last_silence_s = 0; // trailing silence of the utterance most recently returned (or discarded)
   std::optional<double> last_speech_db;  // level of the loudest half of its frames
+  UtteranceStats last_stats;             // set by finish() and snapshot()
+  uint64_t discarded() const { return discarded_; }  // bursts that opened an utterance but had too little speech
+  UnopenedStats take_unopened();
 
  private:
+  double thr() const { return hold_short ? cfg_.idle_threshold : cfg_.threshold; }
+  double neg() const { return hold_short ? idle_neg_ : cfg_.neg_threshold; }
+  size_t start_n() const { return hold_short ? idle_start_frames_ : start_frames_; }
+  size_t min_speech_n() const { return hold_short ? idle_min_speech_frames_ : min_speech_frames_; }
+  UtteranceStats stats_now(bool kept) const;
+
   std::optional<std::vector<float>> finish();
   size_t frames_to_close() const;
   void reset_state();
@@ -64,7 +105,12 @@ class Segmenter {
   ResetFn reset_vad_;
   SegmenterConfig cfg_;
   size_t start_frames_, preroll_max_, silence_frames_, short_silence_frames_, short_speech_frames_, max_frames_,
-      min_speech_frames_;
+      min_speech_frames_, idle_start_frames_ = 2, idle_min_speech_frames_ = 4;
+  double idle_neg_ = 0.23;
+  std::vector<float> probs_;  // VAD probability of the frames of preroll_ / buffer_ (parallel to them)
+  float run_max_prob_ = 0;    // highest probability of the candidate run / open utterance
+  uint64_t discarded_ = 0;
+  UnopenedStats unopened_;
   std::deque<std::vector<float>> preroll_;
   std::vector<std::vector<float>> buffer_;
   bool speaking_ = false;

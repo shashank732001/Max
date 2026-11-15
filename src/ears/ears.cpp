@@ -17,7 +17,8 @@ void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms
 Ears::Ears(const Json& cfg, EarsDeps deps)
     : cfg_(cfg),
       d_(std::move(deps)),
-      segmenter_(d_.vad, audio::SegmenterConfig::from_config(cfg), d_.vad_reset),
+      segcfg_(audio::SegmenterConfig::from_config(cfg)),
+      segmenter_(d_.vad, segcfg_, d_.vad_reset),
       matcher_(wake::WakeMatcher::from_config(cfg)),
       barge_cfg_(bargein::BargeInConfig::from_config(cfg)),
       near_cfg_(NearEndConfig::from_config(cfg)),
@@ -29,6 +30,12 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
                      : (d_.single_pass ? *d_.single_pass : d_.wake_stt == d_.command_stt);
   dangling_wait_s_ = wake.value("dangling_wait_ms", kDanglingWaitS * 1000.0) / 1000.0;
   complete_silence_ms_ = wake.value("complete_silence_ms", complete_silence_ms_);
+  clip_cfg_ = audio::ClipConfig::from_config(cfg);
+  {
+    const Json a = section(cfg, "audio");
+    ack_mute_s_ = std::max(0.0, a.value("ack_mute_ms", kAckMuteS * 1000.0)) / 1000.0;
+    ack_mute_short_s_ = std::max(0.0, a.value("ack_mute_short_ms", kAckMuteShortS * 1000.0)) / 1000.0;
+  }
   {
     const Json app = section(cfg, "app");
     if (app.contains("early_think_ms") && app["early_think_ms"].is_number()) segmenter_.set_early_ms(app["early_think_ms"].get<double>());
@@ -79,16 +86,26 @@ std::string Ears::wait_for_wake() {
     }
     early_mode_ = 0;
     if (!audio) continue;
-    note_capture();
-    const std::string text = transcribe_final(*d_.wake_stt, *audio);
+    const audio::UtteranceStats st = segmenter_.last_stats;
+    // A burst that only the idle profile lets through (under min_speech_ms) gets no tick and no mute unless it turns out to be the wake word.
+    const bool marginal = st.speech_ms < segcfg_.min_speech_ms;
+    note_capture(!marginal);
+    if (marginal && d_.mic->queued_frames() > kWakeBacklogFrames) {
+      log_info("ears", "wake pass skipped a marginal {:.0f} ms burst: {} frames of audio are waiting", st.speech_ms, d_.mic->queued_frames());
+      continue;
+    }
+    audio::WakeClip clip;
+    const std::string text = transcribe_wake(*audio, st, clip);
     log_debug("ears", "wake pass heard {} characters", text.size());
-    wake::WakeMatch match = matcher_.match(text);
+    wake::WakeMatch match = matcher_.match(text, clip.speech_ms / 1000.0);
+    log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake");
     if (!match.matched) continue;
+    if (marginal) fire_capture();
     {
       std::lock_guard lk(timing_mu_);
       timing_["wake"] = now_s();
     }
-    log_info("ears", "wake phrase detected");
+    log_info("ears", "wake phrase detected ({})", match.via);
     std::string result;
     if (single_pass_ && !match.remainder.empty()) {
       match = extend_wake(*audio, match);
@@ -205,11 +222,13 @@ void Ears::maybe_early() {
     const Audio audio = segmenter_.snapshot();
     ITranscriber& stt = early_mode_ == 1 ? *d_.wake_stt : *d_.command_stt;
     // Kept: if only silence follows, this is also the transcript of the closed utterance (no second decode).
-    early_raw_ = transcribe(stt, audio);
+    audio::WakeClip eclip;
+    if (early_mode_ == 1) eclip = audio::prepare_wake_clip(audio, segmenter_.last_stats.span_begin, segmenter_.last_stats.span_end, clip_cfg_);
+    early_raw_ = early_mode_ == 1 && eclip.conditioned ? transcribe(stt, eclip.samples) : transcribe(stt, audio);
     early_stt_ = &stt;
     std::string text;
     if (early_mode_ == 1) {
-      wake::WakeMatch m = matcher_.match(early_raw_);
+      wake::WakeMatch m = matcher_.match(early_raw_, eclip.speech_ms / 1000.0);
       if (!m.matched) return;
       text = m.remainder;
     } else {
@@ -550,7 +569,17 @@ void Ears::end_continuation() {
 
 // ------------------------------------------------------------------------------------------ internals
 
-void Ears::note_capture() {
+void Ears::fire_capture() {
+  if (!on_capture_) return;
+  d_.mic->mute_for(adaptive_cut_ ? ack_mute_short_s_ : ack_mute_s_);  // an early cut: the owner may well go on, keep their first word
+  try {
+    on_capture_();
+  } catch (const std::exception& e) {
+    log_debug("ears", "capture callback failed: {}", e.what());
+  }
+}
+
+void Ears::note_capture(bool ack) {
   const double closed = now_s();
   {
     std::lock_guard lk(timing_mu_);
@@ -558,14 +587,100 @@ void Ears::note_capture() {
     timing_["speech_end"] = closed - segmenter_.last_silence_s;
   }
   track_owner_level();
-  if (on_capture_) {
-    d_.mic->mute_for(adaptive_cut_ ? kAckMuteShortS : kAckMuteS);  // an early cut: the owner may well go on, keep their first word
-    try {
-      on_capture_();
-    } catch (const std::exception& e) {
-      log_debug("ears", "capture callback failed: {}", e.what());
-    }
+  if (ack) fire_capture();
+}
+
+// ------------------------------------------------------------------------------------------ wake pass and its log line
+
+std::string Ears::transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip) {
+  clip = audio::prepare_wake_clip(audio, st.span_begin, st.span_end, clip_cfg_);
+  const double t0 = now_s();
+  std::string text = transcribe_final(*d_.wake_stt, clip.conditioned ? clip.samples : audio);
+  ++win_decodes_;
+  win_decode_s_ += now_s() - t0;
+  return text;
+}
+
+namespace {
+std::string clip_text(const std::string& t, size_t n = 60) {
+  std::string o;
+  for (unsigned char c : t) o += c < 32 ? ' ' : static_cast<char>(c);
+  if (o.size() > n) {
+    size_t cut = n;
+    while (cut > 0 && (static_cast<unsigned char>(o[cut]) & 0xC0) == 0x80) --cut;  // not inside a UTF-8 sequence
+    o = o.substr(0, cut) + "...";
   }
+  return o;
+}
+size_t word_count(const std::string& t) {
+  size_t n = 0;
+  bool in = false;
+  for (unsigned char c : t) {
+    const bool sp = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    if (!sp && !in) ++n;
+    in = !sp;
+  }
+  return n;
+}
+}  // namespace
+
+// One line per utterance heard while waiting for the wake word.  The transcript of ordinary speech is not written (privacy): only a
+// short one (4 words or fewer) or one that came near the threshold; otherwise just the word count.
+void Ears::log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip& clip, const std::string& text, const wake::WakeMatch& m,
+                          const char* verdict) {
+  const size_t words = word_count(text);
+  const bool show = words <= 4 || m.best_score >= matcher_.threshold - 25.0 || m.matched;
+  const std::string heard = show ? "\"" + clip_text(text) + "\"" : std::format("{} words (text not logged)", words);
+  const std::string cond = clip.conditioned ? std::format(", conditioned {:+.0f} dB", clip.gain_db) : std::string();
+  const std::string alias = m.best_alias.empty() ? std::string("no alias") : "\"" + m.best_alias + "\"";
+  const std::string via = m.matched ? " via " + m.via : std::string();
+  log_info("ears", "wake: heard {:.0f} ms (speech {:.0f} ms{}), peak {:.1f} dBFS, rms {:.1f} dBFS, vad max {:.2f}; {}; best wake score {:.0f} ({}); {}{}",
+           st.duration_ms, clip.speech_ms > 0 ? clip.speech_ms : st.speech_ms, cond, st.peak_db, st.rms_db, static_cast<double>(st.max_prob), heard,
+           m.best_score, alias, verdict, via);
+  const double now = now_s();
+  if (win_start_ <= 0) win_start_ = now;
+  if (now - win_start_ >= 60.0) {
+    log_info("ears", "wake: {} decodes in the last {:.0f} s ({:.2f} s of decode time)", win_decodes_, now - win_start_, win_decode_s_);
+    win_start_ = now;
+    win_decodes_ = 0;
+    win_decode_s_ = 0;
+  }
+}
+
+// Bursts that never reached the speech decoder (too short, or sound the VAD never opened on).  At most one line a second; the others are counted.
+void Ears::report_discards() {
+  if (!segmenter_.hold_short) {
+    seen_discards_ = segmenter_.discarded();
+    return;
+  }
+  const uint64_t d = segmenter_.discarded();
+  const bool discarded = d != seen_discards_;
+  const double now = now_s();
+  if (!discarded) {
+    if (now - last_unopened_check_ < 0.25) return;
+    last_unopened_check_ = now;
+  }
+  audio::UnopenedStats u;
+  if (discarded) {
+    seen_discards_ = d;
+  } else {
+    u = segmenter_.take_unopened();
+    if (u.frames < 2 || u.peak_db < -55.0) return;  // nothing worth a line
+  }
+  if (now - last_discard_log_ < 1.0) {
+    ++suppressed_lines_;
+    return;
+  }
+  last_discard_log_ = now;
+  const auto& st = segmenter_.last_stats;
+  const std::string more = suppressed_lines_ ? std::format(" (+{} more in the last second)", suppressed_lines_) : std::string();
+  suppressed_lines_ = 0;
+  if (discarded)
+    log_info("ears", "wake: burst dropped before decoding: {:.0f} ms, only {:.0f} ms of speech (needs {:.0f}), peak {:.1f} dBFS, vad max {:.2f}{}", st.duration_ms,
+             st.speech_ms, segcfg_.idle_min_speech_ms, st.peak_db, static_cast<double>(st.max_prob), more);
+  else
+    log_info("ears", "wake: sound under the VAD threshold, never opened: {} frames with vad >= 0.2, vad max {:.2f} (idle threshold {:.2f}), peak {:.1f} dBFS{}", u.frames,
+             static_cast<double>(u.max_prob), segcfg_.idle_threshold, u.peak_db, more);
 }
 
 void Ears::track_owner_level() {
@@ -628,6 +743,7 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       continue;
     }
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
+    report_discards();
     maybe_early();
     if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
   }

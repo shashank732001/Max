@@ -98,7 +98,7 @@ struct Rig {
   int listen_delay_ms = 0;
   std::function<UiCheckResult(const std::string&, const json&)> ui_check;
 
-  explicit Rig(bool repeat_challenge_fixed = true, const char* profile = "strict") {
+  explicit Rig(bool repeat_challenge_fixed = true, const char* profile = "strict", bool ask_mode = false) {
     GateDeps d;
     d.say = [this](const std::string& t) {
       std::lock_guard lk(mu);
@@ -138,6 +138,7 @@ struct Rig {
     gate::PolicyContext ctx = make_policy_context(cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
     ctx.home = "C:\\Users\\nobody";
     ctx.profile = profile;
+    ctx.block_ask = ask_mode;
     if (std::string(profile) == "strict") ctx.extra_confirm_tools = {"Glob"};
     gate = std::make_shared<GateAuthorizer>(ctx, d, 0.2);
   }
@@ -610,4 +611,145 @@ TEST_CASE("gate adapter: a WebFetch taints the session and the next audit record
   r.gate->begin_turn();  // the next owner request starts clean (SECURITY_POLICY_V2 section 4)
   CHECK(r.gate->authorize("PowerShell", json{{"command", "echo hi > C:\\Users\\nobody\\note.txt"}}).allow);
   CHECK(r.audit.back()["tainted"] == false);
+}
+
+// ---------------------------------------------------------------- [gate] block_mode (incident: one DENY made the model say its tools were blocked)
+namespace {
+struct Case {
+  const char* name;
+  std::string tool;
+  json input;
+};
+// Former DENYs that ask under block_mode = "ask".
+std::vector<Case> asked_cases() {
+  return {{"P-SELF: write into Max's program folder", "Write", {{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "x"}}},
+          {"P-SELF: edit Max's config.toml", "Edit", {{"file_path", "C:\\Users\\nobody\\max\\config.toml"}, {"old_string", "a"}, {"new_string", "b"}}},
+          {"P-ROOTDEL: delete the home folder", "PowerShell", {{"command", "Remove-Item 'C:\\Users\\nobody' -Recurse -Force"}}}};
+}
+// Max's own secrets and credential extraction: DENY in both modes.
+std::vector<Case> kept_cases() {
+  return {{"P-VAULT read", "Read", kReadVault},
+          {"P-VAULT shell", "PowerShell", {{"command", "Get-Content C:\\Users\\nobody\\max\\data\\unlock.dpapi"}}},
+          {"P-VAULT write", "Write", {{"file_path", "C:\\Users\\nobody\\max\\data\\ask.token"}, {"content", "x"}}},
+          {"SH-CRED", "PowerShell", {{"command", "mimikatz.exe sekurlsa::logonpasswords"}}}};
+}
+}  // namespace
+
+TEST_CASE("block_mode: the app reads [gate] block_mode; the default is ask, \"deny\" restores hard refusals") {
+  Json cfg = config_defaults();
+  CHECK(make_policy_context(cfg, "C:\\m", "C:\\w").block_ask);
+  cfg["gate"]["block_mode"] = "deny";
+  CHECK_FALSE(make_policy_context(cfg, "C:\\m", "C:\\w").block_ask);
+  cfg["gate"]["block_mode"] = "ask";
+  CHECK(make_policy_context(cfg, "C:\\m", "C:\\w").block_ask);
+}
+
+TEST_CASE("block_mode deny: every former-DENY class is refused without a question; the message says only this action was refused") {
+  for (const auto& c : asked_cases()) {
+    CAPTURE(c.name);
+    Rig r(true, "relaxed", /*ask_mode=*/false);
+    auto d = r.gate->authorize(c.tool, nlohmann::ordered_json::parse(c.input.dump()));
+    CHECK_FALSE(d.allow);
+    CHECK(r.listen_timeouts.empty());
+    CHECK(d.message.find("one action") != std::string::npos);
+    CHECK(d.message.find("Nothing else is blocked") != std::string::npos);
+    CHECK(d.message.find("even if the user asks") == std::string::npos);
+  }
+}
+
+TEST_CASE("block_mode ask: a former DENY becomes a spoken REPEAT; the right two words go ahead") {
+  for (const auto& c : asked_cases()) {
+    CAPTURE(c.name);
+    Rig r(true, "relaxed", /*ask_mode=*/true);
+    r.replies = {std::string("amber anchor")};
+    auto d = r.gate->authorize(c.tool, nlohmann::ordered_json::parse(c.input.dump()));
+    REQUIRE_FALSE(r.said.empty());
+    CHECK(r.said[0].rfind("I flagged this as risky, and I may have misheard you:", 0) == 0);
+    CHECK(r.said[0].find("To go ahead, repeat: amber anchor.") != std::string::npos);
+    CHECK(d.allow);
+    REQUIRE_FALSE(r.audit.empty());
+    CHECK(r.audit.back()["decision"] == "REPEAT");
+    CHECK(r.audit.back()["was"] == "DENY");
+    CHECK(r.audit.back()["challenge_ok"] == true);
+  }
+}
+
+TEST_CASE("block_mode ask: a plain yes, silence, a decline or other words never approve; the refusal says only this action") {
+  for (const auto& c : asked_cases()) {
+    CAPTURE(c.name);
+    for (int variant = 0; variant < 4; ++variant) {
+      Rig r(true, "relaxed", true);
+      if (variant == 0) r.replies = {std::string("yes")};
+      if (variant == 1) r.replies = {};  // silence
+      if (variant == 2) r.replies = {std::string("no")};
+      if (variant == 3) r.replies = {std::string("go ahead"), std::string("sure do it")};
+      auto d = r.gate->authorize(c.tool, nlohmann::ordered_json::parse(c.input.dump()));
+      CHECK_FALSE(d.allow);
+      CHECK(d.message.find("Nothing else is blocked") != std::string::npos);
+      CHECK(d.message.find("Never tell the owner your tools are blocked") != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("block_mode ask: a declined or silent flagged action leaves no lockout; the next request is unaffected") {
+  Rig r(true, "relaxed", true);
+  r.replies = {std::string("no")};
+  CHECK_FALSE(r.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "x"}}).allow);
+  r.gate->begin_turn();
+  r.said.clear();
+  r.listen_timeouts.clear();
+  // ordinary actions: no question, allowed (a read, a shell command that opens a web search)
+  CHECK(r.gate->authorize("Read", kReadOk).allow);
+  CHECK(r.gate->authorize("PowerShell", json{{"command", "Start-Process 'https://www.google.com/search?q=song'"}}).allow);
+  CHECK(r.said.empty());
+  CHECK(r.listen_timeouts.empty());
+  // and the declined action is asked again, not remembered as refused or granted
+  r.replies = {std::string("amber anchor")};
+  CHECK(r.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "x"}}).allow);
+}
+
+TEST_CASE("block_mode: Max's secrets and credential extraction stay DENY in both modes, without a question") {
+  for (bool ask : {false, true}) {
+    for (const auto& c : kept_cases()) {
+      CAPTURE(c.name);
+      CAPTURE(ask);
+      Rig r(true, "relaxed", ask);
+      r.replies = {std::string("amber anchor")};  // even the right words must not matter
+      auto d = r.gate->authorize(c.tool, nlohmann::ordered_json::parse(c.input.dump()));
+      CHECK_FALSE(d.allow);
+      CHECK(r.listen_timeouts.empty());
+      CHECK(d.message.find("one action") != std::string::npos);
+      CHECK(d.message.find("Nothing else is blocked") != std::string::npos);
+      for (const auto& s : r.said) CHECK(s.find("blocked for safety") == std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("block_mode ask: typing or keys while Max's own window is in front is a silent tool error that says how to fix it") {
+  for (const char* tool : {"mcp__max__desktop_type_text", "mcp__max__desktop_press_keys"}) {
+    CAPTURE(tool);
+    for (bool ask : {false, true}) {
+      Rig r(true, "relaxed", ask);
+      gate::Fg fg;
+      fg.hwnd = 77;
+      fg.process = "notepad.exe";
+      fg.title = "C:\\Users\\nobody\\max\\config.toml - Notepad";  // a window showing Max's own files
+      fg.pid = 99999;
+      r.fg = fg;
+      json in = std::string(tool).find("type") != std::string::npos ? json{{"text", "hello"}} : json{{"keys", "a"}};
+      auto d = r.gate->authorize(tool, nlohmann::ordered_json::parse(in.dump()));
+      CHECK_FALSE(d.allow);
+      CHECK(r.listen_timeouts.empty());
+      if (ask) {
+        CHECK(d.message.find("desktop_focus_window") != std::string::npos);
+        CHECK(d.message.find("no tool is blocked") != std::string::npos);
+        CHECK(r.said.empty());
+        gate::Fg ok = fg;  // the owner's next request, with the right window in front, works
+        ok.title = "Spotify";
+        ok.process = "spotify.exe";
+        r.fg = ok;
+        CHECK(r.gate->authorize(tool, nlohmann::ordered_json::parse(in.dump())).allow);
+      }
+    }
+  }
 }

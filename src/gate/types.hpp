@@ -49,6 +49,12 @@ struct PolicyContext {
   /// unlock.dpapi, unlock.fail, the vault files) are DENY like the literal path (P-VAULT).  The app sets this; false = identical
   /// to the Python gate (parity corpus).
   bool deny_data_reach = false;
+  /// C++-ONLY: `[gate] block_mode = "ask"`.  A DENY verdict is turned into the strongest spoken confirmation (REPEAT: the owner
+  /// repeats two random words, with a preface saying Max flagged it and may have misheard), EXCEPT Max's own secret material and
+  /// credential extraction (P-VAULT, P-CRED, P-BROWSER, SH-CRED, GLOB-SECRET) and the fail-closed GATE-ERR, which stay DENY.  DESKTOP-MAX
+  /// (typing into Max's own window) is a plain tool refusal telling the model to focus the target app.  The app sets this;
+  /// false = identical to the Python gate (parity corpus).
+  bool block_ask = false;
 
   /// ctx.env.get(key) (exact-case lookup)
   const std::string* env_get(const std::string& key) const;

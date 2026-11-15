@@ -200,6 +200,41 @@ M match_trailing_name(std::wstring_view transcript, const std::vector<Token>& to
   return m;
 }
 
+const std::set<std::wstring> kGreetings = {L"hey", L"hi", L"hello", L"ok", L"okay", L"yo", L"hay"};
+
+// The name anywhere in a sentence ("Thanks, Max. Open Chrome", "so hey Max what time is it", "what is that Max").  Stricter than the leading and
+// trailing forms because a mid-sentence "max" is often a noun: it needs a comma or sentence punctuation next to it, or a greeting before it,
+// or to be the last word; the usual rejections (kNotAddressedNext, kNotVocativePrev, "mad max") apply.  The remainder is what was said around it.
+M match_name_anywhere(std::wstring_view transcript, const std::vector<Token>& tokens, const std::vector<std::wstring>& names) {
+  for (size_t i = 0; i < tokens.size(); ++i) {
+    if (!in_names(tokens[i].tok, names)) continue;
+    const bool last = i + 1 == tokens.size();
+    const bool punct_after = explicit_vocative(transcript, tokens[i].end);
+    bool comma_before = false;
+    std::wstring prev;
+    if (i > 0) {
+      prev = tokens[i - 1].tok;
+      comma_before = transcript.substr(tokens[i - 1].end, tokens[i].start - tokens[i - 1].end).find(L',') != std::wstring_view::npos;
+    }
+    const bool greeting = kGreetings.count(prev) > 0;
+    if (prev == L"mad") continue;
+    if (!greeting && !comma_before && kNotVocativePrev.count(prev)) continue;
+    if (!last && !punct_after && kNotAddressedNext.count(tokens[i + 1].tok)) continue;
+    if (!(punct_after || comma_before || greeting || (last && i > 0))) continue;
+    const size_t pre_end = greeting ? tokens[i - 1].start : tokens[i].start;
+    std::wstring pre = strip(rstrip_chars(transcript.substr(0, pre_end), L" \t,;:-\u2013\u2014\u2026"));
+    std::wstring post = remainder_after(transcript, tokens[i].end);
+    M m;
+    m.matched = true;
+    m.remainder = pre.empty() ? post : (post.empty() ? pre : pre + L" " + post);
+    m.words = static_cast<int>(i) + 1;
+    m.trailing = true;  // the remainder is built from both sides: never strip leading words of a re-transcript
+    m.via = "name anywhere";
+    return m;
+  }
+  return {};
+}
+
 }  // namespace
 
 double fuzzy_ratio(std::wstring_view a, std::wstring_view b) {
@@ -333,6 +368,10 @@ WakeMatcher WakeMatcher::from_config(const nlohmann::json& cfg) {
   }
   m.short_max_ms = wake.value("short_max_ms", kDefaultShortMaxMs);
   m.short_max_words = wake.value("short_max_words", kDefaultShortMaxWords);
+  m.name_anywhere = wake.value("name_anywhere", true);
+  m.repeat_wake = wake.value("repeat_wake", true);
+  m.near_miss_score = wake.value("repeat_min_score", kDefaultNearMissScore);
+  m.repeat_window_s = wake.value("repeat_window_s", kDefaultRepeatWindowS);
   return m;
 }
 
@@ -394,9 +433,29 @@ WakeMatch WakeMatcher::match(std::string_view transcript) const {
   return r;
 }
 
+bool WakeMatcher::is_short_near_miss(const WakeMatch& m, std::string_view transcript, double speech_s) const {
+  if (!repeat_wake || m.matched || speech_s <= 0 || speech_s * 1000.0 > short_max_ms) return false;
+  const auto tokens = tokenize(widen(transcript));
+  return !tokens.empty() && tokens.size() <= static_cast<size_t>(std::max(short_max_words, 0)) && m.best_score >= near_miss_score;
+}
+
 WakeMatch WakeMatcher::match(std::string_view transcript, double speech_s) const {
   WakeMatch r = match(transcript);
   strip_repeated_names(transcript, names, r);
+  if (!r.matched && name_anywhere && !names.empty()) {
+    const std::wstring wt = widen(transcript);
+    std::vector<std::wstring> wnames;
+    for (const auto& n : names) wnames.push_back(widen(n));
+    M m = match_name_anywhere(wt, tokenize(wt), wnames);
+    if (m.matched) {
+      r.matched = true;
+      r.remainder = narrow(m.remainder);
+      r.words = m.words;
+      r.trailing = true;
+      r.via = m.via;
+      r.best_score = std::max(r.best_score, 100.0);
+    }
+  }
   if (!r.matched && !short_aliases.empty() && speech_s > 0 && speech_s * 1000.0 <= short_max_ms) {
     const auto tokens = tokenize(widen(transcript));
     if (!tokens.empty() && tokens.size() <= static_cast<size_t>(std::max(short_max_words, 0))) {

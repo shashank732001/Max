@@ -92,6 +92,8 @@ class MaxWindow {
 
   Options opts_;
   HWND hwnd_ = nullptr;
+  bool hotkey_on_ = false;
+  void register_hotkey();
   UINT dpi_ = 96;
   bool visible_ = false;
   bool dark_ = true;

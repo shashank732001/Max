@@ -107,6 +107,11 @@ void AppRunner::request_stop() {
   if (app_) app_->request_stop();
 }
 
+void AppRunner::request_listen() {
+  std::lock_guard lk(mu_);
+  if (app_) app_->request_listen();
+}
+
 int AppRunner::run() {
   ConsolePrompts console;
   Prompts& io = opts_.prompts ? *opts_.prompts : static_cast<Prompts&>(console);

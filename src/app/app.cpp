@@ -343,6 +343,13 @@ int MaxApp::run() {
   return 0;
 }
 
+void MaxApp::request_listen() {
+  try {
+    ears_->request_listen();
+  } catch (const std::exception&) {
+  }
+}
+
 void MaxApp::request_stop() {
   stop_ = true;
   exit_requested_ = true;

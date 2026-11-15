@@ -2,7 +2,7 @@
 // (Silero VAD -> Segmenter -> optional clip conditioning -> Moonshine -> WakeMatcher).  Offline: synthetic SAPI clips
 // (tools\make_wake_wavs.ps1 -> DIR\pos, DIR\neg), no microphone and no speakers.
 //
-//   max_wake_bench --wavs DIR [--idle old|new] [--condition 0|1] [--short default|none|a,b,c] [--set pos|neg|both]
+//   max_wake_bench --wavs DIR [--idle old|new] [--condition 0|1] [--short default|none|a,b,c] [--anywhere 0|1] [--set pos|neg|both]
 //                  [--dump FILE] [--room SECONDS] [--threads N] [--limit N]
 // --idle old = the old VAD profile for the wake wait; --condition 0 = no padding / normalising; --short = short-utterance aliases.
 // Levels: normal = peak -12 dBFS, m12 / m24 / m30 = that much quieter; pink15 / pink5 = normal level in pink noise at that SNR.
@@ -223,7 +223,7 @@ struct Cond {
 int main(int argc, char** argv) {
   fs::path wavs;
   std::string idle = "new", shortl = "default", set = "both", dump;
-  bool condition = true;
+  bool condition = true, anywhere = true;
   int threads = 4, limit = 0;
   double room_s = 0;
   bool do_probe = false;
@@ -234,6 +234,7 @@ int main(int argc, char** argv) {
     else if (a == "--idle") idle = next();
     else if (a == "--condition") condition = next() != "0";
     else if (a == "--short") shortl = next();
+    else if (a == "--anywhere") anywhere = next() != "0";
     else if (a == "--set") set = next();
     else if (a == "--dump") dump = next();
     else if (a == "--room") room_s = std::stod(next());
@@ -257,11 +258,12 @@ int main(int argc, char** argv) {
   s.stt = &stt;
   s.cfg = nlohmann::json::object();
   s.idle_old = idle == "old";
+  s.matcher.name_anywhere = anywhere;
   s.condition = condition;
   s.clip = audio::ClipConfig();
   if (shortl == "none") s.matcher.short_aliases.clear();
   else if (shortl != "default") s.matcher.short_aliases = split(shortl, ',');
-  std::printf("idle=%s condition=%d short=[", idle.c_str(), condition ? 1 : 0);
+  std::printf("idle=%s condition=%d name_anywhere=%d short=[", idle.c_str(), condition ? 1 : 0, anywhere ? 1 : 0);
   for (const auto& a : s.matcher.short_aliases) std::printf("%s ", a.c_str());
   std::printf("]\n");
 

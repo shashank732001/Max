@@ -59,6 +59,8 @@ EchoGateConfig EchoGateConfig::from_config(const Json& cfg) {
   EchoGateConfig c;
   const Json a = section(cfg, "audio");
   c.margin_db = a.value("echo_margin_db", c.margin_db);
+  c.tail_ms = std::max(0.0, a.value("echo_gate_tail_ms", c.tail_ms));
+  if (a.contains("echo_gate_always") && a["echo_gate_always"].is_boolean()) c.always = a["echo_gate_always"].get<bool>();
   if (a.contains("echo_aec") && a["echo_aec"].is_boolean()) c.aec = a["echo_aec"].get<bool>();
   return c;
 }
@@ -222,7 +224,23 @@ void EchoGate::stop() {
   active_ = false;
 }
 
+// The loopback follows the default speakers.  When they change (headphones plugged in, a Bluetooth speaker connected) or the device is reset, the
+// session ends and the new default is opened, so the gate and the echo canceller keep a true reference.
 void EchoGate::run() {
+  bool first = true;
+  while (!stop_.load()) {
+    std::string lost;
+    session(first, lost);
+    if (first && start_state_.load() != 1) return;  // never started: start() reports why
+    first = false;
+    active_ = false;
+    if (stop_.load()) break;
+    log_warn("ears", "echo gate: the speaker loopback ended ({}); opening the default speakers again", lost);
+    for (int i = 0; i < 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+}
+
+void EchoGate::session(bool first, std::string& lost) {
   audio::ComScope com;
   ComPtr<IMMDevice> dev;
   ComPtr<IAudioClient> client;
@@ -230,8 +248,11 @@ void EchoGate::run() {
   WAVEFORMATEX* mix = nullptr;
   HANDLE event = nullptr;
   auto fail = [&](const std::string& why) {
-    start_error_ = why;
-    start_state_ = 2;
+    if (first) {
+      start_error_ = why;
+      start_state_ = 2;
+    }
+    lost = why;
     if (mix) CoTaskMemFree(mix);
     if (event) CloseHandle(event);
   };
@@ -262,15 +283,36 @@ void EchoGate::run() {
   start_state_ = 1;
   log_info("ears", "echo gate: loopback on the default speakers ({} Hz, {} ch)", fmt.sample_rate, fmt.channels);
 
+  auto id_of = [](IMMDevice* d) {
+    std::wstring s;
+    LPWSTR id = nullptr;
+    if (d && SUCCEEDED(d->GetId(&id)) && id) s = id;
+    if (id) CoTaskMemFree(id);
+    return s;
+  };
+  const std::wstring opened_id = id_of(dev.get());
+  auto last_check = std::chrono::steady_clock::now();
   while (!stop_.load()) {
     const DWORD w = WaitForSingleObject(event, 50);
-    if (w == WAIT_FAILED) break;
+    if (w == WAIT_FAILED) {
+      lost = "waiting for audio failed";
+      break;
+    }
     UINT32 packet = 0;
-    while (SUCCEEDED(cap->GetNextPacketSize(&packet)) && packet > 0) {
+    for (;;) {
+      const HRESULT hp = cap->GetNextPacketSize(&packet);
+      if (FAILED(hp)) {
+        lost = "the device reported an error, " + audio::hresult_text(hp);
+        break;
+      }
+      if (packet == 0) break;
       BYTE* data = nullptr;
       UINT32 frames = 0;
       DWORD flags = 0;
-      if (FAILED(cap->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
+      if (FAILED(cap->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) {
+        lost = "the device reported an error";
+        break;
+      }
       audio::to_mono(data, frames, fmt, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0, mono);
       cap->ReleaseBuffer(frames);
       resampled.clear();
@@ -281,11 +323,23 @@ void EchoGate::run() {
       std::lock_guard lk(mu_);
       model_.push_reference(resampled.data(), resampled.size(), now);
     }
+    if (!lost.empty()) break;
+    const auto tnow = std::chrono::steady_clock::now();
+    if (tnow - last_check >= std::chrono::seconds(1)) {
+      last_check = tnow;
+      ComPtr<IMMDevice> cur;
+      std::string derr;
+      if (audio::open_endpoint(false, "", cur, derr) && id_of(cur.get()) != opened_id) {
+        lost = "the default speakers changed";
+        break;
+      }
+    }
   }
   client->Stop();
   active_ = false;
   if (mix) CoTaskMemFree(mix);
   CloseHandle(event);
+  if (stop_.load()) lost.clear();
 }
 
 bool EchoGate::apply(float* frame, size_t n, double ts) {

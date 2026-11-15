@@ -38,6 +38,8 @@ class AppRunner {
   int run();
   /// Any thread: ask Max to shut down cleanly.
   void request_stop();
+  /// Any thread (the push-to-talk hotkey): make Max listen now, no wake word.  Ignored while he is not running.
+  void request_listen();
 
  private:
   Json cfg_;

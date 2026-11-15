@@ -83,6 +83,9 @@ class IEars {
   virtual std::optional<std::string> take_continuation(double timeout_s) { (void)timeout_s; return std::nullopt; }
   /// Stop watching (any thread).  Whatever was heard is discarded.
   virtual void end_continuation() {}
+  /// Any thread (the push-to-talk hotkey): the owner wants Max to listen now.  If Max is waiting for the wake word, wait_for_wake returns
+  /// "" at once (as if he had been called by name alone); otherwise nothing happens.  Default: not supported.
+  virtual void request_listen() {}
 };
 
 class ITranscriber {
@@ -125,6 +128,7 @@ class Ears final : public IEars {
   Ears& operator=(const Ears&) = delete;
 
   std::string wait_for_wake() override;
+  void request_listen() override { listen_requested_ = true; }
   std::optional<std::string> listen(double timeout_s = 8.0) override;
   std::map<std::string, double> pop_timing() override;
   void pause() override;
@@ -192,7 +196,8 @@ class Ears final : public IEars {
   double ack_mute_s_ = kAckMuteS, ack_mute_short_s_ = kAckMuteShortS;
   // diagnostics (listening thread only)
   uint64_t seen_discards_ = 0, suppressed_lines_ = 0;
-  double last_discard_log_ = 0, last_unopened_check_ = 0, win_start_ = 0, win_decode_s_ = 0;
+  double last_discard_log_ = 0, last_unopened_check_ = 0, win_start_ = 0, win_decode_s_ = 0, last_near_miss_ = 0;
+  std::atomic<bool> listen_requested_{false};
   size_t win_decodes_ = 0;
   double complete_silence_ms_ = 300.0;                   // [wake] complete_silence_ms; 0 = off
   ITranscriber* early_stt_ = nullptr;                    // the decode of the early pause (listening thread only)

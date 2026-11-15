@@ -189,3 +189,44 @@ TEST_CASE("wake: a short clip of lone-word mis-hearings of 'Max' wakes him; sent
   CHECK_FALSE(custom.match("Marks marks", 0.5).matched);
   CHECK_FALSE(WakeMatcher::from_config({{"wake", {{"short_aliases", nlohmann::json::array()}}}}).match("Mets", 0.5).matched);
 }
+
+TEST_CASE("wake: the name anywhere in the sentence (two-argument match, what the ears use)") {
+  const WakeMatcher m = WakeMatcher::from_config(nlohmann::json::object());
+  auto w = [&](const char* t) { return m.match(t, 3.0); };
+  CHECK(w("Thanks Max! You can just close the cone now").matched);
+  CHECK(w("Thanks Max! You can just close the cone now").remainder == "Thanks You can just close the cone now");
+  CHECK(w("so hey Max what time is it").matched);
+  CHECK(w("so hey Max what time is it").remainder == "what time is it");  // the greeting form already allowed one word before it
+  CHECK(w("I was wondering, Max, what is the weather like").remainder == "I was wondering what is the weather like");
+  CHECK(w("what is the weather like in London right now Max").matched);  // longer than the 8 words of the trailing form
+  CHECK(w("what is the weather like in London right now Max").remainder == "what is the weather like in London right now");
+  CHECK(w("what time is it, Max?").remainder == "what time is it");
+  CHECK(w("Max what time is it").remainder == "what time is it");
+  // still a noun, not a call
+  CHECK_FALSE(w("set a max of five items please").matched);
+  CHECK_FALSE(w("turn the volume to max please").matched);
+  CHECK_FALSE(w("at max volume this thing is loud and really annoying").matched);
+  CHECK_FALSE(w("I think mad max is a great movie and I like it").matched);
+  CHECK_FALSE(w("tell me about the max payne game series please").matched);
+  CHECK_FALSE(w("the speed is at the max and we cannot go faster").matched);
+  CHECK_FALSE(w("my friend max said that he is coming later").matched);
+  CHECK_FALSE(w("go and see max then come back here again").matched);  // no punctuation, no greeting: ambiguous
+  // off by config, and the plain one-argument matcher (the Python corpus) is untouched
+  const WakeMatcher off = WakeMatcher::from_config(nlohmann::json{{"wake", {{"name_anywhere", false}}}});
+  CHECK_FALSE(off.match("Thanks Max! You can just close the cone now", 3.0).matched);
+  CHECK_FALSE(m.match("Thanks Max! You can just close the cone now").matched);
+}
+
+TEST_CASE("wake: a short near-miss of the name counts toward a repeated call") {
+  const WakeMatcher m = WakeMatcher::from_config(nlohmann::json::object());
+  auto near = [&](const char* t, double speech_s) { return m.is_short_near_miss(m.match(t, speech_s), t, speech_s); };
+  CHECK(near("Months", 0.5));   // the real 2026-11-15 log: "Max" heard as "Months" and "Match"
+  CHECK(near("Match", 0.58));
+  CHECK_FALSE(near("Nice", 0.45));          // nothing like the name
+  CHECK_FALSE(near("Max", 0.5));            // matched: not a near miss
+  CHECK_FALSE(near("Months", 2.5));         // not a short clip
+  CHECK_FALSE(near("Months and years", 0.5));
+  CHECK_FALSE(near("Months", 0.0));         // length unknown
+  const WakeMatcher off = WakeMatcher::from_config(nlohmann::json{{"wake", {{"repeat_wake", false}}}});
+  CHECK_FALSE(off.is_short_near_miss(off.match("Months", 0.5), "Months", 0.5));
+}

@@ -10,9 +10,19 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace max::gui {
+
+// ---------------------------------------------------------------- push-to-talk hotkey
+struct Hotkey {
+  unsigned mods = 0;  // RegisterHotKey modifier bits: Alt 1, Ctrl 2, Shift 4, Win 8
+  unsigned vk = 0;    // virtual-key code
+};
+/// "ctrl+alt+m", "Ctrl+Shift+F9", "win+space": modifiers (ctrl, alt, shift, win) joined by '+', then one key (a letter, a digit, F1-F24, space).
+/// At least one modifier is required (a bare letter would steal typing).  nullopt for "" (off) or anything else.
+std::optional<Hotkey> parse_hotkey(std::string_view spec);
 
 // ---------------------------------------------------------------- states -> words, orb, tray
 /// The orb animation for a state (see view.cpp for the motion of each).
@@ -24,7 +34,7 @@ struct Presence {
 };
 enum class TrayIcon { Idle, Listening, Busy, Confirm, Off, Error };
 
-/// Plain words for a state (UTF-8), exactly the Python app's labels ("Sleeping — say “Max”", ...).
+/// Plain words for a state (UTF-8), exactly the Python app's labels ("Listening for “Max”", ...; the idle state is not a sleep: the microphone is always open).
 std::string state_label(const std::string& state);
 Presence presence_for(const std::string& state);
 TrayIcon tray_icon_for(const std::string& state);

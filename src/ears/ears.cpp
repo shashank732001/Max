@@ -85,6 +85,13 @@ std::string Ears::wait_for_wake() {
       throw;
     }
     early_mode_ = 0;
+    if (listen_requested_.exchange(false)) {
+      log_info("ears", "wake: push-to-talk hotkey, listening now without the wake word");
+      std::lock_guard lk(timing_mu_);
+      timing_["wake"] = now_s();
+      timing_["command"] = now_s();
+      return {};
+    }
     if (!audio) continue;
     const audio::UtteranceStats st = segmenter_.last_stats;
     // A burst that only the idle profile lets through (under min_speech_ms) gets no tick and no mute unless it turns out to be the wake word.
@@ -98,8 +105,23 @@ std::string Ears::wait_for_wake() {
     const std::string text = transcribe_wake(*audio, st, clip);
     log_debug("ears", "wake pass heard {} characters", text.size());
     wake::WakeMatch match = matcher_.match(text, clip.speech_ms / 1000.0);
+    // "Max, Max, Max": a short clip the transcriber could not read as the name ("Match", "Months") but that sounds close to it, followed within
+    // a few seconds by another one, is a repeated call: the owner is shouting at Max.  A single near-miss never wakes him.
+    if (matcher_.is_short_near_miss(match, text, clip.speech_ms / 1000.0)) {
+      const double t = now_s();
+      if (last_near_miss_ > 0 && t - last_near_miss_ <= matcher_.repeat_window_s) {
+        match.matched = true;
+        match.remainder.clear();
+        match.words = 1;
+        match.via = "repeated call";
+        last_near_miss_ = 0;
+      } else {
+        last_near_miss_ = t;
+      }
+    }
     log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake");
     if (!match.matched) continue;
+    last_near_miss_ = 0;
     if (marginal) fire_capture();
     {
       std::lock_guard lk(timing_mu_);
@@ -732,6 +754,7 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
   const auto deadline = timeout_s ? std::optional<double>(now_s() + *timeout_s) : std::nullopt;
   for (;;) {
     if (closed_.load()) throw EarsClosed("ears closed");
+    if (early_mode_ == 1 && !segmenter_.speaking() && listen_requested_.load()) return std::nullopt;  // the hotkey: wait_for_wake takes it
     if (sync_epoch() || d_.mic->paused()) {
       sleep_ms(50);
       if (deadline && now_s() > *deadline) return std::nullopt;

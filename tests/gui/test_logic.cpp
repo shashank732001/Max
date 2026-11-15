@@ -16,7 +16,7 @@ using namespace max::gui;
 namespace fs = std::filesystem;
 
 TEST_CASE("gui: state words are the Python app's words") {
-  CHECK(state_label("idle") == "Sleeping \u2014 say \u201cMax\u201d");
+  CHECK(state_label("idle") == "Listening for \u201cMax\u201d");
   CHECK(state_label("listening") == "Listening");
   CHECK(state_label("thinking") == "Thinking");
   CHECK(state_label("speaking") == "Speaking");
@@ -196,4 +196,22 @@ TEST_CASE("gui: single-instance mutex naming and exclusivity") {
   }
   SingleInstance again(name);
   CHECK(again.first());
+}
+
+TEST_CASE("gui: the push-to-talk hotkey spec") {
+  auto h = parse_hotkey("ctrl+alt+m");
+  REQUIRE(h);
+  CHECK(h->mods == (MOD_CONTROL | MOD_ALT));
+  CHECK(h->vk == static_cast<unsigned>('M'));
+  auto f = parse_hotkey("Ctrl + Shift+F9");
+  REQUIRE(f);
+  CHECK(f->mods == (MOD_CONTROL | MOD_SHIFT));
+  CHECK(f->vk == static_cast<unsigned>(VK_F1 + 8));
+  CHECK(parse_hotkey("win+space")->vk == static_cast<unsigned>(VK_SPACE));
+  CHECK_FALSE(parse_hotkey(""));
+  CHECK_FALSE(parse_hotkey("m"));            // no modifier
+  CHECK_FALSE(parse_hotkey("ctrl+alt"));     // no key
+  CHECK_FALSE(parse_hotkey("ctrl+a+b"));     // two keys
+  CHECK_FALSE(parse_hotkey("ctrl+f25"));
+  CHECK_FALSE(parse_hotkey("ctrl+enter"));
 }

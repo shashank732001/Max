@@ -38,6 +38,11 @@ struct EchoGateConfig {
   double playing_db = -50.0;     // reference RMS (dBFS) that counts as "the laptop is playing"
   double gain_alpha = 0.1;       // slow adaptation of the echo gain per confident update
   bool aec = true;               // adaptive echo canceller on the loopback, used while Max speaks (barge-in)
+  // The gate silences microphone frames that look like the speakers' sound.  By default only for tail_ms after Max last spoke (his own voice and its
+  // room tail); with always = true also while music or a video plays (the owner's voice must then beat the music by margin_db, which a
+  // quiet voice cannot: this is what made Max deaf while YouTube played).
+  double tail_ms = 2000.0;       // [audio] echo_gate_tail_ms
+  bool always = false;           // [audio] echo_gate_always
   static EchoGateConfig from_config(const Json& cfg);  // [audio] echo_margin_db, echo_aec
 };
 
@@ -115,6 +120,7 @@ class EchoGate {
 
  private:
   void run();
+  void session(bool first, std::string& lost);  // one loopback from open to the end of its stream
   EchoGateConfig cfg_;
   mutable std::mutex mu_;
   EchoGateModel model_;

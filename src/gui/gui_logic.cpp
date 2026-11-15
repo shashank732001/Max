@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cstdlib>
 #include <utility>
 
 #include "core/util.hpp"
@@ -20,11 +21,45 @@ bool contains(const std::string& hay, const char* needle) { return hay.find(need
 
 }  // namespace
 
+std::optional<Hotkey> parse_hotkey(std::string_view spec) {
+  Hotkey hk;
+  std::string key;
+  size_t i = 0;
+  while (i <= spec.size()) {
+    size_t j = spec.find('+', i);
+    if (j == std::string_view::npos) j = spec.size();
+    std::string part;
+    for (char c : spec.substr(i, j - i))
+      if (c != ' ') part.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    i = j + 1;
+    if (part.empty()) return std::nullopt;
+    if (part == "ctrl" || part == "control") hk.mods |= MOD_CONTROL;
+    else if (part == "alt") hk.mods |= MOD_ALT;
+    else if (part == "shift") hk.mods |= MOD_SHIFT;
+    else if (part == "win" || part == "windows") hk.mods |= MOD_WIN;
+    else if (!key.empty()) return std::nullopt;
+    else key = part;
+  }
+  if (hk.mods == 0 || key.empty()) return std::nullopt;
+  if (key.size() == 1 && ((key[0] >= 'a' && key[0] <= 'z') || (key[0] >= '0' && key[0] <= '9'))) {
+    hk.vk = static_cast<unsigned>(std::toupper(static_cast<unsigned char>(key[0])));
+  } else if (key == "space") {
+    hk.vk = VK_SPACE;
+  } else if (key[0] == 'f' && key.size() <= 3 && key.find_first_not_of("0123456789", 1) == std::string::npos) {
+    const int n = std::atoi(key.c_str() + 1);
+    if (n < 1 || n > 24) return std::nullopt;
+    hk.vk = static_cast<unsigned>(VK_F1 + n - 1);
+  } else {
+    return std::nullopt;
+  }
+  return hk;
+}
+
 std::string state_label(const std::string& state) {
   if (state == "starting") return "Starting…";
   if (state == "loading_models") return "Loading speech models…";
   if (state == "locked") return "Locked";
-  if (state == "idle") return "Sleeping — say “Max”";
+  if (state == "idle") return "Listening for “Max”";
   if (state == "listening") return "Listening";
   if (state == "thinking") return "Thinking";
   if (state == "speaking") return "Speaking";

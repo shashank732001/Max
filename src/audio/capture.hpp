@@ -51,6 +51,8 @@ class CaptureStream {
   size_t available() const { return ring_.size(); }
   uint64_t dropped_samples() const { return dropped_.load(); }
   uint64_t captured_samples() const { return captured_.load(); }
+  /// How many times the device was lost and opened again (headphones plugged in, default device changed, driver reset).
+  uint64_t restarts() const { return restarts_.load(); }
   /// Device description after start() ("name, 48000 Hz, 2 ch, float").
   std::string description() const { return description_; }
   void set_options(const CaptureOptions& o) { options_ = o; }
@@ -61,11 +63,14 @@ class CaptureStream {
 
  private:
   void run();
+  /// One open device from start to the end of its stream.  `opened`: it got as far as capturing; `lost`: why it ended (empty on stop()).
+  void session(bool first, std::string& lost, bool& opened);
   SpscRing<float> ring_;
   std::atomic<bool> running_{false};
   std::atomic<bool> stop_{false};
   std::atomic<uint64_t> dropped_{0};
   std::atomic<uint64_t> captured_{0};
+  std::atomic<uint64_t> restarts_{0};
   std::string device_;
   std::string description_;
   std::string start_error_;

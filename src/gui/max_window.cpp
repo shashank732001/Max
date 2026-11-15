@@ -42,6 +42,7 @@ constexpr UINT kWmQuitNow = WM_APP + 2;  // finish Quit (the worker has been tol
 constexpr UINT kWmTray = WM_APP + 3;     // notification-area callback
 constexpr UINT_PTR kTimerAnim = 1;       // ~30 fps, only while the window is visible
 constexpr UINT kTrayId = 1;
+constexpr int kHotkeyId = 0x4D58;  // push-to-talk (RegisterHotKey id)
 constexpr UINT kCmdOpen = 1001;
 constexpr UINT kCmdToggle = 1002;
 constexpr UINT kCmdAutostart = 1003;
@@ -201,6 +202,7 @@ bool MaxWindow::create(bool start_hidden) {
   view_.set_autostart(!opts_.startup_dir.empty() && startup_enabled(opts_.startup_dir));
   prompts_ = std::make_unique<GuiPrompts>(queue_, hwnd_, shutting_down_);
   add_tray();
+  register_hotkey();
   log_info("gui", "window ready ({} backdrop, {} dpi, {} theme)", mica_ ? "Mica" : "solid", dpi_, dark_ ? "dark" : "light");
 
   if (start_hidden) {
@@ -373,7 +375,14 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
       if (lp != 0 && std::wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) apply_theme();
       return 0;
+    case WM_HOTKEY:
+      if (wp == kHotkeyId) {
+        log_info("gui", "push-to-talk hotkey pressed");
+        if (running_ && runner_) runner_->request_listen();
+      }
+      return 0;
     case WM_DESTROY:
+      if (hotkey_on_) UnregisterHotKey(hwnd_, kHotkeyId);
       remove_tray();
       PostQuitMessage(0);
       return 0;
@@ -539,6 +548,26 @@ void MaxWindow::action(Hit h) {
 void MaxWindow::toggle_run() {
   if (running_) stop_max();
   else start_max();
+}
+
+// [app] hotkey = "ctrl+alt+m": a global push-to-talk key.  Pressing it makes Max listen at once, with no wake word.  "" turns it off.
+void MaxWindow::register_hotkey() {
+  std::string spec = "ctrl+alt+m";
+  if (opts_.cfg.is_object() && opts_.cfg.contains("app") && opts_.cfg["app"].is_object() && opts_.cfg["app"].contains("hotkey") &&
+      opts_.cfg["app"]["hotkey"].is_string())
+    spec = opts_.cfg["app"]["hotkey"].get<std::string>();
+  if (spec.empty()) return;
+  const auto hk = parse_hotkey(spec);
+  if (!hk) {
+    log_warn("gui", "[app] hotkey \"{}\" is not understood (use e.g. \"ctrl+alt+m\"); no push-to-talk key", spec);
+    return;
+  }
+  if (RegisterHotKey(hwnd_, kHotkeyId, hk->mods | MOD_NOREPEAT, hk->vk)) {
+    hotkey_on_ = true;
+    log_info("gui", "push-to-talk hotkey {} registered", spec);
+  } else {
+    log_warn("gui", "could not register the push-to-talk hotkey {} (another program uses it? error {})", spec, GetLastError());
+  }
 }
 
 void MaxWindow::start_max() {

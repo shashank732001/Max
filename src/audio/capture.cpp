@@ -47,7 +47,32 @@ void CaptureStream::stop() {
 }
 
 
+// The microphone can go away while Max runs: headphones or a Bluetooth headset are plugged in or connect, the default device is switched, the
+// laptop wakes from sleep, a driver resets.  The WASAPI client then fails with AUDCLNT_E_DEVICE_INVALIDATED (or just stops delivering).  A session
+// that ran ends with `lost` set; this opens the (default) device again, forever, until stop().
 void CaptureStream::run() {
+  bool first = true;
+  int failed_opens = 0;
+  while (!stop_.load()) {
+    std::string lost;
+    bool opened = false;
+    session(first, lost, opened);
+    running_ = false;
+    if (first && !opened) return;  // never opened: start() reports why
+    first = false;
+    if (stop_.load()) break;
+    if (opened) {
+      failed_opens = 0;
+      ++restarts_;
+      log_warn("audio", "microphone stream lost ({}); opening the capture device again", lost);
+    } else if (++failed_opens == 1 || failed_opens % 15 == 0) {
+      log_warn("audio", "cannot reopen the microphone yet ({}); trying again", lost);
+    }
+    for (int i = 0; i < 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(failed_opens == 0 ? 15 : 50));
+  }
+}
+
+void CaptureStream::session(bool first, std::string& lost, bool& opened) {
   ComScope com;
   ComPtr<IMMDevice> dev;
   ComPtr<IAudioClient> client;
@@ -55,8 +80,11 @@ void CaptureStream::run() {
   WAVEFORMATEX* mix = nullptr;
   HANDLE event = nullptr;
   auto fail = [&](const std::string& why) {
-    start_error_ = why;
-    start_state_ = 2;
+    if (first) {
+      start_error_ = why;
+      start_state_ = 2;
+    }
+    lost = why;
     if (mix) CoTaskMemFree(mix);
     if (event) CloseHandle(event);
   };
@@ -167,17 +195,45 @@ void CaptureStream::run() {
   Resampler rs(static_cast<double>(fmt.sample_rate), static_cast<double>(kSampleRate));
   std::vector<float> mono, resampled;
   running_ = true;
+  opened = true;
   start_state_ = 1;
+  if (!first) log_info("audio", "microphone reopened: {}", description_);
 
+  // Which device the default is, to notice a switch (headphones plugged in, a Bluetooth headset connected).  Only when following the default.
+  auto id_of = [](IMMDevice* d) {
+    std::wstring s;
+    LPWSTR id = nullptr;
+    if (d && SUCCEEDED(d->GetId(&id)) && id) s = id;
+    if (id) CoTaskMemFree(id);
+    return s;
+  };
+  const std::wstring opened_id = device_.empty() ? id_of(dev.get()) : std::wstring();
+  using SteadyClock = std::chrono::steady_clock;
+  auto last_data = SteadyClock::now(), last_check = last_data;
   while (!stop_.load()) {
     DWORD w = WaitForSingleObject(event, 100);
-    if (w == WAIT_FAILED) break;
+    if (w == WAIT_FAILED) {
+      lost = "waiting for audio failed";
+      break;
+    }
     UINT32 packet = 0;
-    while (SUCCEEDED(cap->GetNextPacketSize(&packet)) && packet > 0) {
+    bool got = false;
+    for (;;) {
+      const HRESULT hp = cap->GetNextPacketSize(&packet);
+      if (FAILED(hp)) {
+        lost = "the device reported an error, " + hresult_text(hp);
+        break;
+      }
+      if (packet == 0) break;
       BYTE* data = nullptr;
       UINT32 frames = 0;
       DWORD flags = 0;
-      if (FAILED(cap->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
+      const HRESULT hb = cap->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+      if (FAILED(hb)) {
+        lost = "the device reported an error, " + hresult_text(hb);
+        break;
+      }
+      got = true;
       to_mono(data, frames, fmt, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0, mono);
       cap->ReleaseBuffer(frames);
       resampled.clear();
@@ -186,12 +242,30 @@ void CaptureStream::run() {
       const size_t stored = ring_.push(resampled.data(), resampled.size());
       if (stored < resampled.size()) dropped_ += resampled.size() - stored;
     }
+    if (!lost.empty()) break;
+    const auto now = SteadyClock::now();
+    if (got) {
+      last_data = now;
+    } else if (now - last_data > std::chrono::seconds(3)) {
+      lost = "no audio for 3 s";
+      break;
+    }
+    if (!opened_id.empty() && now - last_check >= std::chrono::seconds(1)) {
+      last_check = now;
+      ComPtr<IMMDevice> cur;
+      std::string derr;
+      if (open_endpoint(true, "", cur, derr) && id_of(cur.get()) != opened_id) {
+        lost = "the default input device changed";
+        break;
+      }
+    }
   }
   client->Stop();
   if (mm) AvRevertMmThreadCharacteristics(mm);
   if (mix) CoTaskMemFree(mix);
   CloseHandle(event);
   running_ = false;
+  if (stop_.load()) lost.clear();
 }
 
 }  // namespace max::audio

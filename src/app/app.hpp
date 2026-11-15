@@ -67,6 +67,8 @@ class MaxApp {
   int run();
   /// Any thread: shut down cleanly (unblocks the ears, the voice and the model turn; run() then returns).
   void request_stop();
+  /// Any thread (the push-to-talk hotkey): listen now, no wake word.
+  void request_listen();
   bool exit_requested() const { return exit_requested_.load(); }
 
   // One conversation: the name (and maybe the request) was heard; talk until the owner is done.

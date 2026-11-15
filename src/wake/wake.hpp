@@ -17,6 +17,8 @@ inline constexpr double kDefaultShortMaxMs = 1200.0;
 inline constexpr int kDefaultShortMaxWords = 2;
 inline constexpr int kDefaultMaxLeadWords = 1;
 inline constexpr int kDefaultTrailingMaxWords = 8;
+inline constexpr double kDefaultNearMissScore = 40.0;
+inline constexpr double kDefaultRepeatWindowS = 10.0;
 
 struct WakeMatch {
   bool matched = false;
@@ -40,6 +42,10 @@ struct WakeMatcher {
   std::vector<std::string> short_aliases = kDefaultShortAliases;  // single words; [] = off
   double short_max_ms = kDefaultShortMaxMs;
   int short_max_words = kDefaultShortMaxWords;
+  bool name_anywhere = true;        // [wake] name_anywhere: "Thanks, Max. Open Chrome", "so hey Max what time is it" (the two-argument match)
+  double near_miss_score = 40.0;    // [wake] repeat_min_score: a short clip this close to the name counts toward a repeated call
+  bool repeat_wake = true;          // [wake] repeat_wake: two short near-misses in repeat_window_s = "Max, Max" the transcriber could not read
+  double repeat_window_s = 10.0;    // [wake] repeat_window_s
 
   /// From the config's [wake] section (same rules as WakeMatcher.from_config in Python).
   static WakeMatcher from_config(const nlohmann::json& cfg);
@@ -50,6 +56,9 @@ struct WakeMatcher {
   /// short_max_words words that are all short_aliases ("mac", "marks", ...) is a bare "Max" the transcriber misheard.  speech_s <= 0 =
   /// unknown: no short rule.  Longer sentences keep the strict rules ("at max volume", "Max Payne" stay rejected).
   WakeMatch match(std::string_view transcript, double speech_s) const;
+  /// A short idle clip (<= short_max_ms of speech, <= short_max_words words) that did not match but whose first words score at least
+  /// near_miss_score against the name ("Match", "Months" for "Max"): evidence for a repeated call, see Ears::wait_for_wake.
+  bool is_short_near_miss(const WakeMatch& m, std::string_view transcript, double speech_s) const;
 };
 
 /// Lowercase, drop punctuation/apostrophes, collapse whitespace.

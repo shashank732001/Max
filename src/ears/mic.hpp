@@ -145,7 +145,10 @@ class MicStream {
   void monitor();
   /// While on, the loopback gate does not silence frames; instead (when the loopback runs) the echo canceller cleans them and
   /// the frames carry the canceller's reference (Frame::cancelled).  monitor() turns it on; pause()/resume() turn it off.
-  void set_gate_bypass(bool on) { gate_bypass_ = on; }
+  void set_gate_bypass(bool on) {
+    if (!on) gate_until_ = clock_() + echo_cfg_.tail_ms / 1000.0;  // Max's voice was just playing: the gate covers its tail
+    gate_bypass_ = on;
+  }
   bool gate_bypass() const { return gate_bypass_.load(); }
   /// True when Windows' echo cancellation is confirmed active on the capture stream.
   bool system_aec_active() const { return source_ && source_->system_aec_active(); }
@@ -176,6 +179,9 @@ class MicStream {
   mutable std::mutex mu_;
   size_t muted_loud_ = 0;      // loud frames dropped inside a mute window since the last accepted frame (reader thread only)
   double muted_peak_ = 0;
+  std::atomic<double> gate_until_{0.0};  // the loopback gate is applied until this time (Max's own voice and its tail); see EchoGateConfig::tail_ms
+  size_t gated_loud_ = 0;                // loud frames the gate silenced since the last report (reader thread only)
+  double gated_peak_ = 0, gated_report_ = 0;
   std::mutex stop_mu_;  // stop() runs from the app thread (shutdown) and from request_stop() at the same time: one joins, the other waits
   std::condition_variable cv_;
   std::deque<Frame> queue_;

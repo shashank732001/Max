@@ -134,7 +134,8 @@ void MicStream::start() {
         gate_.reset();
         echo_note_ = echo_note_.empty() ? "gate unavailable" : echo_note_ + "; gate unavailable";
       } else {
-        log_info("ears", "echo gate on (margin {:.0f} dB)", echo_cfg_.margin_db);
+        log_info("ears", "echo gate on (margin {:.0f} dB; {})", echo_cfg_.margin_db,
+                 echo_cfg_.always ? std::string("applied all the time") : std::format("applied only for {:.0f} ms after Max speaks", echo_cfg_.tail_ms));
       }
     }
     stop_ = false;
@@ -193,7 +194,21 @@ void MicStream::feed(const float* frame, double ts) {
   // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_): then the adaptive echo
   // canceller subtracts it (the owner's voice, however quiet next to the echo, stays), or the raw microphone passes.
   if (gate_ && !gate_bypass_.load()) {
-    gate_->apply(f.samples.data(), kFrame, ts);
+    // Only Max's own voice (and its tail) is gated: other sound from the speakers (music, a video) must not hide the owner's voice.
+    if (echo_cfg_.always || now < gate_until_.load()) {
+      float pk = 0;
+      for (size_t i = 0; i < kFrame; ++i) pk = std::max(pk, std::fabs(f.samples[i]));
+      if (gate_->apply(f.samples.data(), kFrame, ts) && pk > 0.03f) {
+        ++gated_loud_;
+        gated_peak_ = std::max(gated_peak_, static_cast<double>(pk));
+        if (now - gated_report_ >= 5.0 && gated_loud_ >= 3) {
+          log_info("ears", "mic: the echo gate silenced {} loud frames (peak {:.1f} dBFS) as the speakers' sound", gated_loud_, 20.0 * std::log10(gated_peak_ + 1e-9));
+          gated_report_ = now;
+          gated_loud_ = 0;
+          gated_peak_ = 0;
+        }
+      }
+    }
   } else if (gate_) {
     auto out = std::make_unique<EchoCanceller::Out>();
     if (gate_->cancel(f.samples.data(), ts, *out)) {
@@ -249,6 +264,7 @@ void MicStream::pause() {
 void MicStream::resume() {
   flush();
   ignore_until_ = clock_() + guard_s_;
+  gate_until_ = clock_() + guard_s_ + echo_cfg_.tail_ms / 1000.0;
   gate_bypass_ = false;
   paused_ = false;
 }

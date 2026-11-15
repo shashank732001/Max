@@ -18,6 +18,9 @@
 #                              # when Windows accepts the speakers as its reference, otherwise the plain mic + the loopback gate;
 #                              # system = Windows' communications stream (may colour your voice) ; gate = loopback gate only; off = nothing
 # echo_margin_db = 6.0         # gate: your voice must be this far above the predicted echo to pass
+# echo_gate_tail_ms = 2000     # the loopback gate (silences what looks like the speakers' sound) is applied only this long after Max last spoke:
+#                              # his own voice and its tail.  Music or a video playing on the PC no longer hides your voice from the wake word
+# echo_gate_always = false     # true = the old behaviour: gate all system sound all the time (your voice must beat the music by echo_margin_db)
 # echo_aec = true              # while Max speaks (talk-over detection) an adaptive echo canceller on the speaker loopback subtracts
 #                              # his voice from the mic, so you can interrupt even when the speakers are louder than you; false = the
 #                              # older level detector on the gated mic
@@ -29,6 +32,10 @@
 # names = ["max", "maxx", "maks"]   # spellings that call him on their own: "Max, open Chrome", "Max?", "what time is it, Max?"
 #                              # (set to [] to require "hey max").  "Mac", "Marks", "Matt" are not in the list: they only
 #                              # count after a greeting
+# name_anywhere = true         # the name counts anywhere in a sentence: "Thanks, Max. Open Chrome", "so hey Max what time is it", "..., Max?" at any length.
+#                              # Mid-sentence it needs a comma or ! ? . next to it, a greeting before it, or to be the last word ("set a max of 5" never wakes him)
+# repeat_wake = true           # "Max, Max, Max": two short clips within repeat_window_s whose transcript is close to the name ("Match", "Months")
+# repeat_window_s = 10.0       # wake him, so a transcriber that cannot read a lone "Max" does not make you shout; repeat_min_score = 40 sets "close"
 # trailing_max_words = 8       # "..., Max?" at the end only counts in utterances up to this many words
 # dangling_wait_ms = 1500.0    # a sentence that stops on "open", "to", "and", "the", "my"... is held open this long for the rest (0 = off)
 # threshold = 88.0             # fuzzy match score on a 0-100 scale (higher = stricter)
@@ -167,6 +174,8 @@ timeout_s = 45                     # longest an answer may take (then HTTP 504)
 data_dir = "data"          # encrypted memory, secrets vault, logs
 
 [app]
+hotkey = "ctrl+alt+m"      # window app (MaxApp.exe): a global push-to-talk key.  Press it and Max listens at once, no wake word ("" = off).
+                           # Modifiers ctrl, alt, shift, win plus a letter, digit, F1-F24 or space
 followup_window_s = 20.0   # conversation mode: after a reply, keep listening this long without the name (renewed each exchange)
 listen_timeout_s = 8.0     # how long to wait for a request after he answered his name
 ack_phrases = ["Yeah?", "Mm-hm?", "What's up?", "Yes?", "I'm here."]   # said when called by name alone (never the same twice in a row)

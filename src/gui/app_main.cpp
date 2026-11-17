@@ -135,7 +135,8 @@ int APIENTRY wWinMain(HINSTANCE hinst, HINSTANCE /*previous*/, LPWSTR /*cmd_line
     }
 
     max::gui::MaxWindow window(std::move(opt));
-    if (!window.create(cli.minimized)) return 1;
+    // The window opens only from the tray icon; --demo shows it at once (screenshots) unless --minimized.
+    if (!window.create(cli.demo && !cli.minimized)) return 1;
     return window.run();
   } catch (const std::exception& e) {
     max::log_error("gui", "fatal: {}", e.what());

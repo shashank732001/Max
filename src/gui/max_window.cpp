@@ -147,7 +147,7 @@ MaxWindow::~MaxWindow() {
   }
 }
 
-bool MaxWindow::create(bool start_hidden) {
+bool MaxWindow::create(bool show_window_now) {
   t0_ = Clock::now();
   last_frame_ = t0_;
   dpi_ = GetDpiForSystem();
@@ -205,13 +205,17 @@ bool MaxWindow::create(bool start_hidden) {
   register_hotkey();
   log_info("gui", "window ready ({} backdrop, {} dpi, {} theme)", mica_ ? "Mica" : "solid", dpi_, dark_ ? "dark" : "light");
 
-  if (start_hidden) {
-    refresh_visible();
-    start_max();
-  } else {
-    show_window();
-    if (opts_.cli.demo) start_max();
-  }
+  // [ui] orb_position = "bottom" | "top": where the conversation orb slides in.  Without the overlay Max still runs (tray only).
+  std::string edge = "bottom";
+  if (opts_.cfg.is_object() && opts_.cfg.contains("ui") && opts_.cfg["ui"].is_object() && opts_.cfg["ui"].contains("orb_position") &&
+      opts_.cfg["ui"]["orb_position"].is_string())
+    edge = opts_.cfg["ui"]["orb_position"].get<std::string>();
+  if (!overlay_.create(opts_.hinst, parse_orb_edge(edge), dark_)) log_warn("gui", "the orb overlay is not available; Max runs in the tray only");
+
+  // The window never opens by itself: Max starts at once and lives in the tray (click the icon to open the window).
+  if (show_window_now) show_window();
+  else refresh_visible();
+  start_max();
   return true;
 }
 
@@ -252,8 +256,8 @@ LRESULT MaxWindow::dispatch(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg_show_ != 0 && msg == msg_show_) {
-    show_window();
+  if (msg_show_ != 0 && msg == msg_show_) {  // a second launch: the window still opens only from the tray
+    balloon("Max is already running", "Click the Max icon in the notification area to open the window.");
     return 0;
   }
   if (msg_taskbar_ != 0 && msg == msg_taskbar_) {  // Explorer restarted: the icon must be added again
@@ -410,7 +414,7 @@ void MaxWindow::handle_event(UiEvent& e) {
       break;
     case EventKind::Line:
       add_line(LineKind::System, e.text);
-      if (is_important(e.text)) message_box(e.text);
+      if (is_important(e.text)) notify(e.text);
       break;
     case EventKind::Prompt:
       if (e.prompt) show_prompt(e.prompt);
@@ -422,7 +426,7 @@ void MaxWindow::handle_event(UiEvent& e) {
       // The worker died: the details are logged, and the window shows an error state (not only a message box).
       log_error("gui", "worker stopped with an error: {}", e.text);
       on_state("error", e.text);
-      message_box(e.text);
+      notify(e.text);
       break;
   }
 }
@@ -435,8 +439,7 @@ void MaxWindow::show_prompt(const std::shared_ptr<PromptRequest>& req) {
     return;
   }
   std::string text;
-  log_info("gui", "passphrase or answer requested");
-  show_window();  // bring Max's window to the front (it may be hidden or behind others) so the dialog is seen
+  log_info("gui", "passphrase or answer requested");  // the dialog shows itself in front; the main window stays as it is
   ++modal_depth_;
   EnableWindow(hwnd_, FALSE);
   const bool ok = run_prompt_dialog(opts_.hinst, dpi_, dark_, req->prompt, req->secret, text);
@@ -461,7 +464,7 @@ void MaxWindow::on_state(const std::string& state, const std::string& detail) {
   if (state == "confirming" && !detail.empty()) view_.set_banner_prompt(detail);
   for (const Line& l : conversation_lines(state, detail)) add_line(l.kind, l.text);
   update_tray();
-  if (state == "confirming" && !detail.empty() && !visible_) balloon("Max is asking", detail);
+  overlay_.on_state(state, detail);  // the orb (and the subtitle while Max speaks); it slides away when the conversation ends
   paint_now();
 }
 
@@ -471,6 +474,7 @@ void MaxWindow::on_finished(int code) {
   runner_.reset();
   running_ = false;
   stopping_ = false;
+  overlay_.dismiss();
   if (!quitting_) refresh_view();
 }
 
@@ -693,6 +697,13 @@ void MaxWindow::refresh_view() {
   paint_now();
 }
 
+void MaxWindow::notify(const std::string& text) {
+  // A problem to read: a message box over the window when it is open; otherwise a notification from the tray icon, so no
+  // window pops up by itself.  Without a tray icon there is nowhere else to say it.
+  if (visible_ || !tray_added_) message_box(text);
+  else balloon("Max", text);
+}
+
 void MaxWindow::message_box(const std::string& text) {
   ++modal_depth_;
   MessageBoxW(hwnd_, widen(text).c_str(), L"Max", MB_OK | MB_ICONWARNING);
@@ -719,6 +730,7 @@ void MaxWindow::update_timer() {
 void MaxWindow::apply_theme() {
   dark_ = read_system_dark();
   view_.set_dark(dark_);
+  overlay_.set_dark(dark_);
   const BOOL d = dark_ ? TRUE : FALSE;
   DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof d);
   paint_now();

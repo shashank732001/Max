@@ -15,6 +15,7 @@
 #include "app/runner.hpp"
 #include "core/config.hpp"
 #include "gui/gui_logic.hpp"
+#include "gui/orb_overlay.hpp"
 #include "gui/renderer.hpp"
 #include "gui/view.hpp"
 
@@ -38,9 +39,9 @@ class MaxWindow {
   MaxWindow(const MaxWindow&) = delete;
   MaxWindow& operator=(const MaxWindow&) = delete;
 
-  /// Window, backdrop, drawing and tray icon.  `start_hidden`: start in the tray and start Max.  False when the window
-  /// cannot be made (already logged).
-  bool create(bool start_hidden);
+  /// Window, backdrop, drawing, orb overlay and tray icon, then Max is started.  The window stays hidden (it opens only from
+  /// the tray icon) unless `show_window_now` (--demo without --minimized).  False when the window cannot be made (already logged).
+  bool create(bool show_window_now);
   /// The message loop; returns when Quit has finished.
   int run();
 
@@ -73,6 +74,7 @@ class MaxWindow {
   void refresh_visible();
   void refresh_view();
   void message_box(const std::string& text);
+  void notify(const std::string& text);
 
   // window and drawing
   void paint_now();
@@ -114,6 +116,7 @@ class MaxWindow {
 
   View view_;
   Renderer renderer_;
+  OrbOverlay overlay_;  // the click-through orb shown during a conversation (the window itself opens only from the tray)
   UiQueue queue_;
   std::atomic<bool> shutting_down_{false};
   std::atomic<bool> demo_stop_{false};

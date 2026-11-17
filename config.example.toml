@@ -191,6 +191,10 @@ timeout_s = 45                     # longest an answer may take (then HTTP 504)
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs
 
+[ui]
+orb_position = "bottom"   # window app (MaxApp.exe): where the conversation orb slides in, "bottom" (above the taskbar) or "top".
+                           # The orb is click-through; the main window opens only from the tray icon
+
 [app]
 hotkey = "ctrl+alt+m"      # window app (MaxApp.exe): a global push-to-talk key.  Press it and Max listens at once, no wake word ("" = off).
                            # Modifiers ctrl, alt, shift, win plus a letter, digit, F1-F24 or space

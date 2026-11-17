@@ -209,7 +209,40 @@ std::string declined_message(const std::string& reply) {
 
 bool tok_match(const std::string& tok, const std::string& word) { return py::difflib_ratio(tok, word) >= 0.75; }
 
-bool challenge_matches(const std::string& answer, const std::string& challenge, const std::string& prompt, const std::string& retry_prompt) {
+// C++ only (GateCallbacks::lenient_answers).  Only ever asked after classify_answer found nothing clear, so it can turn an
+// "unclear" into a yes or a no but never overrides a decline, a qualifier or an echo of Max's own question.
+std::string classify_answer_lenient(const std::string& answer, const std::string& prompt, const std::string& retry_prompt) {
+  static const std::set<std::string> kNo = {"never", "not", "skip", "leave", "wrong", "incorrect", "refuse", "deny", "negative", "nope", "nah"};
+  // Words that say yes by themselves ...
+  static const std::set<std::string> kCore = {"yes", "yeah", "yea", "yep", "yup", "ya", "yay", "sure", "ok", "okay", "k", "absolutely", "definitely",
+                                              "certainly", "affirmative", "proceed", "confirm", "confirmed", "correct", "right", "alright", "fine",
+                                              "ahead", "continue", "good", "works", "course"};
+  // ... and words that may surround them.
+  static const std::set<std::string> kSoft = {"do", "it", "go", "on", "for", "sir", "thanks", "thank", "you", "that's", "thats", "that", "is", "the", "a",
+                                              "just", "now", "then", "so", "well", "max", "hey", "uh", "um", "er", "hmm", "ah", "oh", "sounds", "of",
+                                              "i", "please", "yes", "this", "one", "go", "ahead", "me", "thing"};
+  // Not normalise_answer(): it drops a leading "ok" / "okay" as filler, which would leave a bare "OK." with nothing in it.
+  static const Regex& rx = Regex::get(R"([^\w\s'])");
+  std::vector<std::string> words = py::split_ws(rx.sub(py::lower(answer), " "));
+  if (words.empty() || words.size() > 8) return "unclear";
+  if (is_echo(words, {prompt, retry_prompt})) return "unclear";
+  if (has_no_term(words)) return "no";
+  for (const auto& w : words) if (kNo.count(w)) return "no";
+  for (const auto& w : words) if (QUALIFIERS.count(w)) return "no";
+  if (words[0] == "but") return "no";
+  bool core = false;
+  for (size_t i = 0; i < words.size(); ++i) {
+    const std::string& w = words[i];
+    if (kCore.count(w)) core = true;
+    else if (w == "it" && i > 0 && (words[i - 1] == "do" || words[i - 1] == "for")) core = true;  // "do it", "go for it"
+    else if (!kSoft.count(w)) return "unclear";
+  }
+  return core ? "yes" : "unclear";
+}
+
+namespace {
+bool challenge_matches_at(const std::string& answer, const std::string& challenge, const std::string& prompt, const std::string& retry_prompt,
+                          double tok_min, double all_min) {
   std::vector<std::string> words = normalise_answer(answer);
   if (words.empty() || has_no_term(words)) return false;
   std::vector<std::string> targets = py::split_ws(challenge);
@@ -217,7 +250,7 @@ bool challenge_matches(const std::string& answer, const std::string& challenge, 
   std::vector<std::string> matched;
   for (const auto& target : targets) {
     std::optional<size_t> best;
-    for (size_t k = 0; k < words.size(); ++k) if (!used.count(k) && tok_match(words[k], target)) { best = k; break; }
+    for (size_t k = 0; k < words.size(); ++k) if (!used.count(k) && py::difflib_ratio(words[k], target) >= tok_min) { best = k; break; }
     if (!best) return false;
     used.insert(*best);
     matched.push_back(words[*best]);
@@ -237,7 +270,18 @@ bool challenge_matches(const std::string& answer, const std::string& challenge, 
       if (!wording.empty() && py::difflib_ratio(heard, wording) > 0.6) return false;
     }
   }
-  return py::difflib_ratio(py::join(matched, " "), challenge) >= 0.8;
+  return py::difflib_ratio(py::join(matched, " "), challenge) >= all_min;
+}
+}  // namespace
+
+bool challenge_matches(const std::string& answer, const std::string& challenge, const std::string& prompt, const std::string& retry_prompt) {
+  return challenge_matches_at(answer, challenge, prompt, retry_prompt, 0.75, 0.8);
+}
+
+// C++ only (GateCallbacks::lenient_answers): the same checks (no decline, nothing but the two words and a little filler, no echo of
+// the prompt) with room for the small misspellings a speech decoder makes of a rare word ("ambar anker" for "amber anchor").
+bool challenge_matches_lenient(const std::string& answer, const std::string& challenge, const std::string& prompt, const std::string& retry_prompt) {
+  return challenge_matches_at(answer, challenge, prompt, retry_prompt, 0.6, 0.72);
 }
 
 // ---------------------------------------------------------------- canonical form / hashing / audit redaction (B8)

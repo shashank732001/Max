@@ -85,6 +85,10 @@ bool has_no_term(const std::vector<std::string>& words);                      //
 std::string classify_answer(const std::string& answer, const std::string& prompt = "", const std::string& retry_prompt = "");
 bool challenge_matches(const std::string& answer, const std::string& challenge, const std::string& prompt = "",
                        const std::string& retry_prompt = "");
+/// C++ only (GateCallbacks::lenient_answers): called when classify_answer / challenge_matches found nothing clear.
+std::string classify_answer_lenient(const std::string& answer, const std::string& prompt = "", const std::string& retry_prompt = "");
+bool challenge_matches_lenient(const std::string& answer, const std::string& challenge, const std::string& prompt = "",
+                               const std::string& retry_prompt = "");
 std::string prompt_key(const std::string& prompt);
 std::string declined_message(const std::string& reply);   // RiskGate._declined_message
 bool tok_match(const std::string& tok, const std::string& word);

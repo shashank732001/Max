@@ -769,3 +769,83 @@ TEST_CASE("ears: a pause the owner talks through is judged again, and a sentence
   REQUIRE(wait_until([&] { return b.done.load(); }));
   CHECK(*b.value == "open youtube and");
 }
+
+// ------------------------------------------------------------------------------------------ the answer to a question Max asked
+
+// Frames are 32 ms.  Without the early-think callback (during a gate question the app switches it off) a plain listen() needs the normal
+// 500 ms closing silence (the 16th silent frame); listen_reply() shortens it for a short answer to 300 ms (the 10th) and keeps the one decode.
+TEST_CASE("ears: listen_reply ends a one-word answer after the short silence (10 frames), listen() still waits the normal 16") {
+  {
+    Harness h;
+    h.stt->texts = {"Yes."};
+    Async<std::optional<std::string>> a([&] { return h.ears->listen_reply(3.0); });
+    h.utterance(14, 10);
+    REQUIRE(wait_until([&] { return a.done.load(); }));
+    REQUIRE(a.value.has_value());
+    CHECK(*a.value == "Yes.");
+    CHECK(h.stt->calls() == 1);  // the decode at the pause was the final one
+  }
+  {
+    Harness h;  // before: the same answer through listen() was still open after 10 silent frames
+    h.stt->texts = {"Yes."};
+    Async<std::optional<std::string>> a([&] { return h.ears->listen(3.0); });
+    h.utterance(14, 10);
+    sleep_ms(150);
+    CHECK_FALSE(a.done.load());
+    h.frames(0.0f, 8);
+    REQUIRE(wait_until([&] { return a.done.load(); }));
+    CHECK(*a.value == "Yes.");
+  }
+}
+
+TEST_CASE("ears: listen_reply keeps the normal silence for a long answer and for a sentence that stops mid-phrase") {
+  Harness h;
+  h.stt->texts = {"yes but only do it for the first two files please"};  // 11 words: a sentence, not an answer
+  Async<std::optional<std::string>> a([&] { return h.ears->listen_reply(3.0); });
+  h.utterance(14, 10);
+  sleep_ms(150);
+  CHECK_FALSE(a.done.load());
+  h.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(*a.value == "yes but only do it for the first two files please");
+
+  Harness d(200.0);
+  d.stt->texts = {"yes and"};
+  Async<std::optional<std::string>> b([&] { return d.ears->listen_reply(3.0); });
+  d.utterance(14, 10);
+  sleep_ms(150);
+  CHECK_FALSE(b.done.load());  // "... and": the rest of the answer may still come
+  d.frames(0.0f, 8);
+  REQUIRE(wait_until([&] { return b.done.load(); }));
+}
+
+TEST_CASE("ears: listen_reply makes no 'I heard you' tick and no mute, and a timeout with nobody speaking returns nothing") {
+  Harness h;
+  std::atomic<int> ticks{0};
+  h.ears->set_on_capture([&] { ++ticks; });
+  h.stt->texts = {"Yes.", "what time is it"};
+  Async<std::optional<std::string>> a([&] { return h.ears->listen_reply(3.0); });
+  h.utterance(14, 10);
+  REQUIRE(wait_until([&] { return a.done.load(); }));
+  CHECK(ticks.load() == 0);  // the action follows at once: no tick, no mic mute after the answer
+  Async<std::optional<std::string>> b([&] { return h.ears->listen(3.0); });  // a request still gets its tick
+  h.utterance(14, 17);
+  REQUIRE(wait_until([&] { return b.done.load(); }));
+  CHECK(ticks.load() == 1);
+  const double t0 = monotonic_seconds();
+  CHECK_FALSE(h.ears->listen_reply(0.3).has_value());
+  CHECK(monotonic_seconds() - t0 < 1.5);
+}
+
+// The stall guard: a microphone that never goes quiet (a fan, a TV) used to hold a confirmation open for as long as the noise lasted, because
+// a listen never gives up while something is being said.  listen_reply gives up kReplyOvertimeS after its timeout.
+TEST_CASE("ears: listen_reply does not wait for ever over continuous noise") {
+  Harness h;
+  h.stt->texts = {"mmm"};
+  const double t0 = monotonic_seconds();
+  Async<std::optional<std::string>> a([&] { return h.ears->listen_reply(0.3); });
+  h.frames(0.5f, 200);  // speech that never stops (6.4 s of audio, read at once)
+  REQUIRE(wait_until([&] { return a.done.load(); }, 12.0));
+  const double dt = monotonic_seconds() - t0;
+  CHECK(dt < kReplyOvertimeS + 3.0);  // (the segmenter's own longest-utterance rule usually ends it first; this is the backstop)
+}

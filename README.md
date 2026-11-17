@@ -187,6 +187,14 @@ drops only that action; nothing is remembered and later requests work as usual).
 error telling the model to focus the target app first. Reading or changing Max's own secrets (vault files, `unlock.dpapi`, `ask.token`)
 and extracting saved credentials are always refused, whatever `block_mode` says; `"deny"` makes every refusal final again.
 
+A plain yes/no question accepts the ordinary ways of answering ("yeah, go ahead Max", "okay do it", "sounds good", "not now thanks"); a
+sentence that is neither is asked once more, never guessed. The two challenge words tolerate the small misspellings of a speech decoder.
+A short answer ends after 300 ms of silence instead of 500 ms. If no usable answer comes in time (or the whole question has taken 40
+seconds), Max says "I didn't catch that, so I left it.", the action is not done, the turn ends and he listens again. If an approved action
+then takes a long time, Max says a short "still working" line every 20 seconds instead of staying silent. `data\max.log` records each
+confirmation (the `gate:` lines: the question, what was heard, the decision) so a stuck one can be diagnosed; the two challenge words and
+the tool input are never logged.
+
 ## Triton / ask endpoint
 
 Max can answer questions for another local program, the Triton assistant. Switch it on with `[ask] enabled = true` in

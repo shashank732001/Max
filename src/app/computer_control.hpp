@@ -26,6 +26,7 @@ struct ComputerControlHost {
   std::function<void(const std::string&)> chime;               // may be empty
   std::function<void(const gate::Json&)> audit;                // the single audit writer
   std::function<bool(const std::string&)> console_confirm;     // REPEAT-tier console Enter (empty = none)
+  std::function<void()> unanswered;                            // a confirmation got no answer in time: end the turn (may be empty)
   std::mutex* dialog_lock = nullptr;
   std::filesystem::path root;                                  // Max's folder: config.toml, data\ (vault), models
   std::filesystem::path exe_dir;                               // folder of the running executable (protected like Max's own)

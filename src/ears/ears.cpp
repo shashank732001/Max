@@ -168,7 +168,11 @@ std::string Ears::wait_for_wake() {
   }
 }
 
-std::optional<std::string> Ears::listen(double timeout_s) {
+std::optional<std::string> Ears::listen(double timeout_s) { return listen_impl(timeout_s, false); }
+
+std::optional<std::string> Ears::listen_reply(double timeout_s) { return listen_impl(timeout_s, true); }
+
+std::optional<std::string> Ears::listen_impl(double timeout_s, bool reply) {
   end_continuation();
   d_.mic->start();
   {
@@ -178,16 +182,19 @@ std::optional<std::string> Ears::listen(double timeout_s) {
   }
   segmenter_.hold_short = false;
   early_mode_ = 2;
+  reply_mode_ = reply;
   std::optional<Audio> audio;
   try {
     audio = next_utterance(timeout_s);
   } catch (...) {
     early_mode_ = 0;
+    reply_mode_ = false;
     throw;
   }
   early_mode_ = 0;
+  reply_mode_ = false;
   if (!audio) return std::nullopt;
-  note_capture();
+  note_capture(!reply);  // an answer to a question: no tick and no mute, the action follows at once
   std::string text = transcribe_final(*d_.command_stt, *audio);
   extend_dangling(*audio, text);
   {
@@ -266,7 +273,7 @@ void Ears::maybe_early() {
     cb = on_early_;
     veto = early_veto_;
   }
-  if (!cb) return;
+  if (!cb && !reply_mode_) return;  // an answer to Max's question decodes at the pause too: it is how a yes ends sooner
   try {
     const Audio audio = segmenter_.snapshot();
     ITranscriber& stt = early_mode_ == 1 ? *d_.wake_stt : *d_.command_stt;
@@ -287,6 +294,17 @@ void Ears::maybe_early() {
     if (a == std::string::npos) return;
     text = text.substr(a, text.find_last_not_of(" \t\r\n") - a + 1);
     if (wake::ends_with_dangling_word(text)) return;  // mid-phrase: wait for the rest
+    if (reply_mode_) {
+      // A short answer ("yes", "yeah go ahead Max") is over: close after kReplySilenceMs, and the text decoded here is the final one.
+      size_t words = 0;
+      for (size_t i = 0; i < text.size(); ++i)
+        if (text[i] != ' ' && (i == 0 || text[i - 1] == ' ')) ++words;
+      if (words <= kReplyMaxWords && wake::utterance_completeness(text) != wake::Completeness::Unfinished) {
+        segmenter_.set_close_ms(kReplySilenceMs);
+        adaptive_cut_ = true;
+      }
+      return;
+    }
     // A request that looks finished need not wait out the whole closing silence.  A wrong cut is recoverable: the continuation watch
     // restarts the turn if the owner goes on, and no tool runs / nothing is said until its grace has passed.  Requests that act at once
     // (local actions) keep the normal time.
@@ -782,6 +800,10 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
   for (;;) {
     if (closed_.load()) throw EarsClosed("ears closed");
     if (early_mode_ == 1 && !segmenter_.speaking() && listen_requested_.load()) return std::nullopt;  // the hotkey: wait_for_wake takes it
+    if (reply_mode_ && deadline && now_s() > *deadline + kReplyOvertimeS) {  // continuous noise must not hold a confirmation open for ever
+      log_info("ears", "listen_reply: the microphone never went quiet; giving up {:.0f} s after the timeout", kReplyOvertimeS);
+      return std::nullopt;
+    }
     if (sync_epoch() || d_.mic->paused()) {
       sleep_ms(50);
       if (deadline && now_s() > *deadline) return std::nullopt;

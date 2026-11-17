@@ -86,6 +86,8 @@ class MaxApp {
   /// Held by the gate for its whole prompt/dialogue and by every model sentence; take it only via the gate adapter.
   std::mutex& dialog_lock() { return *dialog_; }
   bool dialog_locked();
+  /// Any thread (the gate, after a confirmation nobody answered): end the model turn now; no more speech from it, and Max goes back to listening.
+  void abandon_turn();
 
   State state() const;
   /// Test access: the timer of the last turn.

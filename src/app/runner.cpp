@@ -249,6 +249,9 @@ int AppRunner::run() {
   host.chime = [&](const std::string& k) {
     if (MaxApp* a = app_ref.load()) a->play_chime(k);
   };
+  host.unanswered = [&] {
+    if (MaxApp* a = app_ref.load()) a->abandon_turn();
+  };
   host.audit = [audit](const gate::Json& r) { (*audit)(r); };
   host.dialog_lock = &dialog_mu;
   if (!opts_.text_mode)

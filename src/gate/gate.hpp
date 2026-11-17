@@ -27,6 +27,9 @@ struct GateCallbacks {
   std::function<std::optional<Fg>()> foreground;               // optional
   std::function<Json(const std::vector<std::string>&)> resolve_paths;  // {"real":{..},"exists":{..}}; may throw
   std::function<std::string()> choice;                         // secrets.choice(WORDS)
+  /// C++ only (false = the exact Python behaviour, which the parity corpus pins): a plain Yes/No confirmation also accepts the
+  /// ordinary ways of saying it ("yeah, go ahead Max", "yes sir", "sounds good", "not now thanks").  Never loosens a REPEAT challenge.
+  bool lenient_answers = false;
 };
 
 /// Thread safety: every public member serialises on one recursive mutex, so a RiskGate may be shared by any number of worker

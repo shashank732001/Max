@@ -162,10 +162,22 @@ std::string model_text(const std::string& s) {
                        "again.") + kTail + (said == std::string::npos ? std::string() : s.substr(said));
   }
   if (starts("No confirmation was received; the action was not performed."))
-    return std::string("No confirmation was heard, so this one action was not carried out.") + kTail;
+    return std::string("No confirmation was heard, so this one action was not carried out. Max has already told the owner, so say "
+                       "nothing about it; the turn is over.") + kTail;
   if (starts("The security check failed, so the action was not performed."))
     return std::string("The security check failed for this one action, so it was not carried out.") + kTail;
   return s;
+}
+
+size_t count_words(const std::string& s) {
+  size_t n = 0;
+  bool in = false;
+  for (unsigned char c : s) {
+    const bool sp = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    if (!sp && !in) ++n;
+    in = !sp;
+  }
+  return n;
 }
 
 std::string lower_ascii_s(std::string s) {
@@ -192,13 +204,38 @@ std::string ui_prompt_summary(const std::string& tool, const UiCheckResult& r) {
 GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double confirm_timeout_s)
     : ctx_(std::move(ctx)), deps_(std::move(deps)) {
   gate::GateCallbacks cb;
+  cb.lenient_answers = true;  // "yeah, go ahead Max" is a yes; a misspelt challenge word still counts (the Python gate was stricter)
   cb.say = [this](const std::string& t) {
     ensure_dialog();
+    const bool challenge = t.find("say: ") != std::string::npos || t.find("repeat: ") != std::string::npos;
+    if (t.find("Yes or no?") != std::string::npos || challenge) repeat_question_ = challenge;
+    // A REPEAT challenge is a one-time secret between Max and the owner: like the audit trail, the log keeps its words out.
+    if (challenge) log_info("gate", "confirmation: asked the owner to repeat a two-word challenge (words not logged)");
+    else log_info("gate", "confirmation: Max says \"{}\"", clean_spoken(user_text(t), 160));
     if (deps_.say) deps_.say(user_text(t));
   };
   cb.listen = [this](double timeout) -> std::optional<std::string> {
     ensure_dialog();
-    return deps_.listen ? deps_.listen(timeout) : std::nullopt;
+    const double t0 = deps_.clock ? deps_.clock() : monotonic_seconds();
+    double wait = timeout;
+    if (deps_.dialog_budget_s > 0 && dialog_start_ > 0) {
+      const double left = deps_.dialog_budget_s - (t0 - dialog_start_);
+      if (left < 0.5) {
+        log_info("gate", "confirmation: the {:.0f} s budget for the whole question is used up; not listening any longer", deps_.dialog_budget_s);
+        throw gate::DialogTimeout("confirmation budget used up");
+      }
+      wait = std::min(wait, left);
+    }
+    log_info("gate", "confirmation: listening for the answer ({:.1f} s)", wait);
+    std::optional<std::string> heard = deps_.listen ? deps_.listen(wait) : std::nullopt;
+    const double ms = ((deps_.clock ? deps_.clock() : monotonic_seconds()) - t0) * 1000.0;
+    if (!heard || count_words(*heard) == 0)
+      log_info("gate", "confirmation: nothing heard in {:.0f} ms", ms);
+    else if (repeat_question_)
+      log_info("gate", "confirmation: heard {} word(s) after {:.0f} ms (challenge answer, text not logged)", count_words(*heard), ms);
+    else
+      log_info("gate", "confirmation: heard \"{}\" after {:.0f} ms", clean_spoken(*heard, 120), ms);
+    return heard;
   };
   if (deps_.chime)
     cb.chime = [this](const std::string& k) {
@@ -207,6 +244,18 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
     };
   if (deps_.console_confirm) cb.console_confirm = deps_.console_confirm;
   cb.audit = [this](const gate::Json& rec) {
+    try {
+      if (rec.is_object() && rec.value("asked", false)) {  // one line per spoken question: how it ended (never the tool input)
+        const std::string result = rec.contains("result") && rec["result"].is_string() ? rec["result"].get<std::string>() : std::string();
+        const std::string tool = rec.contains("tool") && rec["tool"].is_string() ? rec["tool"].get<std::string>() : std::string();
+        std::string rules;
+        if (rec.contains("rules") && rec["rules"].is_array())
+          for (const auto& r : rec["rules"]) rules += (rules.empty() ? "" : ",") + (r.is_string() ? r.get<std::string>() : std::string());
+        log_info("gate", "confirmation: decision {} for {} (rules {}, {} ms)", result, tool, rules.empty() ? "-" : rules,
+                 rec.contains("ms") && rec["ms"].is_number() ? rec["ms"].get<long long>() : 0LL);
+      }
+    } catch (const std::exception&) {
+    }
     if (deps_.audit) deps_.audit(rec);
   };
   cb.clock = deps_.clock ? deps_.clock : std::function<double()>(monotonic_seconds);
@@ -220,16 +269,36 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
 }
 
 void GateAuthorizer::ensure_dialog() {
+  if (dialog_start_ <= 0) dialog_start_ = deps_.clock ? deps_.clock() : monotonic_seconds();  // the budget runs from the first word
   if (dialog_held_ || deps_.dialog_lock == nullptr) return;
   deps_.dialog_lock->lock();
   dialog_held_ = true;
 }
 
 void GateAuthorizer::release_dialog() {
+  dialog_start_ = 0;
+  repeat_question_ = false;
   if (!dialog_held_) return;
   dialog_held_ = false;
   deps_.dialog_lock->unlock();
 }
+
+/// Nothing usable was heard in time: Max says so in one line (the dialogue lock is still held, so nothing else talks) and the app ends the
+/// turn, so the owner is not left waiting for a model that was told "not done" and has nothing to add.
+void GateAuthorizer::say_unanswered() {
+  log_info("gate", "confirmation: no usable answer in time; the action is not carried out and the turn ends");
+  try {
+    ensure_dialog();
+    if (deps_.say) deps_.say(kUnansweredLine);
+  } catch (const std::exception&) {
+  }
+  try {
+    if (deps_.unanswered) deps_.unanswered();
+  } catch (const std::exception&) {
+  }
+}
+
+bool GateAuthorizer::is_unanswered(const std::string& message) { return message.rfind("No confirmation was received;", 0) == 0; }
 
 std::pair<bool, std::string> GateAuthorizer::run_gate(const std::string& tool, const gate::Json& input) {
   return gate_->authorize(tool, input);
@@ -265,6 +334,7 @@ brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, cons
       }
     }
     auto [allowed, message] = run_gate(tool_name, input);
+    if (!allowed && is_unanswered(message)) say_unanswered();
     brain::AuthDecision d;
     d.allow = allowed;
     if (!allowed) d.message = message.empty() ? brain::kMsgGateDenied : model_text(user_text(message));
@@ -272,6 +342,7 @@ brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, cons
       auto [ok, why] = gate_->confirm_custom(tool_name, input, ui_prompt_summary(tool_name, ui),
                                              ui.kind == UiCheckResult::Kind::Send ? "UI-SEND" : "UI-DELETE");
       if (!ok) {
+        if (is_unanswered(why)) say_unanswered();
         d.allow = false;
         d.message = why.empty() ? brain::kMsgGateDenied : model_text(user_text(why));
       }

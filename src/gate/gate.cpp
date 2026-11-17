@@ -250,8 +250,10 @@ std::tuple<std::string, std::optional<std::string>, std::string> RiskGate::dialo
     if (repeat) {
       if (has_no_term(normalise_answer(*reply))) return {"declined", reply, MSG_DECLINED};
       if (challenge_matches(*reply, challenge, prompt, retry_spoken)) return {"allowed", reply, ""};
+      if (cb_.lenient_answers && challenge_matches_lenient(*reply, challenge, prompt, retry_spoken)) return {"allowed", reply, ""};
     } else {
       std::string verdict = classify_answer(*reply, prompt, retry_spoken);
+      if (cb_.lenient_answers && verdict == "unclear") verdict = classify_answer_lenient(*reply, prompt, retry_spoken);
       if (verdict == "yes") return {"allowed", reply, ""};
       if (verdict == "no") return {"declined", reply, declined_message(*reply)};
     }

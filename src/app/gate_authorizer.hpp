@@ -39,7 +39,16 @@ struct GateDeps {
   std::mutex* dialog_lock = nullptr;                              // the app's dialog lock: model speech vs gate dialogue
   std::function<double()> clock;                                  // default: monotonic seconds
   std::function<std::string()> choice;                            // default: a random challenge word
+  /// Longest a whole spoken confirmation may take from its first word (seconds; 0 = no cap).  When it runs out, no further question is
+  /// listened for: the call is not carried out, Max says kUnansweredLine and the turn ends (see `unanswered`).
+  double dialog_budget_s = 40.0;
+  /// Called after Max said kUnansweredLine, on the thread that asked (may be empty): the app ends the turn so that Max goes back to
+  /// listening instead of waiting for the model to talk about an action that was not done.
+  std::function<void()> unanswered;
 };
+
+/// What Max says when a confirmation got no usable answer in time.
+inline constexpr const char* kUnansweredLine = "I didn't catch that, so I left it.";
 
 /// Policy context from the config (profile, allow_security_changes, extra_confirm_tools; env keys as in make_context()).
 /// `self_roots` (C++ only, see gate::PolicyContext::self_roots): further program folders protected like `max_root`.
@@ -85,12 +94,16 @@ class GateAuthorizer : public brain::Authorizer {
  private:
   void ensure_dialog();
   void release_dialog();
+  void say_unanswered();
+  static bool is_unanswered(const std::string& message);  // the gate's "no confirmation was received" text
 
   gate::PolicyContext ctx_;
   GateDeps deps_;
   std::mutex mu_;  // one authorization at a time (the gate keeps per-turn state)
   std::unique_ptr<gate::RiskGate> gate_;
   bool dialog_held_ = false;  // only touched under mu_, by the thread running authorize()
+  double dialog_start_ = 0;   // monotonic seconds of the first word of this confirmation (0 = none yet); same thread rule
+  bool repeat_question_ = false;  // the question being asked is a REPEAT challenge: its words stay out of the log
 };
 
 }  // namespace max::app

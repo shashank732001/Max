@@ -12,6 +12,7 @@
 #include "app/gate_authorizer.hpp"
 #include "brain/brain.hpp"
 #include "brain/messages.hpp"
+#include "core/log.hpp"
 #include "core/util.hpp"
 #include "testutil.hpp"
 
@@ -96,10 +97,13 @@ struct Rig {
   std::optional<gate::Fg> fg;
   std::vector<std::string> events;
   int listen_delay_ms = 0;
+  std::atomic<int> unanswered{0};
   std::function<UiCheckResult(const std::string&, const json&)> ui_check;
 
-  explicit Rig(bool repeat_challenge_fixed = true, const char* profile = "strict", bool ask_mode = false) {
+  explicit Rig(bool repeat_challenge_fixed = true, const char* profile = "strict", bool ask_mode = false, double budget_s = 40.0) {
     GateDeps d;
+    d.dialog_budget_s = budget_s;
+    d.unanswered = [this] { ++unanswered; };
     d.say = [this](const std::string& t) {
       std::lock_guard lk(mu);
       said.push_back(t);
@@ -752,4 +756,109 @@ TEST_CASE("block_mode ask: typing or keys while Max's own window is in front is 
       }
     }
   }
+}
+// ------------------------------------------------------------------------------------------ the owner says yes, and nothing stalls
+
+TEST_CASE("confirmation: the ordinary ways of saying yes all go ahead, at the first answer, with no second question") {
+  for (const char* said : {"Yes", "Yeah, go ahead Max", "Max, yes please do it", "uh yeah sure", "yep", "okay do it", "OK.", "sounds good", "alright",
+                           "yes sir", "definitely", "go for it", "absolutely", "that's right", "Hey Max, yes!", "sure thing do it"}) {
+    CAPTURE(said);
+    Rig r;
+    r.replies = {std::string(said)};
+    const auto d = r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump()));
+    CHECK(d.allow);
+    CHECK(r.said.size() == 1);  // only the question: "Sorry, I need a clear yes or no." was never needed
+    CHECK(r.unanswered == 0);
+  }
+}
+
+TEST_CASE("confirmation: the ordinary ways of saying no decline, and a sentence that is not an answer is asked again, never guessed") {
+  for (const char* said : {"no", "No thanks", "not now", "never mind", "nope", "Max, don't", "cancel that", "yes but only the first one", "I'd rather not"}) {
+    CAPTURE(said);
+    Rig r;
+    r.replies = {std::string(said)};
+    CHECK_FALSE(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+  }
+  Rig r;  // something else entirely: asked once more; the second answer counts
+  r.replies = {std::string("what is the weather"), std::string("yes")};
+  CHECK(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+  REQUIRE(r.said.size() == 2);
+  CHECK(r.said[1] == "Sorry, I need a clear yes or no.");
+  // Max's own question echoed back (the microphone heard the speaker) is not an answer
+  Rig e;
+  e.replies = {std::string("Security check. I'm about to search for files. Yes or no?"), std::string("no")};
+  CHECK_FALSE(e.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+}
+
+TEST_CASE("confirmation: a challenge word misheard by a letter or two still counts, other words and 'yes' never do") {
+  Rig r(true, "relaxed", true);
+  r.replies = {std::string("Amber ankor")};  // "anchor" heard as "ankor"
+  CHECK(r.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "x"}}).allow);
+  for (const char* wrong : {"amber banana", "yes please", "sure do it", "anchor", "amber"}) {
+    CAPTURE(wrong);
+    Rig w(true, "relaxed", true);
+    w.replies = {std::string(wrong), std::string(wrong)};
+    CHECK_FALSE(w.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "x"}}).allow);
+  }
+}
+
+TEST_CASE("confirmation: no answer in time leaves the action undone, Max says one short line, and the turn is ended") {
+  Rig r;  // nothing is ever heard
+  const auto d = r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump()));
+  CHECK_FALSE(d.allow);
+  REQUIRE_FALSE(r.said.empty());
+  CHECK(r.said.back() == kUnansweredLine);
+  CHECK(r.said.back() == "I didn't catch that, so I left it.");
+  CHECK(r.unanswered == 1);
+  CHECK(d.message.find("not carried out") != std::string::npos);
+  CHECK(d.message.find("say nothing about it") != std::string::npos);  // the model does not talk about it again
+  CHECK(r.lock_held_at_say.back());                                      // said under the dialogue lock: nothing else talks over it
+  // a plain "no" is a decline, not a timeout: no line, the turn goes on (the model answers "okay")
+  Rig n;
+  n.replies = {std::string("no")};
+  CHECK_FALSE(n.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+  CHECK(n.unanswered == 0);
+  CHECK(n.said.size() == 1);
+}
+
+TEST_CASE("confirmation: the whole question has a budget; a listen that is slow cannot stretch it, the second try is not even started") {
+  Rig r(true, "strict", false, /*budget_s=*/1.0);
+  r.listen_delay_ms = 600;  // each listen "takes" 600 ms and hears nothing
+  const double t0 = monotonic_seconds();
+  CHECK_FALSE(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+  const double dt = monotonic_seconds() - t0;
+  CHECK(r.listen_timeouts.size() == 1);  // the retry listen was refused: only ~0.4 s of the budget was left
+  CHECK(dt < 1.5);
+  CHECK(r.said.back() == kUnansweredLine);
+  CHECK(r.unanswered == 1);
+}
+
+TEST_CASE("confirmation: the log shows the question, what was heard and the decision; a challenge answer and the tool input stay out of it") {
+  TempDir dir;
+  LogOptions lo;
+  lo.file = dir.path / "max.log";
+  lo.level = LogLevel::Info;
+  log_configure(lo);
+  {
+    Rig r;
+    r.replies = {std::string("Yeah, go ahead Max")};
+    CHECK(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+    Rig t;  // nothing heard
+    CHECK_FALSE(t.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+    Rig c(true, "relaxed", true);
+    c.replies = {std::string("amber anchor")};
+    CHECK(c.gate->authorize("Write", json{{"file_path", "C:\\Users\\nobody\\max\\max.exe"}, {"content", "TOPSECRETBODY"}}).allow);
+  }
+  log_close();
+  std::ifstream in(lo.file, std::ios::binary);
+  const std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  CHECK(log.find("confirmation: Max says \"Security check.") != std::string::npos);
+  CHECK(log.find("confirmation: listening for the answer") != std::string::npos);
+  CHECK(log.find("confirmation: heard \"Yeah, go ahead Max\" after") != std::string::npos);
+  CHECK(log.find("confirmation: decision allowed for Glob") != std::string::npos);
+  CHECK(log.find("confirmation: nothing heard in") != std::string::npos);
+  CHECK(log.find("confirmation: no usable answer in time") != std::string::npos);
+  CHECK(log.find("challenge answer, text not logged") != std::string::npos);
+  CHECK(log.find("amber") == std::string::npos);  // the challenge words are a one-time secret between Max and the owner
+  CHECK(log.find("TOPSECRETBODY") == std::string::npos);
 }

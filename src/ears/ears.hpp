@@ -121,6 +121,9 @@ inline constexpr size_t kWakeBacklogFrames = 40;  // marginal idle bursts are no
 inline constexpr double kDanglingWaitS = 1.5;
 inline constexpr int kDanglingMaxExtensions = 2;
 inline constexpr double kEarlyThinkMs = 250.0;  // [app] early_think_ms default: pause after which the app may start thinking early
+inline constexpr double kReplySilenceMs = 300.0;  // a short answer to a question Max asked closes after this much silence (the normal one is [wake] silence_ms)
+inline constexpr size_t kReplyMaxWords = 6;        // "yes", "yeah go ahead Max" ...: longer than this is a sentence, not an answer, and waits the normal time
+inline constexpr double kReplyOvertimeS = 6.0;     // listen_reply gives up this long after its timeout even if the microphone never goes quiet
 
 class Ears final : public IEars {
  public:
@@ -132,6 +135,10 @@ class Ears final : public IEars {
   std::string wait_for_wake() override;
   void request_listen() override { listen_requested_ = true; }
   std::optional<std::string> listen(double timeout_s = 8.0) override;
+  /// The answer to a question Max just asked: a short answer (a yes, a no, a word or two) closes after kReplySilenceMs of silence instead
+  /// of the normal closing silence, reusing the pause decode as its transcript, and no "I heard you" mute follows it (the next thing
+  /// Max does is act).  It never waits longer than the timeout plus kReplyOvertimeS, even over continuous noise.
+  std::optional<std::string> listen_reply(double timeout_s) override;
   std::map<std::string, double> pop_timing() override;
   void pause() override;
   void resume() override;
@@ -157,6 +164,7 @@ class Ears final : public IEars {
   using Audio = std::vector<float>;
   std::optional<Audio> next_utterance(std::optional<double> timeout_s);
   bool sync_epoch();
+  std::optional<std::string> listen_impl(double timeout_s, bool reply);
   void note_capture(bool ack = true);
   void fire_capture();  // the "I heard you" tick and the mic mute that goes with it
   void report_discards();
@@ -206,6 +214,7 @@ class Ears final : public IEars {
   ITranscriber* early_stt_ = nullptr;                    // the decode of the early pause (listening thread only)
   std::string early_raw_;
   bool adaptive_cut_ = false;                            // the open utterance was told to close early
+  bool reply_mode_ = false;                              // inside listen_reply (listening thread only)
   int early_mode_ = 0;  // 0 off, 1 waiting for the wake phrase, 2 listening for a command (listening thread only)
   // barge-in
   bargein::BargeInConfig barge_cfg_;

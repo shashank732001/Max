@@ -199,6 +199,15 @@ bool MaxApp::dialog_locked() {
   return true;
 }
 
+void MaxApp::abandon_turn() {
+  log_info("app", "the turn is ended: a confirmation got no answer");
+  try {
+    brain_->interrupt();
+  } catch (const std::exception& e) {
+    log_debug("app", "interrupt failed: {}", e.what());
+  }
+}
+
 void MaxApp::on_capture() {
   // An utterance just closed: the short "I heard you" tick (never during a gate dialogue).
   if (dialog_locked()) return;
@@ -877,9 +886,12 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       if (!it.prepared) it.prepared = prepare(it.sentence);
   }
 
-  const auto progress_deadline =
+  auto progress_deadline =
       Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, progress_after_s_)));
   bool progress_pending = progress_after_s_ > 0;
+  // After the first progress line a long silent wait (a slow tool) gets another one now and then, never a long silence.
+  bool progress_fired = false;
+  const auto progress_repeat = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, progress_after_s_) * 5.0));
   for (;;) {
     std::optional<Item> item;
     bool quit = false, fire_progress = false, barge = false, cont = false, tick = false;
@@ -888,7 +900,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       auto ready = [&] { return !R.queue.empty() || R.producer_done || stop_.load() || barge_flag_.load() || (watching && cont_flag_.load()); };
       std::optional<Clock::time_point> until;
       auto sooner = [&](Clock::time_point t) { until = until ? std::min(*until, t) : t; };
-      if (progress_pending && !R.model_spoke) sooner(progress_deadline);
+      if (progress_pending && (progress_fired || !R.model_spoke)) sooner(progress_deadline);
       if (tools_gated) sooner(grace_deadline);
       if (watching) sooner(Clock::now() + std::chrono::milliseconds(100));
       bool timed_out = false;
@@ -897,7 +909,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       if (barge_flag_.load()) {
         barge = true;
       } else if (timed_out) {
-        if (progress_pending && !R.model_spoke && Clock::now() >= progress_deadline) fire_progress = true;
+        if (progress_pending && (progress_fired || !R.model_spoke) && Clock::now() >= progress_deadline) fire_progress = true;
         else tick = true;
       } else if (watching && cont_flag_.load()) {
         cont = true;
@@ -967,12 +979,20 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     }
     if (quit) break;
     if (fire_progress) {
-      progress_pending = false;
       {
         std::lock_guard lk(turn_mu_);
-        if (R.model_spoke || R.producer_done) continue;  // the model's own sentence came first
+        if ((R.model_spoke && !progress_fired) || R.producer_done) {  // the model's own sentence came first / nothing left to wait for
+          progress_pending = false;
+          continue;
+        }
       }
-      if (dialog_locked()) continue;  // a gate prompt is already talking to the owner
+      if (dialog_locked()) {
+        // A gate prompt is talking to the owner.  The line is NOT given up: it comes right after the dialogue.  (It used to be dropped
+        // here, so after "yes" a slow action ran for minutes without a word and the turn looked stuck.)
+        progress_deadline = Clock::now() + std::chrono::milliseconds(500);
+        continue;
+      }
+      progress_fired = true;
       std::string line = progress_line();
       item = Item{line, prepare(line), true};
     }
@@ -980,6 +1000,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     if (R.first_at.load() >= 0) tm->mark("model_first", R.first_at.load());
     tm->note("say_start");
     interruption = say_model(item->sentence, item->prepared);
+    if (progress_fired) progress_deadline = Clock::now() + progress_repeat;
     if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
       // A cough, a stray word: not a request.  The cut sentence is dropped and Max goes on with the next one.
       log_info("app", "ignored a noise that interrupted a sentence");

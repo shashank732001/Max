@@ -102,10 +102,10 @@ TEST_CASE("app: a spoken sentence is prepared while the previous one plays, and 
   r.brain->first_delay_ms = 500;
   r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Done."}; };
   r.start();
-  REQUIRE(wait_until([&] { return r.voice->texts().size() >= 2; }));
+  REQUIRE(wait_until([&] { return !r.voice->texts().empty() && r.voice->texts().back() == "Done."; }));
   const auto said = r.voice->texts();
-  CHECK(is_one_of(said[0], max::tts::progress_phrases()));
-  CHECK(said[1] == "Done.");
+  CHECK(is_one_of(said[0], max::tts::progress_phrases()));  // (a slow turn may get a further progress line before the answer)
+  CHECK(said.back() == "Done.");
   // the progress line is never recorded as what Max "said" in memory
   CHECK(wait_until([&] { return !r.memory->lines_copy().empty(); }));
   CHECK(r.memory->lines_copy()[0] == "asked: do something slow | max: Done.");
@@ -462,6 +462,82 @@ TEST_CASE("app+gate: a gate prompt never overlaps model speech, and barge-in is 
     if (!is_prompt) CHECK_MESSAGE(!(s.start < ge && s.end > gs), s.text);
   }
   CHECK(saw_prompt);
+}
+
+// The stall the owner reported (2026-11-17 10:37): a confirmation was answered "yes", the action then ran for minutes and Max said nothing.  The
+// 4-second progress line came due while the gate dialogue was talking and was thrown away for good, so nothing ever filled the wait after it.
+TEST_CASE("app+gate: a progress line that falls due during a confirmation is spoken right after it, and a long silent wait gets more") {
+  Rig r;
+  r.cfg["app"]["progress_after_s"] = 0.12;  // due while the question is still being asked; repeats every 0.6 s
+  r.voice->speak_ms = 150;
+  r.ears->listens = {std::string("yes")};
+  max::app::GateDeps deps;
+  deps.say = [&](const std::string& t) { r.app->say(t, true); };
+  deps.listen = [&](double timeout) { return r.app->listen(timeout, true); };
+  deps.chime = [&](const std::string& k) { r.app->play_chime(k); };
+  deps.audit = [](const max::gate::Json&) {};
+  max::gate::PolicyContext ctx = max::app::make_policy_context(r.cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
+  ctx.extra_confirm_tools = {"Glob"};
+  ctx.profile = "strict";
+  std::shared_ptr<max::app::GateAuthorizer> gate;
+  std::atomic<bool> allowed{false};
+  r.brain->reply = [&](const std::string&) {
+    allowed = gate->authorize("Glob", json{{"pattern", "*.txt"}}).allow;  // "yes" ...
+    sleep_ms(1500);                                                        // ... and then the tool runs for a while without a word
+    return std::vector<std::string>{"All done."};
+  };
+  r.opt.dialog_lock = nullptr;
+  r.start();
+  deps.dialog_lock = &r.app->dialog_lock();
+  gate = std::make_shared<max::app::GateAuthorizer>(ctx, deps, 0.3);
+  { std::lock_guard lk(r.ears->mu); r.ears->wakes.push_back("find my text files"); }
+  r.ears->cv.notify_all();
+  REQUIRE(wait_until([&] { return !r.voice->texts().empty() && r.voice->texts().back() == "All done."; }, 10.0));
+  CHECK(allowed.load());
+  const auto said = r.voice->texts();
+  size_t progress = 0;
+  bool after_prompt = false;
+  for (const auto& s : said) {
+    if (s.rfind("Security check", 0) == 0) after_prompt = true;
+    else if (after_prompt && is_one_of(s, max::tts::progress_phrases())) ++progress;
+  }
+  CHECK(progress >= 1);  // at least one line came after the confirmation (before the fix: none)
+  r.stop();
+}
+
+TEST_CASE("app+gate: a confirmation nobody answers ends the turn after one short line, and Max is listening again") {
+  Rig r;
+  r.voice->speak_ms = 40;
+  max::app::GateDeps deps;
+  deps.say = [&](const std::string& t) { r.app->say(t, true); };
+  deps.listen = [&](double timeout) { return r.app->listen(timeout, true); };
+  deps.chime = [&](const std::string& k) { r.app->play_chime(k); };
+  deps.audit = [](const max::gate::Json&) {};
+  deps.unanswered = [&] { r.app->abandon_turn(); };
+  max::gate::PolicyContext ctx = max::app::make_policy_context(r.cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
+  ctx.extra_confirm_tools = {"Glob"};
+  ctx.profile = "strict";
+  std::shared_ptr<max::app::GateAuthorizer> gate;
+  std::atomic<bool> allowed{true};
+  r.brain->reply = [&](const std::string&) {
+    allowed = gate->authorize("Glob", json{{"pattern", "*.txt"}}).allow;  // nothing is heard: the fake ears time out
+    return std::vector<std::string>{"Okay, I will search now."};         // what a model might still say: must not be needed
+  };
+  r.opt.dialog_lock = nullptr;
+  r.start();
+  deps.dialog_lock = &r.app->dialog_lock();
+  gate = std::make_shared<max::app::GateAuthorizer>(ctx, deps, 0.2);
+  { std::lock_guard lk(r.ears->mu); r.ears->wakes.push_back("find my text files"); r.ears->wakes.push_back("what time is it"); }
+  r.ears->cv.notify_all();
+  REQUIRE(wait_until([&] {
+    const auto t = r.voice->texts();
+    return std::find(t.begin(), t.end(), std::string(max::app::kUnansweredLine)) != t.end();
+  }, 10.0));
+  REQUIRE(wait_until([&] { return r.brain->interrupt_calls.load() >= 1; }));  // the turn was ended
+  CHECK_FALSE(allowed.load());
+  // and Max is back to listening: the next request is answered
+  REQUIRE(wait_until([&] { return r.brain->asked_copy().size() >= 2; }, 10.0));
+  r.stop();
 }
 
 TEST_CASE("text mode: piped lines survive a gate question, in order, and the answer is a line typed after it") {

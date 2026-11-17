@@ -13,6 +13,7 @@ std::shared_ptr<GateAuthorizer> make_gate_authorizer(const Json& cfg, const brai
   gd.chime = host.chime;
   gd.audit = host.audit;
   gd.dialog_lock = host.dialog_lock;
+  gd.unanswered = host.unanswered;
   gd.foreground = []() -> std::optional<gate::Fg> {
     auto f = desktop::foreground_info();
     if (!f) return std::nullopt;

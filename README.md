@@ -252,11 +252,12 @@ lan_allow = []     # IPv4 addresses / CIDRs, e.g. ["192.168.1.0/24", "192.168.1.
 - `max.exe --check` has an "ask over Wi-Fi" row: `off`, or `on, 0.0.0.0:8778, allow <list or subnet>, TLS cert fingerprint
   <first 16 hex>...; reachable only with the token ...`.
 - Max never changes Windows Firewall. Allow the port once yourself, in an elevated (administrator) prompt, restricted to your
-  subnet (replace the path of your copy and the subnet of your Wi-Fi; one rule per program):
+  subnet and to networks Windows marks Private (so a hotel or other Public network never matches; replace the path of your
+  copy and the subnet of your Wi-Fi; one rule per program):
 
   ```
-  netsh advfirewall firewall add rule name="Max ask (Wi-Fi)" dir=in action=allow protocol=TCP localport=8778 program="C:\path\to\Max\MaxApp.exe" remoteip=192.168.1.0/24
-  netsh advfirewall firewall add rule name="Max ask (Wi-Fi) cli" dir=in action=allow protocol=TCP localport=8778 program="C:\path\to\Max\max.exe" remoteip=192.168.1.0/24
+  netsh advfirewall firewall add rule name="Max ask (Wi-Fi)" dir=in action=allow protocol=TCP localport=8778 profile=private program="C:\path\to\Max\MaxApp.exe" remoteip=192.168.1.0/24
+  netsh advfirewall firewall add rule name="Max ask (Wi-Fi) cli" dir=in action=allow protocol=TCP localport=8778 profile=private program="C:\path\to\Max\max.exe" remoteip=192.168.1.0/24
   ```
 
   Without a rule, Windows may show its "allow access" prompt the first time and otherwise blocks other machines. Remove with

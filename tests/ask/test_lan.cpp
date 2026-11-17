@@ -133,10 +133,20 @@ TEST_CASE("lan: [ask] config keys, defaults and ill-typed values") {
   AskConfig bad = AskConfig::from_config(toml_to_json("[ask]\nlan = \"yes\"\nlan_port = \"x\"\nlan_allow = \"10.0.0.0/8\"\n"));
   CHECK(!bad.lan);
   CHECK(bad.lan_port == 8778);
-  CHECK(bad.lan_allow.empty());  // a string where a list belongs: the narrow default applies
+  CHECK(bad.lan_allow == std::vector<std::string>{"10.0.0.0/8"});  // a single string is taken as one entry, never dropped
 
   AskConfig mixed = AskConfig::from_config(toml_to_json("[ask]\nlan_allow = [\"10.0.0.1\", 5, true]\n"));
-  CHECK(mixed.lan_allow == std::vector<std::string>{"10.0.0.1"});
+  CHECK(mixed.lan_allow == std::vector<std::string>{"10.0.0.1", "5", "true"});  // kept, then reported as invalid
+  CHECK(parse_lan_allow(mixed.lan_allow).invalid.size() == 2);
+
+  // A lan_allow with nothing usable fails closed (the listener stays off) instead of becoming the automatic /24.
+  for (const char* toml : {"[ask]\nlan_allow = [\"192.168.1.5 \"]\n", "[ask]\nlan_allow = [5]\n", "[ask]\nlan_allow = 7\n", "[ask]\nlan_allow = \"nonsense\"\n"}) {
+    const AskConfig t = AskConfig::from_config(toml_to_json(toml));
+    CHECK_MESSAGE(!t.lan_allow.empty(), toml);
+    CHECK_MESSAGE(parse_lan_allow(t.lan_allow).unusable(), toml);
+  }
+  CHECK(!parse_lan_allow({}).unusable());  // empty = the documented automatic /24
+  CHECK(!parse_lan_allow({"bad", "10.0.0.1"}).unusable());
 
   CHECK(!AskConfig::from_config(toml_to_json("[ask]\nlan_port = 0\n")).lan_port_valid());
   CHECK(!AskConfig::from_config(toml_to_json("[ask]\nlan_port = 70000\n")).lan_port_valid());

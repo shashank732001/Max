@@ -42,6 +42,8 @@ std::vector<uint32_t> local_private_ipv4s();
 struct LanAllow {
   std::vector<Cidr> entries;
   std::vector<std::string> invalid;
+  /// Set, but nothing in it parses: stay off rather than fall back to the automatic /24 (fail closed on a typo).
+  bool unusable() const { return entries.empty() && !invalid.empty(); }
 };
 LanAllow parse_lan_allow(const std::vector<std::string>& raw);
 

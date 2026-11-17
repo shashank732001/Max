@@ -39,6 +39,10 @@ std::unique_ptr<LanServer> start_lan(const AskConfig& ac, std::shared_ptr<AskSer
   }
   const LanAllow allow = parse_lan_allow(ac.lan_allow);
   for (const auto& bad : allow.invalid) log_warn("ask", "[ask] lan_allow entry \"{}\" is not an IPv4 address or CIDR and is ignored", bad);
+  if (allow.unusable()) {
+    log_warn("ask", "[ask] lan_allow has no valid entry: ask over Wi-Fi is off (it does not fall back to this PC's /24)");
+    return nullptr;
+  }
   std::string err;
   LanCertOptions co;
   co.dir = data_dir;
@@ -69,9 +73,14 @@ AskConfig AskConfig::from_config(const Json& cfg) {
   if (s.contains("timeout_s") && s["timeout_s"].is_number() && s["timeout_s"].get<double>() > 0) c.timeout_s = s["timeout_s"].get<double>();
   if (s.contains("lan") && s["lan"].is_boolean()) c.lan = s["lan"].get<bool>();
   if (s.contains("lan_port") && s["lan_port"].is_number_integer()) c.lan_port = s["lan_port"].get<int>();
-  if (s.contains("lan_allow") && s["lan_allow"].is_array()) {
-    for (const auto& e : s["lan_allow"])
-      if (e.is_string()) c.lan_allow.push_back(e.get<std::string>());
+  // Ill-typed lan_allow values are kept as (invalid) text, never dropped: an emptied list would mean "this PC's /24".
+  if (s.contains("lan_allow")) {
+    const Json& la = s["lan_allow"];
+    if (la.is_array()) {
+      for (const auto& e : la) c.lan_allow.push_back(e.is_string() ? e.get<std::string>() : e.dump());
+    } else {
+      c.lan_allow.push_back(la.is_string() ? la.get<std::string>() : la.dump());
+    }
   }
   return c;
 }

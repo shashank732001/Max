@@ -250,6 +250,8 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
     if (!ac.lan) rows.push_back({"ask over Wi-Fi", true, "off ([ask] lan = false)"});
     else if (!ac.enabled) rows.push_back({"ask over Wi-Fi", true, "off ([ask] enabled = false; lan needs it)"});
     else if (!ac.lan_port_valid()) rows.push_back({"ask over Wi-Fi", false, "[ask] lan_port must be 1-65535 and differ from port"});
+    else if (ask::parse_lan_allow(ac.lan_allow).unusable())
+      rows.push_back({"ask over Wi-Fi", false, "off: [ask] lan_allow has no valid IPv4 address or CIDR (it does not fall back to this PC's /24)"});
     else {
       std::string fp;
       try {

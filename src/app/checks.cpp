@@ -1,6 +1,8 @@
 #include "app/checks.hpp"
 
 #include "ask/endpoint.hpp"
+#include "ask/lan.hpp"
+#include "ask/tls.hpp"
 
 #include <chrono>
 #include <format>
@@ -241,6 +243,26 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
     if (!ac.enabled) rows.push_back({"ask endpoint", true, "off ([ask] enabled = false)"});
     else if (!ac.port_valid()) rows.push_back({"ask endpoint", false, "[ask] port must be 1-65535"});
     else rows.push_back({"ask endpoint", true, std::format("on, 127.0.0.1:{} only; no-tools Claude session; token in data\\ask.token; timeout {:.0f} s", ac.port, ac.timeout_s)});
+  }
+  {
+    // Never creates the certificate: it only reads the fingerprint file a running Max wrote.
+    const ask::AskConfig ac = ask::AskConfig::from_config(cfg);
+    if (!ac.lan) rows.push_back({"ask over Wi-Fi", true, "off ([ask] lan = false)"});
+    else if (!ac.enabled) rows.push_back({"ask over Wi-Fi", true, "off ([ask] enabled = false; lan needs it)"});
+    else if (!ac.lan_port_valid()) rows.push_back({"ask over Wi-Fi", false, "[ask] lan_port must be 1-65535 and differ from port"});
+    else {
+      std::string fp;
+      try {
+        fp = ask::read_cert_fingerprint(effective_data_dir(cfg, over));
+      } catch (const std::exception&) {
+      }
+      const ask::LanAllow allow = ask::parse_lan_allow(ac.lan_allow);
+      std::string text = std::format("on, 0.0.0.0:{}, allow {}, TLS cert fingerprint {}; reachable only with the token (data\\ask.token); firewall: run once as admin the netsh rule in the README",
+                                     ac.lan_port, ask::describe_lan_allow(allow, ask::local_private_ipv4s()),
+                                     fp.empty() ? std::string("not created yet (made when Max starts)") : fp.substr(0, 16) + "...");
+      for (const auto& bad : allow.invalid) text += std::format("; ignoring invalid lan_allow entry \"{}\"", bad);
+      rows.push_back({"ask over Wi-Fi", true, text});
+    }
   }
   rows.push_back({"build flags", true,
                   std::string("kGateApprovedForTools=") + (kGateApprovedForTools ? "true (computer control ENABLED)" : "false (computer control DISABLED: memory tools only, no built-in tools)") +

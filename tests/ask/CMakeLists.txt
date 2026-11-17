@@ -1,5 +1,5 @@
 # max_ask_tests: request parsing, token handling, the loopback listener (fake AskService) and the ask brain's hardening.
-add_executable(max_ask_tests test_main.cpp test_http.cpp test_server.cpp)
+add_executable(max_ask_tests test_main.cpp test_http.cpp test_server.cpp test_lan.cpp test_lan_tls.cpp)
 max_target(max_ask_tests)
 target_include_directories(max_ask_tests SYSTEM PRIVATE ${TP}/doctest)
 target_include_directories(max_ask_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)

@@ -212,13 +212,59 @@ reused afterwards; it is compared in constant time and never logged. Max answers
 on the first question, kept warm, restarted if it dies and every ten questions), so it works while Max is idle, listening
 or speaking and does not touch the voice conversation. Safety properties:
 
-- The listener is bound to 127.0.0.1 only (the address is not configurable), with small limits (8 KB headers and body,
+- This listener is bound to 127.0.0.1 only (the address is not configurable; the optional Wi-Fi listener below is separate), with small limits (8 KB headers and body,
   read timeouts, a few connections, one question at a time) and no other routes.
 - The answering session has **no tools at all**: no built-in tools, no desktop tools, no memory or vault, no web. Its tool
   list is empty, every tool is also on its disallow list, and the authorizer behind both the permission and the hook
   callbacks denies everything. Text from Triton is only ever a question; nothing it says can make Max act on this PC.
 - Because nothing can run, this path does not pass through (or around) the risk gate. A failure to start (for example the
   port is in use) only logs a warning; `max.exe --check` shows whether the endpoint is on.
+
+### Asking over Wi-Fi (Triton on another PC)
+
+A second listener, off by default, lets Triton on another machine of your network ask the same questions directly:
+
+```
+[ask]
+enabled = true     # the loopback endpoint above must be on too
+lan = true         # default false
+lan_port = 8778    # default 8778 (must differ from port)
+lan_allow = []     # IPv4 addresses / CIDRs, e.g. ["192.168.1.0/24", "192.168.1.40"]; empty = the same /24 as this PC
+```
+
+- It listens on `0.0.0.0:<lan_port>` (IPv4) behind **TLS 1.2+** (Windows Schannel; nothing is installed) and serves exactly
+  the same `POST /ask`, JSON, errors (401, 400, 404, 405, 429, 503, 504) and `Authorization: Bearer <token>` (the same
+  `data\ask.token`, constant-time compare) as the loopback endpoint, answered by the same tool-less Claude session (one question
+  at a time across both listeners; a second one gets 429).
+- Who may connect: the peer address is checked right after `accept()`, before any TLS, and a peer that is not allowed is closed
+  (INFO `rejected a connection from <ip>` in `data\max.log`). Only private (RFC 1918: 10/8, 172.16/12, 192.168/16) addresses are
+  ever accepted, even when `lan_allow` lists a public one. With an empty `lan_allow` the allowed peers are the same /24 as the
+  active Wi-Fi / Ethernet IPv4 address of this PC (re-read every 30 s).
+- Limits: 10 s to finish the TLS handshake, 15 s of silence and 30 s for a whole request, 8 KB headers and body, at most 4
+  connections, 20 requests per minute per client address (then 429, bad tokens count too).
+- The certificate is self-signed (ECDSA P-256, `CN=Max-<computer name>`, valid 10 years), made on the first start with
+  `lan = true` and never by `--check`. Its private key is a **non-exportable** key in your Windows account's key storage
+  (it can be used by programs running as you, but cannot be copied out); the certificate sits in `CurrentUser\My` (friendly
+  name "Max ask (Wi-Fi)") and is found again after a restart through `data\ask_lan.thumb`. Its SHA-256 fingerprint (of the
+  certificate bytes, lower-case hex, no colons) is in `data\ask_cert.sha256` (not secret): Triton pins that value instead of
+  trusting a certificate authority. A certificate within 30 days of expiry, or one whose key is gone, is replaced and the
+  fingerprint file changes. To start over, delete that certificate in `certmgr.msc` (Personal) and the two files.
+- `max.exe --check` has an "ask over Wi-Fi" row: `off`, or `on, 0.0.0.0:8778, allow <list or subnet>, TLS cert fingerprint
+  <first 16 hex>...; reachable only with the token ...`.
+- Max never changes Windows Firewall. Allow the port once yourself, in an elevated (administrator) prompt, restricted to your
+  subnet (replace the path of your copy and the subnet of your Wi-Fi; one rule per program):
+
+  ```
+  netsh advfirewall firewall add rule name="Max ask (Wi-Fi)" dir=in action=allow protocol=TCP localport=8778 program="C:\path\to\Max\MaxApp.exe" remoteip=192.168.1.0/24
+  netsh advfirewall firewall add rule name="Max ask (Wi-Fi) cli" dir=in action=allow protocol=TCP localport=8778 program="C:\path\to\Max\max.exe" remoteip=192.168.1.0/24
+  ```
+
+  Without a rule, Windows may show its "allow access" prompt the first time and otherwise blocks other machines. Remove with
+  `netsh advfirewall firewall delete rule name="Max ask (Wi-Fi)"` (and `... cli`). Logged: INFO on start (port, allowlist,
+  fingerprint prefix), on rejected peers and on failed handshakes; never the token or a question.
+- Tests: `max_ask_tests` includes the allowlist and range logic, config parsing and a loopback TLS round trip (a Schannel
+  client pinning the fingerprint: 200, 401, 404, oversized body, handshake and idle timeouts); its certificate is a separate
+  one ("Max ask TEST ...") that is deleted when the tests end.
 
 ## Memory and the remembered passphrase
 

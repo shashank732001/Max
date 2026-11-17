@@ -187,6 +187,9 @@ require_console_for_repeat = false # true = the most dangerous actions also need
 enabled = false                    # true = listen on 127.0.0.1 only; answers come from a separate Claude session with NO tools
 port = 8777
 timeout_s = 45                     # longest an answer may take (then HTTP 504)
+lan = false                        # true = ALSO listen on the Wi-Fi/LAN (0.0.0.0:lan_port) behind TLS (self-signed cert, pin the fingerprint in data\ask_cert.sha256); same token, same answers
+lan_port = 8778                    # must differ from port; allow it once in Windows Firewall yourself (see README, "Asking over Wi-Fi")
+lan_allow = []                     # IPv4 addresses / CIDRs allowed to connect, e.g. ["192.168.1.0/24"]; empty = the same /24 as this PC. Private (RFC 1918) addresses only
 
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs

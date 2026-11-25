@@ -24,6 +24,11 @@
 # echo_aec = true              # while Max speaks (talk-over detection) an adaptive echo canceller on the speaker loopback subtracts
 #                              # his voice from the mic, so you can interrupt even when the speakers are louder than you; false = the
 #                              # older level detector on the gated mic
+# duck_media = true            # while Max listens, thinks and talks (from the wake word until the conversation ends, follow-up window included) every OTHER
+#                              # program's audio session (a YouTube tab, a music player) is turned down to duck_level of its own volume, then put back exactly;
+#                              # a session you or the app moved meanwhile is left alone.  Only per-app mixer volumes change, never the master volume.  false = off
+# duck_level = 0.15            # fraction of the program's current volume while ducked (0.15 = about -16 dB)
+# duck_min_level = 0.02        # only a program playing louder than this (meter peak 0..1) is ducked, so nothing is touched when nothing is loud
 
 [wake]
 # aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac",

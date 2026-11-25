@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "app/interfaces.hpp"
+#include "audio/duck.hpp"
 #include "app/local_intents.hpp"
 #include "app/timing.hpp"
 #include "core/config.hpp"
@@ -53,6 +54,7 @@ struct AppOptions {
   std::function<void()> gate_begin_turn;           // once per owner utterance (clears the gate's taint flag)
   std::function<void()> gate_clear_grants;         // at shutdown
   std::mutex* dialog_lock = nullptr;               // the gate adapter shares this lock; null = the app owns one
+  std::shared_ptr<audio::IDucker> duck;            // other programs' audio goes down from the wake until the conversation ends; null = off
 };
 
 class MaxApp {

@@ -15,6 +15,7 @@
 #include "app/build_flags.hpp"
 #include "app/gate_authorizer.hpp"
 #include "app/runner.hpp"
+#include "audio/duck.hpp"
 #include "audio/playback.hpp"
 #include "audio/kws.hpp"
 #include "audio/stt.hpp"
@@ -222,6 +223,12 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   rows.push_back(check_kws(cfg));
   rows.push_back(check_mic(cfg));
   rows.push_back(check_speakers(cfg));
+  {
+    const audio::DuckSettings ds = audio::DuckSettings::from_config(cfg);
+    rows.push_back({"media ducking", true,
+                    ds.enabled ? std::format("on (other apps to {:.0f}% while Max listens)", ds.level * 100)
+                               : "off ([audio] duck_media = false)"});
+  }
   rows.push_back(check_voice(cfg));
   rows.push_back(check_claude(cfg));
   {

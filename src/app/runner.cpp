@@ -13,6 +13,7 @@
 #include "app/setup.hpp"
 #include "app/wiring.hpp"
 #include "ask/endpoint.hpp"
+#include "audio/duck.hpp"
 #include "brain/brain.hpp"
 #include "core/log.hpp"
 #include "core/scrub.hpp"
@@ -307,6 +308,16 @@ int AppRunner::run() {
   if (wiring.gate) {
     ao.gate_begin_turn = [g = wiring.gate] { g->begin_turn(); };
     ao.gate_clear_grants = [g = wiring.gate] { g->clear_grants(); };
+  }
+  // Media ducking: other programs' audio sessions go down while Max listens and talks.  Not in text mode or with scripted input
+  // (a test run must not touch the real mixer).  Declared before the app so that it outlives it.
+  std::shared_ptr<audio::MediaDucker> ducker;
+  if (!opts_.text_mode && opts_.input_wavs.empty()) {
+    const audio::DuckSettings ds = audio::DuckSettings::from_config(cfg_);
+    if (ds.enabled) {
+      ducker = std::make_shared<audio::MediaDucker>(ds, ddir / L"duck_state.tsv");
+      ao.duck = ducker;
+    }
   }
   MaxApp app(cfg_, ears, voice, brain_adapter, std::make_shared<MemoryAdapter>(*memory, [b = brain_obj](const std::string& t) { return b->summarize(t); }), ao);
   app_ref = &app;

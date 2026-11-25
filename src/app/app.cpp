@@ -51,6 +51,17 @@ std::vector<std::string> phrase_list(const Json& acfg, const char* key, const st
   return out.empty() ? fallback : out;
 }
 
+/// Other programs' audio is ducked for as long as this lives (a null ducker = nothing).  Never throws.
+struct DuckScope {
+  audio::IDucker* d;
+  explicit DuckScope(audio::IDucker* ducker) : d(ducker) {
+    if (d) d->duck();
+  }
+  ~DuckScope() {
+    if (d) d->restore();
+  }
+};
+
 std::string strip(const std::string& s) {
   const auto b = s.find_first_not_of(" \t\r\n");
   if (b == std::string::npos) return {};
@@ -171,6 +182,7 @@ void MaxApp::set_state(State s, bool announce) {
     state_ = s;
   }
   opt_.status(std::string("[") + state_text(s) + "]");
+  if (opt_.duck) opt_.duck->extend();  // the turn is alive: the media-ducking safety cap counts from now
   if (announce) emit(public_state(s));
 }
 
@@ -410,6 +422,9 @@ void MaxApp::cycle() {
     for (int i = 0; i < 10 && !exit_requested_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     return;
   }
+  // Called by name (or the hotkey): other programs' audio goes down now, before any acknowledgement, and stays down through the
+  // listening, the model's turn, confirmations and the follow-up window; it comes back when the conversation ends (or at the safety cap).
+  DuckScope duck_scope(opt_.duck.get());
   try {
     converse(first);
   } catch (const ears::InputClosed&) {
@@ -1211,6 +1226,7 @@ void MaxApp::maybe_rollover(bool force) {
 void MaxApp::shutdown() {
   if (shutdown_done_.exchange(true)) return;
   exit_requested_ = true;
+  if (opt_.duck) opt_.duck->restore_now();  // whatever happens next, the owner's media is back at its own volume
   try {
     cancel_spec();
   } catch (const std::exception&) {

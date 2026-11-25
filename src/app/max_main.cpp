@@ -18,6 +18,7 @@
 #include "app/checks.hpp"
 #include "app/runner.hpp"
 #include "app/setup.hpp"
+#include "audio/duck.hpp"
 #include "brain/brain.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -31,6 +32,7 @@ std::atomic<int> g_ctrl_c{0};
 
 BOOL WINAPI on_ctrl(DWORD type) {
   if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT && type != CTRL_CLOSE_EVENT) return FALSE;
+  audio::MediaDucker::restore_all_registered();  // however Max ends (a closed console is killed soon after this returns), never leave the owner's media turned down
   if (g_ctrl_c.fetch_add(1) >= 1) ExitProcess(130);  // a second Ctrl+C: leave at once
   if (g_runner) g_runner->request_stop();
   else ExitProcess(130);

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ears/echo.hpp"
+#include "core/util.hpp"
 #include "ears/mic.hpp"
 
 using namespace max;
@@ -167,4 +168,28 @@ TEST_CASE("echo: with echo_cancel off the microphone has no gate; a file-fed mic
 
   mic->configure_echo(EchoMode::Off);
   CHECK(mic->echo_status().find("off") != std::string::npos);
+}
+
+TEST_CASE("echo gate: media_db follows what the speakers play (loopback RMS), reads -120 when nothing plays or the packets stop") {
+  EchoGate gate;
+  CHECK(gate.media_db() < -100.0);  // nothing yet
+  const double t0 = max::monotonic_seconds();
+  std::vector<float> loud(1600), quiet(1600);  // 100 ms packets
+  for (size_t i = 0; i < loud.size(); ++i) {
+    loud[i] = 0.1f * static_cast<float>(std::sin(0.3 * static_cast<double>(i)));  // RMS 0.0707 = -23 dBFS
+    quiet[i] = 0.0003f * static_cast<float>(std::sin(0.3 * static_cast<double>(i)));
+  }
+  double t = t0;
+  for (int i = 0; i < 40; ++i) gate.feed_reference(loud.data(), loud.size(), t += 0.1);
+  CHECK(gate.media_db() == doctest::Approx(-23.0).epsilon(0.1));
+  // the music stops: the level follows it down (one second of memory; 10 s later it is far below the media threshold)
+  for (int i = 0; i < 100; ++i) gate.feed_reference(quiet.data(), quiet.size(), t += 0.1);
+  CHECK(gate.media_db() < -60.0);
+  // no more packets at all: stale after 1.5 s
+  EchoGate stale;
+  stale.feed_reference(loud.data(), loud.size(), t0 - 5.0);
+  CHECK(stale.media_db() < -100.0);
+  // the microphone stream without a loopback reports silence
+  auto mic = MicStream::from_config(Json::object(), std::make_unique<FileSource>(std::vector<FileSegment>{}));
+  CHECK(mic->media_db() < -100.0);
 }

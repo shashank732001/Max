@@ -13,6 +13,11 @@ struct ClipConfig {
   double max_gain_db = 20.0;   // [wake] condition_max_gain_db: the most a quiet clip is boosted
   double floor_db = -50.0;     // a clip whose peak is below this is noise: never amplified
   double target_peak_db = -3.0;
+  // A quiet clip of ANY length (a far, quiet owner or a video playing at the microphone's noise level) is lifted too: Moonshine returns nothing
+  // for speech at -60 dBFS RMS.  Only clips whose peak is under quiet_peak_db and above floor_db are touched.
+  bool boost_quiet_long = true;  // [wake] condition_quiet_clips
+  double quiet_peak_db = -26.0;
+  double quiet_target_peak_db = -9.0;
 
   static ClipConfig from_config(const nlohmann::json& cfg);
 };

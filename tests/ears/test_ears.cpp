@@ -138,6 +138,33 @@ TEST_CASE("ears: wait_for_wake ignores speech without the wake phrase and return
   CHECK(h.ears->pop_timing().empty());             // cleared by the call
 }
 
+TEST_CASE("ears: while the speakers play loudly a voice that never pauses is cut every media_chunk_s and the wake check runs on the chunks") {
+  {
+    Harness h;
+    h.mic->set_media_db_for_test(-30.0);  // the loopback: a video is playing
+    h.stt->texts = {"so anyway the video goes on and on", "Hey Max, pause the video"};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.frames(0.5f, 300);  // 9.6 s of voice without one pause
+    REQUIRE(wait_until([&] { return a.done.load(); }));
+    CHECK(a.error.empty());
+    CHECK(*a.value == "pause the video");
+    CHECK(h.stt->calls() == 2);  // two chunks of about 4 s, not one blob that is only decoded at the end
+    h.ears->close();
+  }
+  {
+    Harness h;  // nothing playing: the voice detector stays open, nothing is decoded before the pause
+    h.stt->texts = {"Hey Max, pause the video"};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.frames(0.5f, 300);
+    sleep_ms(200);
+    CHECK_FALSE(a.done.load());
+    CHECK(h.stt->calls() == 0);
+    h.frames(0.0f, 40);
+    REQUIRE(wait_until([&] { return a.done.load(); }));
+    CHECK(h.stt->calls() == 1);
+  }
+}
+
 TEST_CASE("ears: a bare 'Hey Max' returns an empty remainder without a second model pass") {
   Harness h;
   h.stt->texts = {"Hey Max."};

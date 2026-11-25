@@ -21,6 +21,7 @@
 #include "core/config.hpp"
 #include "ears/mic.hpp"
 #include "ears/near_end.hpp"
+#include "audio/lift.hpp"
 #include "wake/kws.hpp"
 #include "wake/wake.hpp"
 
@@ -115,6 +116,9 @@ struct EarsDeps {
 
 /// Defaults of ears.py.
 inline constexpr double kShortWakeOnlyS = 2.1;
+inline constexpr double kMediaChunkS = 4.0;     // [wake] media_chunk_s: 0 = never cut idle utterances
+inline constexpr double kMediaCarryMs = 1000.0; // [wake] media_carry_ms
+inline constexpr double kMediaLoudDb = -45.0;   // [audio] media_loud_db: loopback RMS above this = something is playing
 inline constexpr double kAckMuteS = 0.15;      // [audio] ack_mute_ms: mic mute after an utterance closed (the tick plays); was 350 ms
 inline constexpr double kAckMuteShortS = 0.10;  // [audio] ack_mute_short_ms: after an adaptive early cut; was 200 ms
 inline constexpr size_t kWakeBacklogFrames = 40;  // marginal idle bursts are not decoded while more than this much audio (1.3 s) waits
@@ -173,6 +177,7 @@ class Ears final : public IEars {
   /// Condition the wake-pass audio (short idle clips) and transcribe it; `clip` receives what was decoded.
   std::string transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip);
   void maybe_early();
+  void update_media_mode();
   void track_owner_level();
   std::string command_remainder(const Audio& audio, const std::string& wake_remainder, int wake_words, bool trailing);
   Audio extend_dangling(Audio audio, std::string& text);
@@ -204,6 +209,12 @@ class Ears final : public IEars {
   std::function<void(const std::string&)> on_early_;
   std::function<bool(const std::string&)> early_veto_;  // under early_mu_
   audio::ClipConfig clip_cfg_;
+  audio::QuietLift lift_;  // a quiet microphone is lifted before the spotter and the voice detector see it ([audio] mic_lift)
+  // Loud media (the loopback is above media_on_db_): while waiting for the wake phrase the voice detector would stay open for ever on the
+  // video's voice and hand the wake check one 20 s blob (late, and Moonshine returns nothing for it), so an open utterance is cut every
+  // media_chunk_s_ seconds with media_carry_ms_ of overlap ([wake] media_chunk_s, media_carry_ms; [audio] media_loud_db).
+  double media_chunk_s_ = kMediaChunkS, media_carry_ms_ = kMediaCarryMs, media_on_db_ = kMediaLoudDb, media_quiet_since_ = 0;
+  bool media_mode_ = false, chunk_applied_ = false;
   double ack_mute_s_ = kAckMuteS, ack_mute_short_s_ = kAckMuteShortS;
   // diagnostics (listening thread only)
   uint64_t seen_discards_ = 0, suppressed_lines_ = 0;

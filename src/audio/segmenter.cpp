@@ -97,6 +97,11 @@ UtteranceStats Segmenter::stats_now(bool kept) const {
   return st;
 }
 
+void Segmenter::set_chunking(double max_s, double carry_ms) {
+  chunk_frames_ = max_s > 0 ? frames_for(max_s * 1000.0) : 0;
+  carry_frames_ = chunk_frames_ > 0 && carry_ms > 0 ? std::min(frames_for(carry_ms), chunk_frames_ / 2) : 0;
+}
+
 void Segmenter::set_close_ms(double ms) { close_override_ = ms > 0 ? frames_for(ms) : 0; }
 
 void Segmenter::set_early_ms(double ms) { early_frames_ = ms > 0 ? frames_for(ms) : 0; }
@@ -171,11 +176,13 @@ std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
   } else {
     ++silence_run_;
   }
-  if (silence_run_ >= frames_to_close() || buffer_.size() >= max_frames_) return finish();
+  if (silence_run_ >= frames_to_close()) return finish();
+  const size_t cap = chunk_frames_ > 0 ? std::min(chunk_frames_, max_frames_) : max_frames_;
+  if (buffer_.size() >= cap) return finish(chunk_frames_ > 0 && carry_frames_ > 0);
   return std::nullopt;
 }
 
-std::optional<std::vector<float>> Segmenter::finish() {
+std::optional<std::vector<float>> Segmenter::finish(bool carry) {
   std::vector<float> audio;
   audio.reserve(buffer_.size() * kFrameSamples);
   for (const auto& f : buffer_) audio.insert(audio.end(), f.begin(), f.end());
@@ -200,8 +207,21 @@ std::optional<std::vector<float>> Segmenter::finish() {
   const bool enough = speech_frames_ >= min_speech_n();
   last_stats = stats_now(enough);
   if (!enough) ++discarded_;
-  reset_state();
-  if (reset_vad_) reset_vad_();
+  if (carry && buffer_.size() > carry_frames_) {
+    // Cut by length while the voice goes on: the next utterance starts with the tail of this one (the voice detector keeps its state).
+    std::vector<std::vector<float>> tail(buffer_.end() - static_cast<std::ptrdiff_t>(carry_frames_), buffer_.end());
+    std::vector<float> tail_probs(probs_.end() - static_cast<std::ptrdiff_t>(carry_frames_), probs_.end());
+    reset_state();
+    buffer_ = std::move(tail);
+    probs_ = std::move(tail_probs);
+    speaking_ = true;
+    for (float p : probs_)
+      if (p >= thr()) ++speech_frames_;
+    run_max_prob_ = probs_.empty() ? 0.0f : *std::max_element(probs_.begin(), probs_.end());
+  } else {
+    reset_state();
+    if (reset_vad_) reset_vad_();
+  }
   if (!enough) return std::nullopt;
   return audio;
 }

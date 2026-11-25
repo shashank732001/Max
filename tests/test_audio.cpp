@@ -8,6 +8,7 @@
 
 #include "audio/capture.hpp"
 #include "audio/clip.hpp"
+#include "audio/lift.hpp"
 #include "audio/playback.hpp"
 #include "audio/resampler.hpp"
 #include "audio/ringbuffer.hpp"
@@ -585,10 +586,112 @@ TEST_CASE("clip: a quiet short wake clip is lifted by a bounded gain; noise, lou
   }
   {
     CHECK_FALSE(prepare_wake_clip(clip_at(0.7, 1.5), 4800, 9600, c).conditioned);   // already loud
-    CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 4.0), 4800, 48000, c).conditioned);  // 2.7 s of speech: a sentence, not a name
+    ClipConfig no_long;
+    no_long.boost_quiet_long = false;
+    CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 4.0), 4800, 48000, no_long).conditioned);  // 2.7 s of speech: a sentence, not a name
     CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 1.5), 0, 0, c).conditioned);         // no speech span known
     ClipConfig off;
     off.enabled = false;
     CHECK_FALSE(prepare_wake_clip(clip_at(0.01, 1.5), 4800, 9600, off).conditioned);
+  }
+}
+
+TEST_CASE("clip: a QUIET long clip is lifted too (speech at -60 dBFS RMS gave an empty transcript); loud, noise-level and disabled clips are not") {
+  using max::audio::ClipConfig;
+  using max::audio::prepare_wake_clip;
+  auto clip_at = [](double peak, double seconds) {
+    std::vector<float> v(static_cast<size_t>(seconds * kSampleRate), 0.0f);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = static_cast<float>(peak * std::sin(2 * std::numbers::pi * 200 * static_cast<double>(i) / kSampleRate));
+    return v;
+  };
+  const ClipConfig c;
+  const auto quiet = clip_at(0.01, 6.0);  // -40 dBFS peak, 5 s of speech
+  const auto w = prepare_wake_clip(quiet, 4800, 85000, c);
+  CHECK(w.conditioned);
+  CHECK(w.gain_db == doctest::Approx(20.0));  // bounded by condition_max_gain_db: -40 -> -20 (target -9 would need 31 dB)
+  CHECK(w.samples.size() == quiet.size());
+  CHECK_FALSE(prepare_wake_clip(clip_at(0.1, 6.0), 4800, 85000, c).conditioned);    // -20 dBFS: normal level, left alone
+  CHECK_FALSE(prepare_wake_clip(clip_at(0.001, 6.0), 4800, 85000, c).conditioned);  // -60 dBFS: noise
+  ClipConfig off;
+  off.boost_quiet_long = false;
+  CHECK_FALSE(prepare_wake_clip(quiet, 4800, 85000, off).conditioned);
+  const auto cfg = ClipConfig::from_config(nlohmann::json{{"wake", {{"condition_quiet_clips", false}}}});
+  CHECK_FALSE(cfg.boost_quiet_long);
+  CHECK(ClipConfig::from_config(nlohmann::json::object()).boost_quiet_long);
+}
+
+TEST_CASE("segmenter: chunked mode cuts a never-ending voice every max_s with an overlap; off by default and when set to 0") {
+  SegmenterConfig c;
+  {
+    Segmenter seg(energy_vad, c);
+    auto out = run(seg, frames_of(0.3, 12.0));  // 12 s of voice without a pause: one blob (the 20 s maximum is not reached)
+    CHECK(out.empty());
+  }
+  {
+    Segmenter seg(energy_vad, c);
+    seg.set_chunking(4.0, 1000.0);
+    auto out = run(seg, frames_of(0.3, 12.0));
+    REQUIRE(out.size() >= 3);
+    for (const auto& u : out) CHECK(static_cast<double>(u.size()) / kSampleRate <= 4.05);
+    CHECK(static_cast<double>(out[0].size()) / kSampleRate > 3.9);
+    // the second chunk starts with the last second of the first (the overlap): 4 s chunks advance by 3 s, so 12 s give 3 chunks
+    CHECK(out.size() <= 4);
+  }
+  {
+    Segmenter seg(energy_vad, c);
+    seg.set_chunking(4.0, 1000.0);
+    seg.set_chunking(0.0, 0.0);
+    CHECK(run(seg, frames_of(0.3, 12.0)).empty());
+  }
+  {
+    // a pause still closes an utterance in chunked mode, and the next one starts clean
+    Segmenter seg(energy_vad, c);
+    seg.set_chunking(4.0, 1000.0);
+    auto out = run(seg, cat({frames_of(0.3, 1.0), frames_of(0, 1.0), frames_of(0.3, 1.0), frames_of(0, 1.0)}));
+    CHECK(out.size() == 2);
+  }
+}
+
+TEST_CASE("lift: a quiet signal is lifted slowly to a normal level; loud and noise-level signals keep gain 1; disabled does nothing") {
+  using max::audio::LiftConfig;
+  using max::audio::QuietLift;
+  auto run_lift = [](QuietLift& l, double peak, int frames) {
+    std::vector<float> f(512);
+    for (int k = 0; k < frames; ++k) {
+      for (size_t i = 0; i < f.size(); ++i) f[i] = static_cast<float>(peak * std::sin(2 * std::numbers::pi * 300 * static_cast<double>(i + static_cast<size_t>(k) * 512) / kSampleRate));
+      l.process(f.data(), f.size());
+    }
+    float p = 0;
+    for (float v : f) p = std::max(p, std::fabs(v));
+    return p;
+  };
+  {
+    QuietLift l;
+    const float after = run_lift(l, 0.01, 1500);  // -40 dBFS peak for 48 s
+    CHECK(l.gain_db() == doctest::Approx(20.0).epsilon(0.1));  // -40 -> -20 dBFS
+    CHECK(after == doctest::Approx(0.1f).epsilon(0.15));
+  }
+  {
+    QuietLift l;
+    CHECK(run_lift(l, 0.001, 600) == doctest::Approx(0.001f).epsilon(0.02));  // -60 dBFS: noise floor, untouched
+    CHECK(l.gain_db() < 0.01);
+    QuietLift loud;
+    CHECK(run_lift(loud, 0.3, 600) == doctest::Approx(0.3f).epsilon(0.02));  // -10 dBFS: normal
+    CHECK(loud.gain_db() < 0.01);
+  }
+  {
+    QuietLift l;
+    run_lift(l, 0.01, 1500);
+    run_lift(l, 0.3, 20);  // a loud sound arrives: the gain falls within a fifth of a second
+    CHECK(l.gain_db() < 2.0);
+  }
+  {
+    LiftConfig off;
+    off.enabled = false;
+    QuietLift l(off);
+    CHECK(run_lift(l, 0.01, 600) == doctest::Approx(0.01f).epsilon(0.02));
+    CHECK_FALSE(LiftConfig::from_config(nlohmann::json{{"audio", {{"mic_lift", false}}}}).enabled);
+    CHECK(LiftConfig::from_config(nlohmann::json{{"audio", {{"mic_lift_max_db", 12}}}}).max_gain_db == doctest::Approx(12.0));
+    CHECK(LiftConfig::from_config(nlohmann::json::object()).enabled);
   }
 }

@@ -159,6 +159,16 @@ class MicStream {
   void push(Frame f);
   std::string description() const { return source_ ? source_->description() : std::string(); }
   bool echo_gate_active() const { return gate_ && gate_->active(); }
+  /// Loudness of what the speakers play (loopback RMS, dBFS); -120 without a loopback or when nothing plays.  See EchoGate::media_db.
+  double media_db() const {
+    if (media_override_on_.load()) return media_override_db_.load();
+    return gate_ ? gate_->media_db() : -120.0;
+  }
+  /// Test seam: report this loopback level instead of the real one.
+  void set_media_db_for_test(double db) {
+    media_override_db_ = db;
+    media_override_on_ = true;
+  }
   /// Diagnostics: the echo gate (null when there is none).
   EchoGate* echo_gate() { return gate_.get(); }
   /// The echo canceller's state, for the log (empty when there is none).
@@ -170,6 +180,8 @@ class MicStream {
   std::unique_ptr<IFrameSource> source_;
   size_t max_frames_;
   double guard_s_;
+  std::atomic<bool> media_override_on_{false};
+  std::atomic<double> media_override_db_{-120.0};
   std::atomic<bool> paused_{false};
   std::atomic<bool> gate_bypass_{false};
   std::atomic<double> ignore_until_{0.0};

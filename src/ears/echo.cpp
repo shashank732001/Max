@@ -319,6 +319,7 @@ void EchoGate::session(bool first, std::string& lost) {
       rs.process(mono.data(), mono.size(), resampled);
       if (resampled.empty()) continue;
       const double now = monotonic_seconds();
+      note_level(resampled.data(), resampled.size(), now);
       if (cfg_.aec) aec_.push_reference(resampled.data(), resampled.size(), now);
       std::lock_guard lk(mu_);
       model_.push_reference(resampled.data(), resampled.size(), now);
@@ -351,7 +352,27 @@ bool EchoGate::apply(float* frame, size_t n, double ts) {
   return true;
 }
 
+void EchoGate::note_level(const float* x, size_t n, double end_ts) {
+  if (n == 0) return;
+  double s = 0;
+  for (size_t i = 0; i < n; ++i) s += static_cast<double>(x[i]) * x[i];
+  s /= static_cast<double>(n);
+  const double dur = static_cast<double>(n) / kRate;
+  const double last = level_ts_.load();
+  const double a = 1.0 - std::exp(-dur / 1.0);  // one second of memory; a gap since the last packet starts again from this one
+  const double prev = end_ts - last > 1.5 ? s : level_ms_.load();
+  level_ms_ = prev + a * (s - prev);
+  level_ts_ = end_ts;
+}
+
+double EchoGate::media_db() const {
+  if (monotonic_seconds() - level_ts_.load() > 1.5) return -120.0;
+  const double ms = level_ms_.load();
+  return ms > 1e-12 ? 10.0 * std::log10(ms) : -120.0;
+}
+
 void EchoGate::feed_reference(const float* x, size_t n, double end_ts) {
+  note_level(x, n, end_ts);
   if (cfg_.aec) aec_.push_reference(x, n, end_ts);
   std::lock_guard lk(mu_);
   model_.push_reference(x, n, end_ts);

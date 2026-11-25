@@ -79,6 +79,9 @@ class Segmenter {
   /// Adaptive end of utterance: close the OPEN utterance after `ms` of trailing silence instead of the configured one (also while
   /// hold_short).  0 = back to the configured time.  Cleared when the utterance ends or the segmenter is reset.
   void set_close_ms(double ms);
+  /// Chunked mode (loud media keeps the voice detector open for ever): an open utterance is cut after `max_s` seconds, and its last
+  /// `carry_ms` open the next one, so a word on the cut is whole in one of the two.  max_s <= 0 = off (the configured maximum applies).
+  void set_chunking(double max_s, double carry_ms);
   /// True if the utterance just returned had no speech after the last snapshot() (only silence since): a transcript of that
   /// snapshot is still the transcript of the whole utterance.  False when no snapshot was taken.
   bool last_unchanged_since_snapshot = false;
@@ -97,7 +100,7 @@ class Segmenter {
   size_t min_speech_n() const { return hold_short ? idle_min_speech_frames_ : min_speech_frames_; }
   UtteranceStats stats_now(bool kept) const;
 
-  std::optional<std::vector<float>> finish();
+  std::optional<std::vector<float>> finish(bool carry = false);
   size_t frames_to_close() const;
   void reset_state();
 
@@ -107,6 +110,7 @@ class Segmenter {
   size_t start_frames_, preroll_max_, silence_frames_, short_silence_frames_, short_speech_frames_, max_frames_,
       min_speech_frames_, idle_start_frames_ = 2, idle_min_speech_frames_ = 4;
   double idle_neg_ = 0.23;
+  size_t chunk_frames_ = 0, carry_frames_ = 0;  // chunked mode; 0 = off
   std::vector<float> probs_;  // VAD probability of the frames of preroll_ / buffer_ (parallel to them)
   float run_max_prob_ = 0;    // highest probability of the candidate run / open utterance
   uint64_t discarded_ = 0;

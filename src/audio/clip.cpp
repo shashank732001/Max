@@ -13,6 +13,7 @@ ClipConfig ClipConfig::from_config(const nlohmann::json& cfg) {
     const auto& w = cfg["wake"];
     c.enabled = w.value("condition_short_clips", c.enabled);
     c.max_gain_db = w.value("condition_max_gain_db", c.max_gain_db);
+    c.boost_quiet_long = w.value("condition_quiet_clips", c.boost_quiet_long);
   }
   return c;
 }
@@ -24,7 +25,22 @@ WakeClip prepare_wake_clip(const std::vector<float>& utterance, size_t span_begi
   out.samples = utterance;
   if (span_begin >= span_end) return out;
   out.speech_ms = static_cast<double>(span_end - span_begin) * 1000.0 / kSampleRate;
-  if (!cfg.enabled || out.speech_ms > cfg.max_speech_ms) return out;
+  if (!cfg.enabled) return out;
+  if (out.speech_ms > cfg.max_speech_ms) {
+    if (!cfg.boost_quiet_long) return out;
+    float pk = 0;
+    for (float v : utterance) pk = std::max(pk, std::fabs(v));
+    const double pdb = 20.0 * std::log10(static_cast<double>(pk) + 1e-9);
+    if (pdb >= cfg.quiet_peak_db || pdb < cfg.floor_db) return out;
+    const double gdb = std::clamp(cfg.quiet_target_peak_db - pdb, 0.0, cfg.max_gain_db);
+    if (gdb > 0.1) {
+      const float g = static_cast<float>(std::pow(10.0, gdb / 20.0));
+      for (float& v : out.samples) v = std::clamp(v * g, -1.0f, 1.0f);
+      out.gain_db = gdb;
+      out.conditioned = true;
+    }
+    return out;
+  }
   // The whole utterance is kept (its pre-roll and trailing room tone are the padding the decoder needs: cropping a lone "Max" and
   // padding it with digital silence measurably made Moonshine return nothing or hallucinate).  Only the level is lifted.
   float peak = 0;

@@ -10,6 +10,12 @@
 // --stream DIR MIN: MIN minutes of continuous speech (DIR\*.wav sentences from tools\make_wake_stream.ps1, random order and gaps); --noise MIN: music-like noise.
 // --idle old = the old VAD profile for the wake wait; --condition 0 = no padding / normalising; --short = short-utterance aliases.
 // Levels: normal = peak -12 dBFS, m12 / m24 / m30 = that much quieter; pink15 / pink5 = normal level in pink noise at that SNR.
+// --ref DUMP[,DUMP...] --owner DIR [--snr 6,0,-6,-12,-18] [--front none|NAME[,NAME]] [--save DIR] [--verbose]: the echo bench.  DUMPs are
+//   recordings of this laptop's real microphone + speaker loopback while media played (tools\echo_bench.ps1 / max_echo_rec); DIR holds the owner
+//   utterances (tools\make_echo_owner.ps1).  Each is mixed into the microphone at the given SNR relative to the echo, passed through the front
+//   end, then through the wake chain: wake hits, command word accuracy, false wakes on the media alone, CPU.
+// --chunk S --carry MS --crop 0|1 --gain-db X --quiet-clips 0|1: (with --ref) chunked utterances while media plays, command text cropped at the keyword hit, a quieter/louder
+//   microphone, long-clip level conditioning.
 // --room N: N seconds of a noisy room (pink noise plus random negative clips) in one stream: decodes, CPU seconds per audio minute.
 #include <windows.h>
 #include <psapi.h>
@@ -17,6 +23,9 @@
 #include <algorithm>
 #include <chrono>
 #include <array>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include <functional>
 #include <cstdio>
@@ -34,6 +43,7 @@
 #include "audio/capture.hpp"
 #include "audio/clip.hpp"
 #include "audio/kws.hpp"
+#include "audio/lift.hpp"
 #include "audio/segmenter.hpp"
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
@@ -126,6 +136,9 @@ struct Setup {
   double decode_audio_s = 0;
   audio::KeywordSpotter* kws = nullptr;
   wake::KwsPolicy kpol;
+  double chunk_s = 0, carry_ms = 1000;  // --ref mode: loud media (chunked utterances), see Segmenter::set_chunking
+  bool crop_cmd = false;                // command text from the audio after the spotter's hit
+  double in_gain_db = 0;                // --ref mode: the whole microphone signal (echo and owner) is made this much quieter / louder
   std::map<std::string, int> kws_hits;     // keyword -> hits that were seen at all
   std::map<std::string, int> kws_reject;   // why a hit did not wake
 };
@@ -138,6 +151,9 @@ struct Heard {
   double speech_ms = 0;
   bool kmatched = false;  // transcript or keyword spotter
   std::string ktag = "none";
+  size_t end_sample = 0;  // --ref mode: where the utterance ended in the stream, and how long it was
+  double dur_ms = 0;
+  std::string command;    // what follows the wake phrase (the command), when it woke
 };
 
 // What Ears::wait_for_wake does with one stream: feed frames, take utterances, condition, transcribe, match.
@@ -146,6 +162,7 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
   if (s.idle_old) sc.idle_like_command();
   audio::Segmenter seg([&](const float* f) { return (*s.vad)(f); }, sc, [&] { s.vad->reset(); });
   seg.hold_short = true;
+  if (s.chunk_s > 0) seg.set_chunking(s.chunk_s, s.carry_ms);
   s.vad->reset();
   std::vector<Heard> out;
   if (s.kws) s.kws->reset();
@@ -172,6 +189,9 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
     h.via = m.via;
     h.remainder = m.matched && !m.remainder.empty();
     h.kmatched = m.matched;
+    h.end_sample = i + audio::kFrameSamples;
+    h.dur_ms = st.duration_ms;
+    h.command = m.remainder;
     if (s.kws) {
       s.kws->sync(5.0);
       const int64_t fed = s.kws->fed_samples();
@@ -185,6 +205,15 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
           const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score);
           if (dec.wake) {
             h.kmatched = true;
+            h.command = wake::strip_leading_words(h.text, dec.strip_words);
+            if (s.crop_cmd) {
+              const size_t a = std::min(clip.samples.size(), static_cast<size_t>(std::max(0.0, hit->offset_s - 0.9) * kRate));
+              const std::vector<float> crop(clip.samples.begin() + static_cast<std::ptrdiff_t>(a), clip.samples.end());
+              const std::string t2 = s.stt->transcribe(crop.data(), crop.size());
+              ++s.decodes;
+              const auto m2 = s.matcher.match(t2, clip.speech_ms / 1000.0);
+              h.command = m2.matched ? m2.remainder : wake::strip_leading_words(t2, dec.strip_words);
+            }
             h.via = "kws:" + hit->keyword + ":" + dec.why;
             h.ktag += "(" + dec.why + ")";
           } else {
@@ -261,11 +290,289 @@ std::map<std::string, std::string> read_phrases(const fs::path& f) {
   return m;
 }
 
+// ------------------------------------------------------------------------------------------------------------------ --ref: the echo bench
+// A recording of this laptop's REAL echo path (max_echo_rec: microphone frames + WASAPI loopback packets, with their time stamps) is replayed
+// through a front end exactly as the microphone thread would see it, with "owner" utterances mixed digitally into the microphone at a chosen
+// SNR relative to the echo, and the result goes through the wake chain above (VAD, segmenter, conditioning, Moonshine, matcher, spotter).
+struct DumpRec {
+  bool ref;
+  double ts;
+  std::vector<float> x;
+};
+
+std::vector<DumpRec> read_dump(const fs::path& path) {
+  std::vector<DumpRec> recs;
+  FILE* f = nullptr;
+  if (fopen_s(&f, path.string().c_str(), "rb") != 0 || !f) return recs;
+  for (;;) {
+    uint8_t type;
+    double ts;
+    uint32_t n;
+    if (std::fread(&type, 1, 1, f) != 1 || std::fread(&ts, sizeof ts, 1, f) != 1 || std::fread(&n, sizeof n, 1, f) != 1) break;
+    DumpRec r{type == 1, ts, std::vector<float>(n)};
+    if (std::fread(r.x.data(), sizeof(float), n, f) != n) break;
+    recs.push_back(std::move(r));
+  }
+  std::fclose(f);
+  return recs;
+}
+
+struct OwnerClip {
+  std::string name, id, command;
+  bool has_command = false;
+  std::vector<float> x;
+};
+
+std::string norm_text(const std::string& in) {
+  static const std::map<std::string, std::string> nums = {{"one", "1"}, {"two", "2"}, {"three", "3"}, {"four", "4"}, {"five", "5"},
+                                                           {"six", "6"}, {"seven", "7"}, {"eight", "8"}, {"nine", "9"}, {"ten", "10"}};
+  std::string t;
+  for (unsigned char c : in) t += std::isalnum(c) ? static_cast<char>(std::tolower(c)) : ' ';
+  std::string out;
+  for (const auto& w : split(t, ' ')) {
+    auto it = nums.find(w);
+    out += (out.empty() ? "" : " ") + (it != nums.end() ? it->second : w);
+  }
+  return out;
+}
+
+size_t edit_distance_words(const std::vector<std::string>& a, const std::vector<std::string>& b) {
+  std::vector<size_t> prev(b.size() + 1), cur(b.size() + 1);
+  for (size_t j = 0; j <= b.size(); ++j) prev[j] = j;
+  for (size_t i = 1; i <= a.size(); ++i) {
+    cur[0] = i;
+    for (size_t j = 1; j <= b.size(); ++j) cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)});
+    std::swap(prev, cur);
+  }
+  return prev[b.size()];
+}
+
+// The front end under test: reference packets in, microphone frames in and out (512 samples).
+struct Front {
+  virtual ~Front() = default;
+  virtual void push_reference(const float* x, size_t n, double end_ts) = 0;
+  virtual void process(const float* mic, double ts, float* out) = 0;
+};
+struct PassFront final : Front {
+  void push_reference(const float*, size_t, double) override {}
+  void process(const float* mic, double, float* out) override { std::copy(mic, mic + 512, out); }
+};
+std::unique_ptr<Front> make_front(const std::string& name);  // defined below (needs maxears)
+
+// Fixed filters for the experiments: "hpNNN" = 2nd-order Butterworth high-pass at NNN Hz, "preNN" = first-order pre-emphasis with coefficient 0.NN.
+struct FilterFront final : Front {
+  FilterFront(double hp_hz, double pre) : pre_(pre) {
+    if (hp_hz > 0) {
+      const double w0 = 2.0 * 3.14159265358979 * hp_hz / kRate, c = std::cos(w0), al = std::sin(w0) / std::sqrt(2.0), a0 = 1.0 + al;
+      b0_ = (1.0 + c) / 2.0 / a0;
+      b1_ = -(1.0 + c) / a0;
+      b2_ = b0_;
+      a1_ = -2.0 * c / a0;
+      a2_ = (1.0 - al) / a0;
+      hp_ = true;
+    }
+  }
+  void push_reference(const float*, size_t, double) override {}
+  void process(const float* mic, double, float* out) override {
+    for (size_t i = 0; i < 512; ++i) {
+      double x = mic[i];
+      if (hp_) {
+        const double y = b0_ * x + z1_;
+        z1_ = b1_ * x - a1_ * y + z2_;
+        z2_ = b2_ * x - a2_ * y;
+        x = y;
+      }
+      if (pre_ > 0) {
+        const double y = x - pre_ * last_;
+        last_ = x;
+        x = y;
+      }
+      out[i] = static_cast<float>(x);
+    }
+  }
+  double pre_ = 0, b0_ = 1, b1_ = 0, b2_ = 0, a1_ = 0, a2_ = 0, z1_ = 0, z2_ = 0, last_ = 0;
+  bool hp_ = false;
+};
+
+struct Event {
+  size_t start = 0, end = 0;  // samples in the stream
+  const OwnerClip* clip = nullptr;
+  bool hit = false;
+  bool cmd_exact = false;
+  double cmd_wer = 1.0;
+  std::string heard_cmd;
+  std::string why;  // verbose: the utterances that overlapped the event
+  bool excluded = false;  // the media alone woke Max here: this event cannot be scored
+  double latency_s = 0;   // from the end of the owner's utterance to the end of the audio the wake was decided on
+};
+
+struct RunResult {
+  std::vector<Event> events;
+  size_t false_wakes = 0;
+  std::vector<std::string> false_texts;
+  std::vector<std::pair<size_t, size_t>> wake_spans;  // where (samples) the utterances that woke Max were
+  double front_cpu_s = 0, audio_s = 0;
+};
+
+// One pass over one recording.  snr_db: owner utterances at that SNR relative to the echo (none = the media alone).
+RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vector<DumpRec>& recs, const std::vector<OwnerClip>& owners, std::optional<double> snr_db,
+                       int run_idx, const fs::path& save_wav, const std::vector<std::pair<size_t, size_t>>* exclude = nullptr) {
+  RunResult res;
+  // microphone sample count and the echo level (frames above -50 dBFS = the media is playing)
+  std::vector<double> frame_ms;
+  for (const auto& r : recs) {
+    if (r.ref) continue;
+    double e = 0;
+    for (float v : r.x) e += static_cast<double>(v) * v;
+    frame_ms.push_back(e / static_cast<double>(r.x.size()));
+  }
+  size_t first = 0, last = 0;
+  double sum = 0;
+  size_t cnt = 0;
+  bool found = false;
+  for (size_t i = 0; i < frame_ms.size(); ++i)
+    if (frame_ms[i] > std::pow(10.0, -5.0)) {  // -50 dBFS
+      if (!found) first = i;
+      found = true;
+      last = i;
+    }
+  for (size_t i = first; i <= last && i < frame_ms.size(); ++i) {
+    sum += frame_ms[i];
+    ++cnt;
+  }
+  const double echo_ms = cnt ? sum / static_cast<double>(cnt) : 1e-6;
+  const size_t play_start = first * 512, play_end = (last + 1) * 512;
+
+  std::vector<Event> evs;
+  if (snr_db && !owners.empty()) {
+    size_t at = play_start + static_cast<size_t>((5.0 + static_cast<double>((run_idx * 7) % 10) / 10.0) * kRate);
+    int k = 0;
+    while (true) {
+      const OwnerClip& c = owners[static_cast<size_t>(run_idx * 9 + k * 7) % owners.size()];
+      if (at + c.x.size() + static_cast<size_t>(3.0 * kRate) > play_end) break;
+      Event e;
+      e.start = at;
+      e.end = at + c.x.size();
+      e.clip = &c;
+      evs.push_back(e);
+      at += static_cast<size_t>((4.6 + static_cast<double>((k * 3) % 10) / 10.0) * kRate);
+      ++k;
+    }
+  }
+  auto front = make_front(front_name);
+  std::vector<float> x;
+  x.reserve(frame_ms.size() * 512);
+  std::vector<float> mic(512), outf(512);
+  size_t pos = 0;
+  for (const auto& r : recs) {
+    if (r.ref) {
+      front->push_reference(r.x.data(), r.x.size(), r.ts);
+      continue;
+    }
+    std::copy(r.x.begin(), r.x.end(), mic.begin());
+    for (const auto& e : evs) {
+      if (pos + 512 <= e.start || pos >= e.end) continue;
+      const double rms = rms_active(e.clip->x, 0.1f * *std::max_element(e.clip->x.begin(), e.clip->x.end()));
+      const float g = static_cast<float>(std::sqrt(echo_ms) * db_gain(*snr_db) / std::max(rms, 1e-6));
+      for (size_t i = 0; i < 512; ++i)
+        if (pos + i >= e.start && pos + i < e.end) mic[i] += g * e.clip->x[pos + i - e.start];
+    }
+    if (s.in_gain_db != 0) {
+      const auto ig = static_cast<float>(db_gain(s.in_gain_db));
+      for (float& v : mic) v *= ig;
+    }
+    const auto c0 = Clock::now();
+    front->process(mic.data(), r.ts, outf.data());
+    res.front_cpu_s += std::chrono::duration<double>(Clock::now() - c0).count();
+    x.insert(x.end(), outf.begin(), outf.end());
+    pos += 512;
+  }
+  res.audio_s = static_cast<double>(x.size()) / kRate;
+  if (!save_wav.empty()) audio::write_wav16(save_wav, x, 16000);
+  const auto heard = run_stream(s, x, nullptr, nullptr);
+  std::vector<bool> used(heard.size(), false);
+  const size_t pre = static_cast<size_t>(0.4 * kRate), post = static_cast<size_t>(1.2 * kRate);
+  for (const auto& h : heard)
+    if (h.kmatched) res.wake_spans.push_back({h.end_sample - std::min(h.end_sample, static_cast<size_t>(h.dur_ms * 16.0)), h.end_sample});
+  for (auto& e : evs) {
+    if (exclude)
+      for (const auto& [a, b] : *exclude)
+        if (a < e.end + pre + post && b + pre > e.start) e.excluded = true;
+    if (e.excluded) continue;
+    for (size_t i = 0; i < heard.size(); ++i) {
+      const Heard& h = heard[i];
+      const size_t hs = h.end_sample - std::min(h.end_sample, static_cast<size_t>(h.dur_ms * 16.0));
+      if (h.end_sample + pre < e.start || hs > e.end + post) continue;
+      used[i] = true;
+      e.why += std::format(" <{:.0f}ms {}{} kws={} \"{}\">", h.dur_ms, h.matched ? "T" : "", h.kmatched ? "K" : "-", h.ktag, h.text.substr(0, 50));
+      if (h.kmatched && !e.hit) {
+        e.hit = true;
+        e.latency_s = (static_cast<double>(h.end_sample) - static_cast<double>(e.end)) / kRate;
+        e.heard_cmd = h.command;
+      }
+    }
+    if (e.hit && e.clip->has_command) {
+      const auto want = split(norm_text(e.clip->command), ' ');
+      const auto got = split(norm_text(e.heard_cmd), ' ');
+      e.cmd_exact = want == got;
+      e.cmd_wer = static_cast<double>(edit_distance_words(want, got)) / static_cast<double>(std::max<size_t>(1, want.size()));
+      e.cmd_wer = std::min(1.0, e.cmd_wer);
+    }
+  }
+  for (size_t i = 0; i < heard.size(); ++i)
+    if (heard[i].kmatched && !used[i]) {
+      ++res.false_wakes;
+      res.false_texts.push_back(heard[i].text.substr(0, 60));
+    }
+  res.events = std::move(evs);
+  return res;
+}
+
 struct Cond {
   std::string name;
   double level_db;
   std::optional<double> snr;
 };
+// Slow automatic gain: lifts a quiet stream so its recent loudest level sits near target_db, never above max_gain_db, never lowering it.
+struct AgcFront final : Front {
+  AgcFront(double target_db, double max_gain_db, double floor_db = -70.5, double engage_db = 0.0)
+      : target_(db_gain(target_db)), max_gain_(db_gain(max_gain_db)), floor_(db_gain(floor_db)), engage_(db_gain(engage_db)) {}
+  void push_reference(const float*, size_t, double) override {}
+  void process(const float* mic, double, float* out) override {
+    float pk = 0;
+    for (size_t i = 0; i < 512; ++i) pk = std::max(pk, std::fabs(mic[i]));
+    env_ = pk > env_ ? 0.5 * env_ + 0.5 * pk : env_ * 0.9995;  // fast attack, ~1 s decay
+    const double want = env_ > floor_ && env_ < engage_ ? std::clamp(target_ / env_, 1.0, max_gain_) : 1.0;  // under the floor: noise, left alone; above engage: loud enough
+    gain_ += (want < gain_ ? 0.3 : 0.003) * (want - gain_);
+    for (size_t i = 0; i < 512; ++i) out[i] = static_cast<float>(std::clamp(static_cast<double>(mic[i]) * gain_, -1.0, 1.0));
+  }
+  double target_, max_gain_, floor_, engage_, env_ = 0, gain_ = 1;
+};
+
+struct LiftFront final : Front {  // the product's QuietLift ([audio] mic_lift)
+  void push_reference(const float*, size_t, double) override {}
+  void process(const float* mic, double, float* out) override {
+    std::copy(mic, mic + 512, out);
+    lift_.process(out, 512);
+  }
+  audio::QuietLift lift_;
+};
+
+std::unique_ptr<Front> make_front(const std::string& name) {
+  if (name == "agc") return std::make_unique<AgcFront>(-12.0, 30.0);
+  if (name == "lift") return std::make_unique<LiftFront>();
+  if (name == "none") return std::make_unique<PassFront>();
+  if (name.rfind("hp", 0) == 0 || name.rfind("pre", 0) == 0) {
+    double hp = 0, pre = 0;
+    for (const auto& part : split(name, '+')) {
+      if (part.rfind("hp", 0) == 0) hp = std::stod(part.substr(2));
+      if (part.rfind("pre", 0) == 0) pre = std::stod(part.substr(3)) / 100.0;
+    }
+    return std::make_unique<FilterFront>(hp, pre);
+  }
+  std::fprintf(stderr, "unknown front %s\n", name.c_str());
+  std::exit(2);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -277,6 +584,12 @@ int main(int argc, char** argv) {
   bool do_probe = false, use_kws = true, lone = false;
   std::string kws_model, kws_mode = "corroborated", stream_dir;
   double kws_thr = -1, kws_bare_thr = -1, kws_bare_boost = -1, stream_min = 0, noise_min = 0;
+  std::vector<std::string> refs;
+  std::vector<double> snrs = {6, 0, -6, -12, -18};
+  std::string front_names = "none";
+  fs::path owner_dir, save_dir;
+  bool verbose = false, crop_cmd = false, quiet_clips = true;
+  double chunk_s = 0, carry_ms = 1000, in_gain_db = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -298,11 +611,25 @@ int main(int argc, char** argv) {
     else if (a == "--kws-bare-thr") kws_bare_thr = std::stod(next());
     else if (a == "--kws-bare-boost") kws_bare_boost = std::stod(next());
     else if (a == "--lone") lone = true;
+    else if (a == "--ref") refs = split(next(), ',');
+    else if (a == "--owner") owner_dir = next();
+    else if (a == "--snr") {
+      snrs.clear();
+      for (const auto& v : split(next(), ',')) snrs.push_back(std::stod(v));
+    } else if (a == "--front") front_names = next();
+    else if (a == "--chunk") chunk_s = std::stod(next());
+    else if (a == "--carry") carry_ms = std::stod(next());
+    else if (a == "--crop") crop_cmd = next() != "0";
+    else if (a == "--gain-db") in_gain_db = std::stod(next());
+    else if (a == "--quiet-clips") quiet_clips = next() != "0";
+    else if (a == "--save") save_dir = next();
+    else if (a == "--verbose") verbose = true;
     else if (a == "--stream") {
       stream_dir = next();
       stream_min = std::stod(next());
     } else if (a == "--noise") noise_min = std::stod(next());
   }
+  if (wavs.empty() && !refs.empty()) wavs = ".";
   if (wavs.empty()) {
     std::fprintf(stderr, "usage: max_wake_bench --wavs DIR [--idle old|new] [--condition 0|1] [--short default|none|a,b] [--set pos|neg|both] [--dump FILE] [--room S]\n");
     return 2;
@@ -322,6 +649,11 @@ int main(int argc, char** argv) {
   s.matcher.name_anywhere = anywhere;
   s.condition = condition;
   s.clip = audio::ClipConfig();
+  s.clip.boost_quiet_long = quiet_clips;
+  s.chunk_s = chunk_s;
+  s.carry_ms = carry_ms;
+  s.crop_cmd = crop_cmd;
+  s.in_gain_db = in_gain_db;
   std::unique_ptr<audio::KeywordSpotter> kws;
   const double ws_before_kws = working_set_mb();
   if (use_kws) {
@@ -459,6 +791,133 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < v.size() && i < 40; ++i) std::printf("  %4d  %s\n", v[i].first, v[i].second.c_str());
     }
   };
+
+
+  if (!refs.empty()) {
+    std::vector<OwnerClip> owners;
+    {
+      std::map<std::string, std::pair<std::string, std::string>> tsv;  // id -> text, command
+      std::ifstream in(fs::path(MAXCPP_SOURCE_DIR) / "tools" / "eval" / "echo_owner.tsv");
+      for (std::string line; std::getline(in, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        const auto p = line.find('\t');
+        if (p == std::string::npos) continue;
+        const auto q = line.find('\t', p + 1);
+        tsv[line.substr(0, p)] = {line.substr(p + 1, q == std::string::npos ? std::string::npos : q - p - 1), q == std::string::npos ? std::string() : line.substr(q + 1)};
+      }
+      std::vector<fs::path> files;
+      for (const auto& e : fs::directory_iterator(owner_dir))
+        if (e.path().extension() == ".wav") files.push_back(e.path());
+      std::sort(files.begin(), files.end());
+      for (const auto& f : files) {
+        OwnerClip c;
+        c.name = f.stem().string();
+        c.id = c.name.substr(0, c.name.find('_'));
+        const auto w = audio::read_wav(f);
+        c.x = w.mono;
+        if (tsv.count(c.id)) {
+          c.command = tsv[c.id].second;
+          c.has_command = !c.command.empty();
+        }
+        owners.push_back(std::move(c));
+      }
+      // an order that mixes the phrases: clips of one phrase are not neighbours
+      std::stable_sort(owners.begin(), owners.end(), [](const OwnerClip& a, const OwnerClip& b) {
+        const auto ka = a.name.substr(a.name.find('_')), kb = b.name.substr(b.name.find('_'));
+        return ka != kb ? ka < kb : a.id < b.id;
+      });
+    }
+    std::vector<std::pair<std::string, std::vector<DumpRec>>> recordings;
+    for (const auto& p : refs) {
+      auto r = read_dump(p);
+      if (r.empty()) {
+        std::fprintf(stderr, "cannot read %s\n", p.c_str());
+        return 1;
+      }
+      recordings.push_back({fs::path(p).stem().string(), std::move(r)});
+    }
+    std::printf("echo bench: %zu recordings, %zu owner clips, snr list [", recordings.size(), owners.size());
+    for (double d : snrs) std::printf("%g ", d);
+    std::printf("]\n");
+    for (const auto& fname : split(front_names, ',')) {
+      struct Cell {
+        int events = 0, hits = 0, cmd_events = 0, cmd_hits = 0, cmd_exact = 0;
+        double wer_sum = 0;
+        std::vector<double> lat;
+      };
+      std::map<std::string, Cell> by_level_snr;  // "level|snr"
+      std::map<double, Cell> by_snr;
+      size_t alone_wakes = 0;
+      double alone_s = 0, front_cpu = 0, audio_total = 0;
+      std::vector<std::string> alone_texts;
+      const double cpu0 = cpu_seconds();
+      const auto wall0 = Clock::now();
+      for (size_t ri = 0; ri < recordings.size(); ++ri) {
+        const auto& [rname, recs] = recordings[ri];
+        const bool music_only = rname.find("music") != std::string::npos;
+        std::vector<std::pair<size_t, size_t>> alone_spans;
+        {
+          auto r = run_ref_case(s, fname, recs, owners, std::nullopt, 0, {});
+          alone_spans = r.wake_spans;
+          alone_wakes += r.false_wakes;
+          alone_s += r.audio_s;
+          front_cpu += r.front_cpu_s;
+          audio_total += r.audio_s;
+          for (const auto& t : r.false_texts) alone_texts.push_back(rname + ": " + t);
+        }
+        if (music_only) continue;
+        for (size_t si = 0; si < snrs.size(); ++si) {
+          fs::path save;
+          if (!save_dir.empty()) {
+            fs::create_directories(save_dir);
+            save = save_dir / (fname + "_" + rname + "_snr" + std::to_string(static_cast<int>(snrs[si])) + ".wav");
+          }
+          auto r = run_ref_case(s, fname, recs, owners, snrs[si], static_cast<int>(ri * 11 + si), save, &alone_spans);
+          front_cpu += r.front_cpu_s;
+          audio_total += r.audio_s;
+          for (const auto& e : r.events) {
+            if (e.excluded) continue;
+            for (Cell* c : {&by_level_snr[rname + "|" + std::to_string(static_cast<int>(snrs[si]))], &by_snr[snrs[si]]}) {
+              ++c->events;
+              c->hits += e.hit ? 1 : 0;
+              if (e.hit) c->lat.push_back(std::max(0.0, e.latency_s));
+              if (e.clip->has_command) {
+                ++c->cmd_events;
+                c->cmd_hits += e.hit ? 1 : 0;
+                c->cmd_exact += e.cmd_exact ? 1 : 0;
+                c->wer_sum += e.hit ? e.cmd_wer : 1.0;
+              }
+            }
+            if (verbose) std::printf("  [%s snr %+g] %-26s hit=%d cmd=[%s] want=[%s]%s\n", rname.c_str(), snrs[si], e.clip->name.c_str(), e.hit ? 1 : 0, e.heard_cmd.substr(0, 60).c_str(), e.clip->command.c_str(), e.why.c_str());
+          }
+          if (r.false_wakes) std::printf("  note: %zu wake(s) outside the owner's utterances in %s at snr %+g\n", r.false_wakes, rname.c_str(), snrs[si]);
+        }
+      }
+      const double cpu = cpu_seconds() - cpu0;
+      const double wall = std::chrono::duration<double>(Clock::now() - wall0).count();
+      std::printf("\n== front=%s ==\n", fname.c_str());
+      std::printf("%8s | %-14s | %-26s | %s\n", "SNR dB", "wake hits", "command exact / WER", "per media level hits (full m10 m20)");
+      for (double snr : snrs) {
+        const Cell& c = by_snr[snr];
+        std::printf("%+8g | %3d/%-3d %5.1f%% | %3d/%-3d %5.1f%%  WER %5.1f%% | ", snr, c.hits, c.events, 100.0 * c.hits / std::max(1, c.events), c.cmd_exact, c.cmd_events,
+                    100.0 * c.cmd_exact / std::max(1, c.cmd_events), 100.0 * c.wer_sum / std::max(1, c.cmd_events));
+        {
+          std::vector<double> l = c.lat;
+          std::sort(l.begin(), l.end());
+          std::printf(" delay med %4.1fs p90 %4.1fs |", l.empty() ? 0.0 : l[l.size() / 2], l.empty() ? 0.0 : l[static_cast<size_t>(0.9 * static_cast<double>(l.size() - 1))]);
+        }
+        for (const char* lv : {"rec_full", "rec_m10", "rec_m20"}) {
+          const Cell& l = by_level_snr[std::string(lv) + "|" + std::to_string(static_cast<int>(snr))];
+          std::printf(" %2d/%-2d", l.hits, l.events);
+        }
+        std::printf("\n");
+      }
+      std::printf("false wakes, media alone (%zu recordings, %.0f s): %zu\n", recordings.size(), alone_s, alone_wakes);
+      for (const auto& t : alone_texts) std::printf("   false wake: %s\n", t.c_str());
+      std::printf("CPU: front end %.1f s over %.0f s of audio = %.2f%% of one core; whole bench %.1f s CPU, %.1f s wall\n", front_cpu, audio_total, 100.0 * front_cpu / std::max(1.0, audio_total), cpu, wall);
+    }
+    return 0;
+  }
 
   if (do_probe) {
     for (const auto& e : fs::directory_iterator(wavs / "pos")) {

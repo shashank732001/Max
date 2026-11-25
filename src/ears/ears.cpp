@@ -21,6 +21,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
       segmenter_(d_.vad, segcfg_, d_.vad_reset),
       matcher_(wake::WakeMatcher::from_config(cfg)),
       kws_policy_(wake::KwsPolicy::from_config(cfg)),
+      lift_(audio::LiftConfig::from_config(cfg)),
       barge_cfg_(bargein::BargeInConfig::from_config(cfg)),
       near_cfg_(NearEndConfig::from_config(cfg)),
       barge_off_(!barge_cfg_.enabled) {
@@ -36,7 +37,10 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
     const Json a = section(cfg, "audio");
     ack_mute_s_ = std::max(0.0, a.value("ack_mute_ms", kAckMuteS * 1000.0)) / 1000.0;
     ack_mute_short_s_ = std::max(0.0, a.value("ack_mute_short_ms", kAckMuteShortS * 1000.0)) / 1000.0;
+    media_on_db_ = a.value("media_loud_db", media_on_db_);
   }
+  media_chunk_s_ = wake.value("media_chunk_s", media_chunk_s_);
+  media_carry_ms_ = wake.value("media_carry_ms", media_carry_ms_);
   {
     const Json app = section(cfg, "app");
     if (app.contains("early_think_ms") && app["early_think_ms"].is_number()) segmenter_.set_early_ms(app["early_think_ms"].get<double>());
@@ -698,7 +702,9 @@ void Ears::log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip
   const size_t words = word_count(text);
   const bool show = words <= 4 || m.best_score >= matcher_.threshold - 25.0 || m.matched;
   const std::string heard = show ? "\"" + clip_text(text) + "\"" : std::format("{} words (text not logged)", words);
-  const std::string cond = clip.conditioned ? std::format(", conditioned {:+.0f} dB", clip.gain_db) : std::string();
+  std::string cond = clip.conditioned ? std::format(", conditioned {:+.0f} dB", clip.gain_db) : std::string();
+  if (lift_.gain_db() >= 0.5) cond += std::format(", mic lifted {:+.0f} dB", lift_.gain_db());
+  if (media_mode_) cond += ", speakers playing";
   const std::string alias = m.best_alias.empty() ? std::string("no alias") : "\"" + m.best_alias + "\"";
   const std::string via = m.matched ? " via " + m.via : std::string();
   log_info("ears", "wake: heard {:.0f} ms (speech {:.0f} ms{}), peak {:.1f} dBFS, rms {:.1f} dBFS, vad max {:.2f}; {}; best wake score {:.0f} ({}); kws={}; {}{}",
@@ -814,11 +820,38 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
       continue;
     }
+    if (frame->samples.size() == audio::kFrameSamples) lift_.process(frame->samples.data(), frame->samples.size());
+    update_media_mode();
     if (early_mode_ == 1 && d_.kws) d_.kws->feed(frame->samples.data(), frame->samples.size());  // idle only: not while Max speaks, not during a command
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
     report_discards();
     maybe_early();
     if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
+  }
+}
+
+// While the speakers play loudly (the loopback level) and Max waits for his name, utterances are cut every media_chunk_s_ seconds.
+void Ears::update_media_mode() {
+  if (media_chunk_s_ <= 0) return;
+  const double db = d_.mic->media_db();
+  const double t = now_s();
+  bool want = media_mode_;
+  if (db > media_on_db_) {
+    want = true;
+    media_quiet_since_ = 0;
+  } else if (db < media_on_db_ - 8.0) {
+    if (media_quiet_since_ <= 0) media_quiet_since_ = t;
+    if (t - media_quiet_since_ > 3.0) want = false;
+  }
+  if (want != media_mode_) {
+    media_mode_ = want;
+    log_info("ears", "wake: the speakers {} (loopback {:.0f} dBFS); {}", want ? "are playing" : "went quiet", db,
+             want ? std::format("idle utterances are cut every {:.0f} s", media_chunk_s_) : std::string("idle utterances are cut only at silence"));
+  }
+  const bool apply = media_mode_ && segmenter_.hold_short;
+  if (apply != chunk_applied_) {
+    segmenter_.set_chunking(apply ? media_chunk_s_ : 0.0, media_carry_ms_);
+    chunk_applied_ = apply;
   }
 }
 

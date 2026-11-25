@@ -104,6 +104,9 @@ class EchoGate {
   void stop();
   bool active() const { return active_.load(); }
 
+  /// How loud the speakers are right now: RMS of the loopback over about the last second, dBFS (-120 when nothing was rendered in the
+  /// last 1.5 s, or the loopback does not run).  Any thread.  Music or a video playing on the laptop shows here.
+  double media_db() const;
   /// Microphone frame (kFrame samples, ends at ts).  Silences it when it is the echo.  Returns true when it was silenced.
   /// Never blocks: when the loopback thread holds the model, the frame passes unchanged.
   bool apply(float* frame, size_t n, double ts);
@@ -128,6 +131,9 @@ class EchoGate {
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> active_{false};
+  void note_level(const float* x, size_t n, double end_ts);
+  std::atomic<double> level_ms_{0.0};     // smoothed mean square of the loopback
+  std::atomic<double> level_ts_{-1e9};    // when it was last updated (monotonic seconds)
   std::atomic<int> start_state_{0};  // 0 starting, 1 running, 2 failed
   std::string start_error_;
 };

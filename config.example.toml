@@ -24,6 +24,12 @@
 # echo_aec = true              # while Max speaks (talk-over detection) an adaptive echo canceller on the speaker loopback subtracts
 #                              # his voice from the mic, so you can interrupt even when the speakers are louder than you; false = the
 #                              # older level detector on the gated mic
+# mic_lift = true              # a QUIET microphone signal (a far owner, speech at -60 dBFS: the wake log then shows an empty transcript) is lifted slowly toward a
+#                              # normal level before the wake word spotter and the voice detector see it.  Normal and loud sound is never touched; noise-level
+#                              # sound (peak under -50 dBFS) is left alone; the log line says "mic lifted +N dB".  false = off
+# mic_lift_max_db = 24.0       # the most it lifts
+# media_loud_db = -45.0        # the speaker loopback (what the laptop plays) above this RMS = a video or music is playing.  Then, while Max waits for his name,
+#                              # a voice that never pauses (the video's) is cut every [wake] media_chunk_s seconds instead of becoming one 20 s blob
 # duck_media = true            # while Max listens, thinks and talks (from the wake word until the conversation ends, follow-up window included) every OTHER
 #                              # program's audio session (a YouTube tab, a music player) is turned down to duck_level of its own volume, then put back exactly;
 #                              # a session you or the app moved meanwhile is left alone.  Only per-app mixer volumes change, never the master volume.  false = off
@@ -64,6 +70,11 @@
 # idle_min_speech_ms = 140.0   # shorter bursts are dropped while waiting (such a short burst is only decoded when little audio is queued, and ticks only if it was the wake word)
 #                              # Set the four idle_* values to the vad_threshold / vad_neg_threshold / start_frames / min_speech_ms values to get the old behaviour
 # condition_short_clips = true # a quiet short clip (speech <= 1 s) is lifted to a normal level before the wake decode
+# condition_quiet_clips = true # the same for a quiet clip of ANY length (Moonshine returns nothing for speech at -60 dBFS RMS): lifted to a peak of -9 dBFS, by at
+#                              # most condition_max_gain_db, only when the clip's peak is between -50 and -26 dBFS
+# media_chunk_s = 4.0          # while a video or music plays (see [audio] media_loud_db) and Max waits for his name, an open utterance is cut after this many
+#                              # seconds and the next one starts with the last media_carry_ms of it, so a wake check runs every ~3 s instead of after 20 s.  0 = never cut
+# media_carry_ms = 1000.0
 # condition_max_gain_db = 20.0 # ... by at most this much, and never when the clip is as quiet as room noise (peak below -50 dBFS)
 # short_aliases = ["amex", "amx", "mats", "mets"]   # what Moonshine says for a lone "Max" (measured with synthetic voices; add "mac" or "marks" here
 #                              # if your own log shows "wake: heard ... "Mac"" for a "Max" you said: they cost false wakes on the word itself).  Only counts when the whole utterance is a short clip (<= short_max_ms of speech) of at most short_max_words words,

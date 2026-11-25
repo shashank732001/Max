@@ -45,3 +45,11 @@ target_compile_definitions(max_aec_replay PRIVATE MAX_MODELS_DIR="${MAX_MODELS_D
 add_custom_command(TARGET max_aec_replay POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:max_aec_replay>
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_DIR}/lib/sherpa-onnx-c-api.dll $<TARGET_FILE_DIR:max_aec_replay>)
+
+# max_echo_rec: records the real microphone and speaker loopback while a WAV plays (the echo bench, tools\echo_bench.ps1).
+add_executable(max_echo_rec echo_rec.cpp)
+max_target(max_echo_rec)
+target_link_libraries(max_echo_rec PRIVATE maxears winmm)
+add_custom_command(TARGET max_echo_rec POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:max_echo_rec>
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHERPA_DIR}/lib/sherpa-onnx-c-api.dll $<TARGET_FILE_DIR:max_echo_rec>)

@@ -44,6 +44,8 @@ class IFrameSource {
   virtual std::string description() const { return {}; }
   /// True when Windows' own echo cancellation is confirmed active on this source (WASAPI capture only).
   virtual bool system_aec_active() const { return false; }
+  /// Ask the device layer to close and open the capture device again (stall, wake from sleep, default device changed).  False = not supported.
+  virtual bool reopen(const std::string& why) { (void)why; return false; }
 };
 
 /// The real microphone (WASAPI shared mode through maxaudio).
@@ -56,6 +58,10 @@ class WasapiSource final : public IFrameSource {
   size_t backlog() const override { return cap_.available(); }
   std::string description() const override { return cap_.description(); }
   bool system_aec_active() const override { return cap_.system_aec_active(); }
+  bool reopen(const std::string& why) override {
+    cap_.request_restart(why);
+    return true;
+  }
   std::string aec_note() const { return cap_.aec_note(); }
 
  private:
@@ -152,8 +158,27 @@ class MicStream {
   bool gate_bypass() const { return gate_bypass_.load(); }
   /// True when Windows' echo cancellation is confirmed active on the capture stream.
   bool system_aec_active() const { return source_ && source_->system_aec_active(); }
-  /// Drop mic frames for the next `seconds`.
+  /// Drop mic frames for the next `seconds` (never longer than kMaxMuteS: a mute is for an acknowledgement tick, not for ever).
   void mute_for(double seconds);
+
+  // ---- watchdog (the reader thread calls watchdog_tick() on every pass; tests call it with a fake clock)
+  /// Start watching the source: from now on, no data for kStallS reopens the capture device.  start() does this.
+  void begin_watch();
+  /// The source delivered samples (the reader thread calls it; tests simulate it).
+  void note_source_data();
+  /// Look for the silent failures of a microphone: no samples for kStallS (the device stopped delivering without an error), only digital
+  /// silence for kZeroS (a muted or sleeping device that still reports packets), a mute window longer than it can be.  Each one is logged
+  /// (max.log and the wake log) and recovered; repeats back off.
+  void watchdog_tick();
+  /// Reopen the capture device now (the window calls it after a resume from sleep).  False when the source cannot.
+  bool request_reopen(const std::string& why);
+  uint64_t reopens() const { return reopens_.load(); }
+  /// "live", "paused", "muted", "echo gate" ...: the state of the microphone for the wake log.
+  std::string state_text() const;
+  static constexpr double kStallS = 2.0;      // no samples from the device for this long
+  static constexpr double kZeroS = 10.0;      // nothing but exact zeros for this long
+  static constexpr double kMaxMuteS = 5.0;    // the longest mute window there can be
+  static constexpr double kMaxBackoffS = 60.0;
   /// Enqueue one frame as if captured (drops the oldest if full), honouring pause and the guard.
   void feed(const float* frame, double ts);
   void push(Frame f);
@@ -202,6 +227,12 @@ class MicStream {
   EchoGateConfig echo_cfg_;
   std::unique_ptr<EchoGate> gate_;
   std::string echo_note_;
+  // watchdog
+  std::atomic<bool> watching_{false};
+  std::atomic<double> last_data_{0.0};     // when the source last delivered samples
+  std::atomic<double> zero_since_{0.0};    // since when every frame was exact zeros (0 = not now)
+  std::atomic<uint64_t> reopens_{0};
+  double stall_next_ = 0, stall_backoff_ = kStallS, zero_next_ = 0, zero_backoff_ = 60.0;  // watchdog_tick() thread only
 };
 
 }  // namespace max::ears

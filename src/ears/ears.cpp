@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <deque>
+#include <format>
 
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "core/wake_log.hpp"
 
 namespace max::ears {
 
@@ -41,6 +44,15 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
   }
   media_chunk_s_ = wake.value("media_chunk_s", media_chunk_s_);
   media_carry_ms_ = wake.value("media_carry_ms", media_carry_ms_);
+  {
+    IdleWatchdogConfig wc;
+    wc.enabled = wake.value("watchdog", wc.enabled);
+    wc.refresh_quiet_s = std::max(0.0, wake.value("stream_refresh_s", wc.refresh_quiet_s));
+    wc.refresh_max_s = std::max(wc.refresh_quiet_s, wake.value("stream_refresh_max_s", wc.refresh_max_s));
+    wc.dead_window_s = std::max(1.0, wake.value("watchdog_dead_s", wc.dead_window_s));
+    wc.speaking_cap_s = segcfg_.max_utterance_s + 5.0;
+    watchdog_ = IdleWatchdog(wc);
+  }
   {
     const Json app = section(cfg, "app");
     if (app.contains("early_think_ms") && app["early_think_ms"].is_number()) segmenter_.set_early_ms(app["early_think_ms"].get<double>());
@@ -80,7 +92,18 @@ std::string Ears::wait_for_wake() {
     audio::Segmenter& s;
     ~Reset() { s.hold_short = false; }
   } reset{segmenter_};
+  watchdog_.on_activity(now_s());  // a new wait: the dead-window counts from here
+  lvl_start_ = 0;
+  idle_had_utterance_ = false;
+  wake_log("listen", "waiting for the wake word (mic {})", d_.mic->state_text());
   for (;;) {
+    // A utterance boundary: the keyword spotter starts the next stretch with a clean decoder (the voice detector was reset when the
+    // utterance closed), unless a cut by length is still going on (loud media: its carry is the start of the next chunk).
+    if (idle_had_utterance_ && d_.kws && !segmenter_.speaking()) {
+      d_.kws->reset();
+      watchdog_.streams_reset(now_s());
+    }
+    idle_tick(true);
     early_mode_ = 1;
     std::optional<Audio> audio;
     try {
@@ -92,18 +115,22 @@ std::string Ears::wait_for_wake() {
     early_mode_ = 0;
     if (listen_requested_.exchange(false)) {
       log_info("ears", "wake: push-to-talk hotkey, listening now without the wake word");
+      wake_log("wake", "WOKE: push-to-talk hotkey, listening now without the wake word");
       std::lock_guard lk(timing_mu_);
       timing_["wake"] = now_s();
       timing_["command"] = now_s();
       return {};
     }
     if (!audio) continue;
+    idle_had_utterance_ = true;
+    watchdog_.on_utterance(now_s());
     const audio::UtteranceStats st = segmenter_.last_stats;
     // A burst that only the idle profile lets through (under min_speech_ms) gets no tick and no mute unless it turns out to be the wake word.
     const bool marginal = st.speech_ms < segcfg_.min_speech_ms;
     note_capture(!marginal);
     if (marginal && d_.mic->queued_frames() > kWakeBacklogFrames) {
       log_info("ears", "wake pass skipped a marginal {:.0f} ms burst: {} frames of audio are waiting", st.speech_ms, d_.mic->queued_frames());
+      wake_log("heard", "ignored: a marginal {:.0f} ms burst was skipped ({} frames of audio were waiting to be heard)", st.speech_ms, d_.mic->queued_frames());
       continue;
     }
     audio::WakeClip clip;
@@ -159,6 +186,7 @@ std::string Ears::wait_for_wake() {
       timing_["wake"] = now_s();
     }
     log_info("ears", "wake phrase detected ({})", match.via);
+    wake_log("wake", "WOKE via {}; command captured ({:.1f} s)", match.via, st.duration_ms / 1000.0);
     std::string result;
     if (single_pass_ && !match.remainder.empty()) {
       match = extend_wake(*audio, match);
@@ -199,6 +227,7 @@ std::optional<std::string> Ears::listen_impl(double timeout_s, bool reply) {
   reply_mode_ = false;
   if (!audio) return std::nullopt;
   note_capture(!reply);  // an answer to a question: no tick and no mute, the action follows at once
+  wake_log("command", "{} captured ({:.1f} s)", reply ? "answer" : "command", static_cast<double>(audio->size()) / kRate);
   std::string text = transcribe_final(*d_.command_stt, *audio);
   extend_dangling(*audio, text);
   {
@@ -514,6 +543,7 @@ std::optional<std::string> Ears::listen_interrupt(double timeout_s) {
   segmenter_.reset();
   auto audio = seed_segmenter(seed);
   if (!audio) audio = next_utterance(timeout_s);
+  if (audio) wake_log("command", "command captured while Max was talking ({:.1f} s)", static_cast<double>(audio->size()) / kRate);
   std::string text = audio ? transcribe(*d_.command_stt, *audio) : std::string();
   note_interrupt_result(!text.empty());
   if (text.empty()) return std::nullopt;
@@ -710,6 +740,22 @@ void Ears::log_wake_heard(const audio::UtteranceStats& st, const audio::WakeClip
   log_info("ears", "wake: heard {:.0f} ms (speech {:.0f} ms{}), peak {:.1f} dBFS, rms {:.1f} dBFS, vad max {:.2f}; {}; best wake score {:.0f} ({}); kws={}; {}{}",
            st.duration_ms, clip.speech_ms > 0 ? clip.speech_ms : st.speech_ms, cond, st.peak_db, st.rms_db, static_cast<double>(st.max_prob), heard,
            m.best_score, alias, kws, verdict, via);
+  {
+    // The wake log: the same facts in a line a person reads, with the reason for the decision.
+    std::string decision;
+    if (m.matched) {
+      decision = "WOKE via " + m.via;
+    } else if (kws.find("rejected") != std::string::npos) {
+      decision = "ignored: keyword spotter heard it but " + kws.substr(kws.find("rejected") + 10, kws.size() - kws.find("rejected") - 11);
+    } else if (text.empty()) {
+      decision = "ignored: the speech model heard nothing intelligible";
+    } else {
+      decision = std::format("ignored: no wake name in it (best score {:.0f} of {:.0f} needed)", m.best_score, matcher_.threshold);
+    }
+    wake_log("heard", "utterance {:.1f} s (speech {:.1f} s), peak {:.1f} dBFS{} | keyword spotter: {} | speech model: {} (wake score {:.0f} {}) | {}",
+             st.duration_ms / 1000.0, (clip.speech_ms > 0 ? clip.speech_ms : st.speech_ms) / 1000.0, st.peak_db, media_mode_ ? ", speakers playing" : "", kws,
+             m.matched ? std::format("{} words (the words after the wake are never logged)", words) : heard, m.best_score, alias, decision);
+  }
   const double now = now_s();
   if (win_start_ <= 0) win_start_ = now;
   if (now - win_start_ >= 60.0) {
@@ -748,12 +794,17 @@ void Ears::report_discards() {
   const auto& st = segmenter_.last_stats;
   const std::string more = suppressed_lines_ ? std::format(" (+{} more in the last second)", suppressed_lines_) : std::string();
   suppressed_lines_ = 0;
-  if (discarded)
+  if (discarded) {
     log_info("ears", "wake: burst dropped before decoding: {:.0f} ms, only {:.0f} ms of speech (needs {:.0f}), peak {:.1f} dBFS, vad max {:.2f}{}", st.duration_ms,
              st.speech_ms, segcfg_.idle_min_speech_ms, st.peak_db, static_cast<double>(st.max_prob), more);
-  else
+    wake_log("heard", "ignored: a {:.0f} ms burst had only {:.0f} ms of speech (needs {:.0f}), peak {:.1f} dBFS, voice detector max {:.2f}{}", st.duration_ms,
+             st.speech_ms, segcfg_.idle_min_speech_ms, st.peak_db, static_cast<double>(st.max_prob), more);
+  } else {
     log_info("ears", "wake: sound under the VAD threshold, never opened: {} frames with vad >= 0.2, vad max {:.2f} (idle threshold {:.2f}), peak {:.1f} dBFS{}", u.frames,
              static_cast<double>(u.max_prob), segcfg_.idle_threshold, u.peak_db, more);
+    wake_log("heard", "ignored: sound the voice detector would not open on ({} frames at 0.2 or more, max {:.2f} of {:.2f} needed), peak {:.1f} dBFS{}", u.frames,
+             static_cast<double>(u.max_prob), segcfg_.idle_threshold, u.peak_db, more);
+  }
 }
 
 void Ears::track_owner_level() {
@@ -812,18 +863,28 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
     }
     if (sync_epoch() || d_.mic->paused()) {
       sleep_ms(50);
+      if (early_mode_ == 1) idle_tick(false);  // a pause nobody releases is the watchdog's to end
       if (deadline && now_s() > *deadline) return std::nullopt;
       continue;
     }
     auto frame = d_.mic->read(0.2);
     if (!frame) {
+      if (early_mode_ == 1) idle_tick(false);
       if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
       continue;
     }
+    if (early_mode_ == 1) idle_account(*frame);  // the level before the lift
     if (frame->samples.size() == audio::kFrameSamples) lift_.process(frame->samples.data(), frame->samples.size());
     update_media_mode();
     if (early_mode_ == 1 && d_.kws) d_.kws->feed(frame->samples.data(), frame->samples.size());  // idle only: not while Max speaks, not during a command
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
+    if (early_mode_ == 1) {
+      if (segmenter_.last_prob() >= 0.2f) {
+        ++lvl_voice_;
+        watchdog_.on_activity(now_s());
+      }
+      idle_tick(false);
+    }
     report_discards();
     maybe_early();
     if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
@@ -847,11 +908,97 @@ void Ears::update_media_mode() {
     media_mode_ = want;
     log_info("ears", "wake: the speakers {} (loopback {:.0f} dBFS); {}", want ? "are playing" : "went quiet", db,
              want ? std::format("idle utterances are cut every {:.0f} s", media_chunk_s_) : std::string("idle utterances are cut only at silence"));
+    wake_log("speakers", "{} (loopback {:.0f} dBFS)", want ? "playing: idle utterances are cut every few seconds" : "quiet", db);
   }
   const bool apply = media_mode_ && segmenter_.hold_short;
   if (apply != chunk_applied_) {
     segmenter_.set_chunking(apply ? media_chunk_s_ : 0.0, media_carry_ms_);
     chunk_applied_ = apply;
+  }
+}
+
+// ------------------------------------------------------------------------------------------ idle watchdog
+
+void Ears::reopen_capture(const std::string& why) {
+  if (closed_.load()) return;
+  d_.mic->request_reopen(why);
+}
+
+// One frame heard while waiting for the wake word: the level for the wake log, and the sound the watchdog counts.
+void Ears::idle_account(const Frame& frame) {
+  const double now = now_s();
+  double sq = 0, pk = 0;
+  for (float v : frame.samples) {
+    sq += static_cast<double>(v) * v;
+    pk = std::max(pk, static_cast<double>(std::fabs(v)));
+  }
+  if (lvl_start_ <= 0) lvl_start_ = now;
+  lvl_sq_ += sq / static_cast<double>(std::max<size_t>(1, frame.samples.size()));
+  lvl_peak_ = std::max(lvl_peak_, pk);
+  ++lvl_frames_;
+  watchdog_.on_frame(now, 20.0 * std::log10(pk + 1e-9), false);
+  emit_level(now);
+}
+
+// "idle ..." line of the wake log: every 5 s while there is something to hear, every 30 s in a quiet room (a heartbeat: Max is listening).
+void Ears::emit_level(double now) {
+  const double span = now - lvl_start_;
+  if (lvl_frames_ == 0 || span < 5.0) return;
+  const double peak_db = 20.0 * std::log10(lvl_peak_ + 1e-9);
+  const bool active = peak_db > -50.0 || lvl_voice_ > 0;
+  if (!active && span < 30.0) return;
+  const double avg_db = 10.0 * std::log10(lvl_sq_ / static_cast<double>(lvl_frames_) + 1e-12);
+  wake_log("idle", "{:.0f} s: avg {:.1f} dBFS, peak {:.1f} dBFS, voice detector on {:.0f}% of {} frames, mic {}, speakers {}{}, streams refreshed {}x so far", span, avg_db,
+           peak_db, 100.0 * static_cast<double>(lvl_voice_) / static_cast<double>(lvl_frames_), lvl_frames_, d_.mic->state_text(),
+           media_mode_ ? "playing" : "quiet", lift_.gain_db() >= 0.5 ? std::format(", mic lifted {:+.0f} dB", lift_.gain_db()) : std::string(), refreshes_);
+  lvl_start_ = now;
+  lvl_sq_ = lvl_peak_ = 0;
+  lvl_frames_ = lvl_voice_ = 0;
+}
+
+// The voice detector (a recurrent network) and the keyword spotter (a streaming decoder) keep state for as long as audio flows; only an utterance
+// ending (voice detector) or a pause / resume (both) used to clear it, so after hours of idle - or an evening of music - they could drift into not
+// hearing "Max" until a Stop / Start rebuilt them.  Clearing them while nothing is being said costs nothing.
+void Ears::refresh_streams(const char* why) {
+  segmenter_.reset();  // also resets the voice detector
+  if (d_.kws) d_.kws->reset();
+  watchdog_.streams_reset(now_s());
+  ++refreshes_;
+  log_debug("ears", "wake: voice detector and keyword spotter refreshed ({})", why);
+}
+
+void Ears::idle_tick(bool boundary) {
+  IdleWatchdog::Tick t;
+  t.now = now_s();
+  t.speaking = segmenter_.speaking();
+  t.paused = d_.mic->paused();
+  t.quiet_frames = segmenter_.quiet_frames();
+  t.boundary = boundary;
+  switch (watchdog_.tick(t)) {
+    case IdleWatchdog::Action::None:
+      break;
+    case IdleWatchdog::Action::RefreshStreams:
+      refresh_streams(boundary ? "utterance boundary, streams are old" : "quiet");
+      break;
+    case IdleWatchdog::Action::EndSpeech:
+      log_warn("ears", "watchdog: an utterance has been open for over {:.0f} s; ending it and resetting the voice detector", segcfg_.max_utterance_s + 5.0);
+      wake_log("watchdog", "RECOVERED: an utterance was open for over {:.0f} s; ended it and reset the voice detector and keyword spotter", segcfg_.max_utterance_s + 5.0);
+      refresh_streams("utterance open too long");
+      break;
+    case IdleWatchdog::Action::ResumeMic:
+      log_warn("ears", "watchdog: the microphone was paused for over {:.0f} s while waiting for the wake word; resuming it", watchdog_.config().paused_max_s);
+      wake_log("watchdog", "RECOVERED: the microphone was paused for over {:.0f} s while waiting for the wake word; resumed it", watchdog_.config().paused_max_s);
+      d_.mic->resume();
+      break;
+    case IdleWatchdog::Action::FullReset:
+      log_warn("ears", "watchdog: the microphone hears sound but nothing reached the voice detector for {:.0f} s; resetting everything as Stop/Start does",
+               watchdog_.config().dead_window_s);
+      wake_log("watchdog", "RECOVERED: sound on the microphone but nothing reached the voice detector for {:.0f} s; reset the detector, keyword spotter, mic lift and reopened the microphone",
+               watchdog_.config().dead_window_s);
+      refresh_streams("full reset");
+      lift_.reset();
+      d_.mic->request_reopen("the watchdog saw sound but no voice detection for a long time");
+      break;
   }
 }
 

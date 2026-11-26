@@ -12,6 +12,7 @@
 #include "app/setup.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "core/wake_log.hpp"
 #include "gui/autostart.hpp"
 #include "gui/demo.hpp"
 #include "gui/gui_resource.h"
@@ -47,6 +48,7 @@ constexpr UINT kCmdOpen = 1001;
 constexpr UINT kCmdToggle = 1002;
 constexpr UINT kCmdAutostart = 1003;
 constexpr UINT kCmdQuit = 1004;
+constexpr UINT kCmdWakeLog = 1005;
 constexpr int kLogicalW = 380;
 constexpr int kLogicalH = 560;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -215,6 +217,7 @@ bool MaxWindow::create(bool show_window_now) {
   // The window never opens by itself: Max starts at once and lives in the tray (click the icon to open the window).
   if (show_window_now) show_window();
   else refresh_visible();
+  wake_log("listen", "listening started: Max launched");
   start_max();
   return true;
 }
@@ -294,6 +297,9 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
           break;
         case kCmdToggle:
           toggle_run();
+          break;
+        case kCmdWakeLog:
+          open_wake_log();
           break;
         case kCmdAutostart:
           toggle_autostart();
@@ -379,6 +385,18 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
       if (lp != 0 && std::wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) apply_theme();
       return 0;
+    case WM_POWERBROADCAST:
+      // The PC went to sleep / woke up: the capture device may be gone or silent afterwards.  The microphone is reopened at once (its own
+      // watchdog would notice after a few seconds).  Must answer TRUE.
+      if (wp == PBT_APMSUSPEND) {
+        log_info("gui", "the PC is going to sleep");
+        wake_log("power", "the PC is going to sleep");
+      } else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+        log_info("gui", "the PC woke from sleep; reopening the microphone");
+        wake_log("power", "the PC woke from sleep; reopening the microphone");
+        if (running_ && runner_) runner_->reopen_microphone("the PC woke from sleep");
+      }
+      return TRUE;
     case WM_HOTKEY:
       if (wp == kHotkeyId) {
         log_info("gui", "push-to-talk hotkey pressed");
@@ -449,7 +467,10 @@ void MaxWindow::show_prompt(const std::shared_ptr<PromptRequest>& req) {
     answer.text = std::move(text);
   } else {
     answer.cancelled = true;
-    if (is_passphrase_prompt(req->prompt)) stop_max();  // the runner ends the run as cancelled
+    if (is_passphrase_prompt(req->prompt)) {
+      wake_log("listen", "listening stopped: the passphrase prompt was cancelled");
+      stop_max();  // the runner ends the run as cancelled
+    }
   }
   wipe_string(text);  // whatever is left of the buffer (the value itself now belongs to the worker)
   req->answer.set_value(std::move(answer));
@@ -470,6 +491,7 @@ void MaxWindow::on_state(const std::string& state, const std::string& detail) {
 
 void MaxWindow::on_finished(int code) {
   log_info("gui", "Max run ended (code {})", code);
+  wake_log("listen", "Max's run ended (code {}){}", code, quitting_ ? "" : "; Max is not listening until Start listening");
   if (worker_.joinable()) worker_.join();
   runner_.reset();
   running_ = false;
@@ -537,6 +559,9 @@ void MaxWindow::action(Hit h) {
     case Hit::Toggle:
       toggle_autostart();
       break;
+    case Hit::WakeLog:
+      open_wake_log();
+      break;
     case Hit::OpenSettings:
       open_settings_file();
       break;
@@ -550,8 +575,13 @@ void MaxWindow::action(Hit h) {
 }
 
 void MaxWindow::toggle_run() {
-  if (running_) stop_max();
-  else start_max();
+  if (running_) {
+    wake_log("listen", "listening stopped: Stop listening pressed (tray menu or window)");
+    stop_max();
+  } else {
+    wake_log("listen", "listening started: Start listening pressed (tray menu or window)");
+    start_max();
+  }
 }
 
 // [app] hotkey = "ctrl+alt+m": a global push-to-talk key.  Pressing it makes Max listen at once, with no wake word.  "" turns it off.
@@ -619,6 +649,7 @@ void MaxWindow::quit() {
   quitting_ = true;
   shutting_down_ = true;
   log_info("gui", "quit requested");
+  wake_log("listen", "listening stopped: Quit");
   cancel_open_prompt_dialog();
   for (UiEvent& e : queue_.take_all()) {
     if (e.kind == EventKind::Prompt && e.prompt) e.prompt->answer.set_value(PromptAnswer{true, {}});
@@ -672,6 +703,29 @@ void MaxWindow::open_settings_file() {
     return;
   }
   ShellExecuteW(hwnd_, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// The wake log (data\wake.log) in Notepad: what the wake path did, to see why Max did not wake.
+void MaxWindow::open_wake_log() {
+  fs::path p = wake_log_path();
+  if (p.empty()) {
+    try {
+      p = (opts_.cli.data_dir ? *opts_.cli.data_dir : data_dir(opts_.cfg)) / L"wake.log";
+    } catch (const std::exception&) {
+    }
+  }
+  std::error_code ec;
+  if (p.empty() || !fs::is_regular_file(p, ec)) {
+    message_box(wake_log_enabled_in(opts_.cfg) ? "There is no wake log yet; it is written while Max listens."
+                                               : "The wake log is off ([wake] log = false in config.toml).");
+    return;
+  }
+  const std::wstring arg = L"\"" + p.wstring() + L"\"";
+  const auto r = reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", L"notepad.exe", arg.c_str(), nullptr, SW_SHOWNORMAL));
+  if (r <= 32) {
+    log_warn("gui", "could not open the wake log in Notepad (error {})", r);
+    ShellExecuteW(hwnd_, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);  // whatever opens .log files
+  }
 }
 
 void MaxWindow::show_window() {
@@ -811,6 +865,7 @@ void MaxWindow::show_tray_menu() {
   AppendMenuW(menu, MF_STRING, kCmdOpen, L"Open Max");
   AppendMenuW(menu, MF_STRING, kCmdToggle, running_ ? L"Stop listening" : L"Start listening");
   AppendMenuW(menu, MF_STRING | (view_.autostart ? MF_CHECKED : 0u), kCmdAutostart, L"Start with Windows");
+  AppendMenuW(menu, MF_STRING, kCmdWakeLog, L"Wake log");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit");
   POINT pt{};

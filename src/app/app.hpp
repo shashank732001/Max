@@ -71,6 +71,8 @@ class MaxApp {
   void request_stop();
   /// Any thread (the push-to-talk hotkey): listen now, no wake word.
   void request_listen();
+  /// Any thread (the window after a resume from sleep): reopen the microphone.
+  void reopen_microphone(const std::string& why);
   bool exit_requested() const { return exit_requested_.load(); }
 
   // One conversation: the name (and maybe the request) was heard; talk until the owner is done.

@@ -33,7 +33,7 @@ struct Palette {
 /// Dark and light palettes (the values of gui_theme.py, one accent colour).
 Palette palette_for(bool dark);
 
-enum class Hit { None, Start, Settings, Quit, Toggle, OpenSettings, Popover, Card };
+enum class Hit { None, Start, Settings, Quit, Toggle, OpenSettings, WakeLog, Popover, Card };
 
 /// One conversation entry, laid out.  `box` is in content coordinates (the scroll offset is not applied).
 struct Item {
@@ -96,7 +96,7 @@ class View {
   float content_h = 0;  // including the typing dots when shown
   float scroll = 0;
   bool follow_tail = true;
-  Box typing_box, start_btn, settings_btn, quit_btn, toggle_btn, open_btn, popover_box;
+  Box typing_box, start_btn, settings_btn, quit_btn, toggle_btn, open_btn, wake_btn, popover_box;
   Hit hover = Hit::None, pressed = Hit::None;
   Fonts fonts;
   ComPtr<IDWriteFactory> dwrite;

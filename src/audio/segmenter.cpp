@@ -136,6 +136,8 @@ size_t Segmenter::frames_to_close() const {
 
 std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
   const float prob = vad_(frame);
+  last_prob_ = prob;
+  quiet_run_ = !speaking_ && prob < 0.2f ? quiet_run_ + 1 : 0;
   std::vector<float> copy(frame, frame + kFrameSamples);
   if (!speaking_) {
     const bool was_run = candidate_run_ > 0;

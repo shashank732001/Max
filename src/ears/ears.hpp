@@ -19,6 +19,7 @@
 #include "audio/segmenter.hpp"
 #include "bargein/bargein.hpp"
 #include "core/config.hpp"
+#include "ears/idle_watchdog.hpp"
 #include "ears/mic.hpp"
 #include "ears/near_end.hpp"
 #include "audio/lift.hpp"
@@ -88,6 +89,8 @@ class IEars {
   /// Any thread (the push-to-talk hotkey): the owner wants Max to listen now.  If Max is waiting for the wake word, wait_for_wake returns
   /// "" at once (as if he had been called by name alone); otherwise nothing happens.  Default: not supported.
   virtual void request_listen() {}
+  /// Any thread (the window: the PC woke from sleep): close and open the microphone again.  Default: nothing to reopen.
+  virtual void reopen_capture(const std::string& why) { (void)why; }
 };
 
 class ITranscriber {
@@ -138,6 +141,7 @@ class Ears final : public IEars {
 
   std::string wait_for_wake() override;
   void request_listen() override { listen_requested_ = true; }
+  void reopen_capture(const std::string& why) override;
   std::optional<std::string> listen(double timeout_s = 8.0) override;
   /// The answer to a question Max just asked: a short answer (a yes, a no, a word or two) closes after kReplySilenceMs of silence instead
   /// of the normal closing silence, reusing the pause decode as its transcript, and no "I heard you" mute follows it (the next thing
@@ -178,6 +182,11 @@ class Ears final : public IEars {
   std::string transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip);
   void maybe_early();
   void update_media_mode();
+  /// The idle watchdog (see ears/idle_watchdog.hpp): called for every frame while waiting for the wake word, and at each utterance boundary.
+  void idle_tick(bool boundary);
+  void idle_account(const Frame& frame);
+  void refresh_streams(const char* why);
+  void emit_level(double now);
   void track_owner_level();
   std::string command_remainder(const Audio& audio, const std::string& wake_remainder, int wake_words, bool trailing);
   Audio extend_dangling(Audio audio, std::string& text);
@@ -215,6 +224,10 @@ class Ears final : public IEars {
   // media_chunk_s_ seconds with media_carry_ms_ of overlap ([wake] media_chunk_s, media_carry_ms; [audio] media_loud_db).
   double media_chunk_s_ = kMediaChunkS, media_carry_ms_ = kMediaCarryMs, media_on_db_ = kMediaLoudDb, media_quiet_since_ = 0;
   bool media_mode_ = false, chunk_applied_ = false;
+  IdleWatchdog watchdog_;
+  double lvl_start_ = 0, lvl_sq_ = 0, lvl_peak_ = 0;  // the idle level line (listening thread only)
+  size_t lvl_frames_ = 0, lvl_voice_ = 0, refreshes_ = 0;
+  bool idle_had_utterance_ = false;
   double ack_mute_s_ = kAckMuteS, ack_mute_short_s_ = kAckMuteShortS;
   // diagnostics (listening thread only)
   uint64_t seen_discards_ = 0, suppressed_lines_ = 0;

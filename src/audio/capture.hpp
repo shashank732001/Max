@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -53,6 +54,14 @@ class CaptureStream {
   uint64_t captured_samples() const { return captured_.load(); }
   /// How many times the device was lost and opened again (headphones plugged in, default device changed, driver reset).
   uint64_t restarts() const { return restarts_.load(); }
+  /// Any thread: close the open device and open it again (the microphone stalled, the PC woke from sleep).  Takes effect within ~100 ms.
+  void request_restart(const std::string& why) {
+    {
+      std::lock_guard lk(restart_mu_);
+      restart_why_ = why;
+    }
+    restart_ = true;
+  }
   /// Device description after start() ("name, 48000 Hz, 2 ch, float").
   std::string description() const { return description_; }
   void set_options(const CaptureOptions& o) { options_ = o; }
@@ -78,6 +87,9 @@ class CaptureStream {
   std::atomic<bool> aec_active_{false};
   std::string aec_note_;
   std::atomic<int> start_state_{0};  // 0 starting, 1 ok, 2 failed
+  std::atomic<bool> restart_{false};
+  std::mutex restart_mu_;
+  std::string restart_why_;
   std::thread thread_;
 };
 

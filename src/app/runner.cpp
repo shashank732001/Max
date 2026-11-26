@@ -16,6 +16,7 @@
 #include "audio/duck.hpp"
 #include "brain/brain.hpp"
 #include "core/log.hpp"
+#include "core/wake_log.hpp"
 #include "core/scrub.hpp"
 #include "core/util.hpp"
 #include "desktop/desktop.hpp"
@@ -113,6 +114,11 @@ void AppRunner::request_listen() {
   if (app_) app_->request_listen();
 }
 
+void AppRunner::reopen_microphone(const std::string& why) {
+  std::lock_guard lk(mu_);
+  if (app_) app_->reopen_microphone(why);
+}
+
 int AppRunner::run() {
   ConsolePrompts console;
   Prompts& io = opts_.prompts ? *opts_.prompts : static_cast<Prompts&>(console);
@@ -143,6 +149,14 @@ int AppRunner::run() {
     lo.level = parse_log_level(acfg.value("log_level", std::string("INFO")));
     log_configure(lo);
     log_info("app", "Max starting (text_mode={})", opts_.text_mode);
+    {
+      // The wake log (data\wake.log): only what the wake path does; [wake] log = false turns it off.
+      WakeLogOptions wo;
+      wo.file = ddir / L"wake.log";
+      wo.enabled = !opts_.text_mode && wake_log_enabled_in(cfg_);
+      wake_log_open(wo);
+      wake_log("listen", "Max starting: loading the speech models, then listening for the wake word");
+    }
   } catch (const brain::ConfigRefused& e) {
     io.tell(std::string("Config problem: ") + e.what());
     emit("error", std::string("Config problem: ") + e.what());
@@ -345,6 +359,7 @@ int AppRunner::run() {
     if (stop_) app.request_stop();
   }
   app.run();
+  wake_log("listen", "listening stopped: Max's run ended");
   {
     std::lock_guard lk(mu_);
     app_ = nullptr;

@@ -9,6 +9,7 @@
 #include "audio/wav.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "core/wake_log.hpp"
 
 namespace max::ears {
 
@@ -139,8 +140,10 @@ void MicStream::start() {
       }
     }
     stop_ = false;
+    begin_watch();
     thread_ = std::thread([this] { run(); });
     log_info("ears", "microphone opened ({})", source_->description());
+    wake_log("mic", "microphone opened ({})", source_->description());
   }
   started_ = true;
 }
@@ -161,6 +164,8 @@ void MicStream::run() {
   while (!stop_.load()) {
     size_t got = source_->read(buf.data() + filled, kFrame - filled);
     filled += got;
+    if (got > 0) note_source_data();
+    watchdog_tick();
     if (filled < kFrame) {
       std::this_thread::sleep_for(std::chrono::milliseconds(3));
       continue;
@@ -173,6 +178,16 @@ void MicStream::run() {
 
 void MicStream::feed(const float* frame, double ts) {
   const double now = clock_();
+  {
+    // Exact zeros for a long time = a device that reports packets but delivers nothing (muted, asleep): watchdog_tick() reopens it.
+    float any = 0;
+    for (size_t i = 0; i < kFrame && any == 0.0f; ++i) any = std::fabs(frame[i]);
+    if (any == 0.0f) {
+      if (zero_since_.load() <= 0.0) zero_since_ = now;
+    } else {
+      zero_since_ = 0.0;
+    }
+  }
   if (paused_.load()) return;
   if (now < ignore_until_.load()) {
     // A word spoken inside a mute window is lost: say so once the window is over (loud = above -30 dBFS).
@@ -186,6 +201,8 @@ void MicStream::feed(const float* frame, double ts) {
   }
   if (muted_loud_ > 0) {
     log_info("ears", "mic: {} loud frames (peak {:.1f} dBFS) arrived inside a mute window and were ignored", muted_loud_, 20.0 * std::log10(muted_peak_ + 1e-9));
+    wake_log("mic", "ignored: {} loud frames (peak {:.1f} dBFS) arrived inside a mute window (the 'I heard you' tick or Max's own voice)", muted_loud_,
+             20.0 * std::log10(muted_peak_ + 1e-9));
     muted_loud_ = 0;
     muted_peak_ = 0;
   }
@@ -203,6 +220,7 @@ void MicStream::feed(const float* frame, double ts) {
         gated_peak_ = std::max(gated_peak_, static_cast<double>(pk));
         if (now - gated_report_ >= 5.0 && gated_loud_ >= 3) {
           log_info("ears", "mic: the echo gate silenced {} loud frames (peak {:.1f} dBFS) as the speakers' sound", gated_loud_, 20.0 * std::log10(gated_peak_ + 1e-9));
+          wake_log("mic", "ignored: the echo gate silenced {} loud frames (peak {:.1f} dBFS) as the speakers' sound", gated_loud_, 20.0 * std::log10(gated_peak_ + 1e-9));
           gated_report_ = now;
           gated_loud_ = 0;
           gated_peak_ = 0;
@@ -276,8 +294,76 @@ void MicStream::monitor() {
   paused_ = false;
 }
 
+void MicStream::begin_watch() {
+  last_data_ = clock_();
+  zero_since_ = 0.0;
+  stall_next_ = 0;
+  stall_backoff_ = kStallS;
+  watching_ = true;
+}
+
+void MicStream::note_source_data() { last_data_ = clock_(); }
+
+bool MicStream::request_reopen(const std::string& why) {
+  if (!source_ || !started_.load()) return false;
+  const bool ok = source_->reopen(why);
+  if (ok) {
+    ++reopens_;
+    last_data_ = clock_();  // give the new session time before the stall check looks again
+    zero_since_ = 0.0;
+    log_info("ears", "microphone: reopening the capture device ({})", why);
+    wake_log("mic", "reopening the capture device ({})", why);
+  }
+  return ok;
+}
+
+void MicStream::watchdog_tick() {
+  if (!watching_.load()) return;
+  const double now = clock_();
+  const double silent_for = now - last_data_.load();
+  if (silent_for > kStallS) {
+    if (now >= stall_next_) {
+      log_warn("ears", "microphone stalled: no audio from the device for {:.1f} s; opening it again", silent_for);
+      wake_log("mic", "STALLED: no audio from the device for {:.1f} s; reopening the capture device", silent_for);
+      if (source_ && source_->reopen("no audio for 2 s")) ++reopens_;
+      stall_next_ = now + stall_backoff_;
+      stall_backoff_ = std::min(kMaxBackoffS, stall_backoff_ * 2.0);
+    }
+  } else {
+    stall_next_ = 0;
+    stall_backoff_ = kStallS;
+  }
+  const double z = zero_since_.load();
+  if (z > 0.0) {
+    if (now - z > kZeroS && now >= zero_next_) {
+      log_warn("ears", "microphone: only digital silence for {:.0f} s; opening the capture device again", now - z);
+      wake_log("mic", "STALLED: only digital silence (exact zeros) for {:.0f} s; reopening the capture device", now - z);
+      if (source_ && source_->reopen("only digital silence for 10 s")) ++reopens_;
+      zero_next_ = now + zero_backoff_;
+      zero_backoff_ = std::min(600.0, zero_backoff_ * 2.0);
+    }
+  } else {
+    zero_backoff_ = 60.0;
+  }
+  // A mute window can never be longer than kMaxMuteS; a longer one (a clock jump, a bad caller) is released.
+  const double until = ignore_until_.load();
+  if (until > now + kMaxMuteS + 1.0) {
+    ignore_until_ = 0.0;
+    log_info("ears", "microphone: a mute window of {:.0f} s was released (the longest is {:.0f} s)", until - now, kMaxMuteS);
+    wake_log("mic", "RELEASED: a mute window of {:.0f} s (the longest there can be is {:.0f} s)", until - now, kMaxMuteS);
+  }
+}
+
+std::string MicStream::state_text() const {
+  const double now = clock_();
+  std::string s = paused_.load() ? "paused" : (now < ignore_until_.load() ? "muted" : "live");
+  if (gate_bypass_.load()) s += ", barge-in monitor";
+  else if (gate_ && now < gate_until_.load()) s += ", echo gate on";
+  return s;
+}
+
 void MicStream::mute_for(double seconds) {
-  const double until = clock_() + std::max(0.0, seconds);
+  const double until = clock_() + std::min(kMaxMuteS, std::max(0.0, seconds));
   double cur = ignore_until_.load();
   while (cur < until && !ignore_until_.compare_exchange_weak(cur, until)) {
   }

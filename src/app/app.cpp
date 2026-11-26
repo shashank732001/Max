@@ -371,6 +371,13 @@ void MaxApp::request_listen() {
   }
 }
 
+void MaxApp::reopen_microphone(const std::string& why) {
+  try {
+    ears_->reopen_capture(why);
+  } catch (const std::exception&) {
+  }
+}
+
 void MaxApp::request_stop() {
   stop_ = true;
   exit_requested_ = true;

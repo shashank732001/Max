@@ -14,6 +14,7 @@
 
 #include "core/config.hpp"
 #include "core/log.hpp"
+#include "core/wake_log.hpp"
 #include "core/util.hpp"
 #include "gui/autostart.hpp"
 #include "gui/gui_logic.hpp"
@@ -115,6 +116,13 @@ int APIENTRY wWinMain(HINSTANCE hinst, HINSTANCE /*previous*/, LPWSTR /*cmd_line
       max::log_configure(lo);
     }
     max::log_info("gui", "MaxApp starting ({}{})", cli.demo ? "demo" : "normal", cli.minimized ? ", minimized" : "");
+    if (!log_file.empty() && !cli.demo) {
+      max::WakeLogOptions wo;  // data\wake.log beside max.log: only what the wake path does ([wake] log = false turns it off)
+      wo.file = log_file.parent_path() / L"wake.log";
+      wo.enabled = max::wake_log_enabled_in(cfg);
+      max::wake_log_open(wo);
+      max::wake_log("listen", "MaxApp starting");
+    }
 
     max::gui::MaxWindow::Options opt;
     opt.hinst = hinst;

@@ -75,6 +75,14 @@
 # media_chunk_s = 4.0          # while a video or music plays (see [audio] media_loud_db) and Max waits for his name, an open utterance is cut after this many
 #                              # seconds and the next one starts with the last media_carry_ms of it, so a wake check runs every ~3 s instead of after 20 s.  0 = never cut
 # media_carry_ms = 1000.0
+# log = true                   # data\wake.log: a small separate log (2 MB, one old copy kept) of only what the wake path does: listening started / stopped, the microphone opened /
+#                              # stalled / reopened, the idle level, every utterance with what the keyword spotter and the speech model made of it and why he did or did not wake,
+#                              # and every watchdog recovery.  Nothing said after the wake is written (only "command captured (N s)").  Open it from the tray menu: Wake log
+# watchdog = true              # while waiting for his name Max heals himself: reopens a microphone that went silent (no samples for 2 s, or only zeros for 10 s), ends an utterance
+#                              # that never closes, releases a pause nobody resumed, and resets the voice detector + keyword spotter now and then (their state drifted until a Stop / Start)
+# stream_refresh_s = 30.0      # that reset: after this many seconds of quiet audio ...
+# stream_refresh_max_s = 120.0 # ... or at the next utterance boundary after this long even when music or a video never lets the audio go quiet
+# watchdog_dead_s = 600.0      # last resort: this long with sound on the microphone but nothing at all seen by the voice detector = the same full reset as Stop / Start (once per 15 min)
 # condition_max_gain_db = 20.0 # ... by at most this much, and never when the clip is as quiet as room noise (peak below -50 dBFS)
 # short_aliases = ["amex", "amx", "mats", "mets"]   # what Moonshine says for a lone "Max" (measured with synthetic voices; add "mac" or "marks" here
 #                              # if your own log shows "wake: heard ... "Mac"" for a "Max" you said: they cost false wakes on the word itself).  Only counts when the whole utterance is a short clip (<= short_max_ms of speech) of at most short_max_words words,

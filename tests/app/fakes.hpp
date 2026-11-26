@@ -103,6 +103,12 @@ struct FakeEars final : IEars {
   std::function<void()> trigger;
   std::vector<double> listen_timeouts;
   std::vector<std::string> events;
+  std::mutex reopen_mu;
+  std::vector<std::string> reopen_calls;  // reopen_capture(): the window asked for the microphone to be opened again
+  void reopen_capture(const std::string& why) override {
+    std::lock_guard lk(reopen_mu);
+    reopen_calls.push_back(why);
+  }
   std::map<std::string, double> timing;
   std::function<void()> on_capture;
   // speculative thinking: pauses that happen inside the next wait_for_wake / listen, before it returns its final text

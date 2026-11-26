@@ -52,7 +52,7 @@ function(max_target tgt)
   target_include_directories(${tgt} PRIVATE ${CMAKE_SOURCE_DIR}/src)
 endfunction()
 
-add_library(maxcore STATIC src/core/util.cpp src/core/scrub.cpp src/core/log.cpp src/core/config.cpp src/core/text.cpp)
+add_library(maxcore STATIC src/core/util.cpp src/core/scrub.cpp src/core/log.cpp src/core/wake_log.cpp src/core/config.cpp src/core/text.cpp)
 max_target(maxcore)
 target_include_directories(maxcore PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_include_directories(maxcore SYSTEM PUBLIC ${TP}/include)

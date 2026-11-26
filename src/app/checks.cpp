@@ -25,6 +25,7 @@
 #include "brain/tools.hpp"
 #include "desktop/desktop.hpp"
 #include "core/util.hpp"
+#include "core/wake_log.hpp"
 #include "ears/factory.hpp"
 #include "ears/mic.hpp"
 #include "gate/assess.hpp"
@@ -223,6 +224,24 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   rows.push_back(check_kws(cfg));
   rows.push_back(check_mic(cfg));
   rows.push_back(check_speakers(cfg));
+  {
+    // The wake log (what the wake path did, for "why did Max not wake?"): where it is and whether it is on.  Never created by --check.
+    try {
+      const fs::path wl = effective_data_dir(cfg, over) / L"wake.log";
+      std::error_code ec;
+      std::string state;
+      if (!wake_log_enabled_in(cfg)) {
+        state = "off ([wake] log = false)";
+      } else if (fs::is_regular_file(wl, ec)) {
+        state = std::format("on, {:.0f} KB so far; open it from the tray menu (Wake log)", static_cast<double>(fs::file_size(wl, ec)) / 1024.0);
+      } else {
+        state = "on, not written yet (it is created when Max listens); open it from the tray menu (Wake log)";
+      }
+      rows.push_back({"wake log", true, narrow(wl.wstring()) + ": " + state});
+    } catch (const std::exception& e) {
+      rows.push_back({"wake log", false, brief(e)});
+    }
+  }
   {
     const audio::DuckSettings ds = audio::DuckSettings::from_config(cfg);
     rows.push_back({"media ducking", true,

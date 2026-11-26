@@ -69,6 +69,7 @@ class MaxWindow {
   void finish_quit();
   void toggle_autostart();
   void open_settings_file();
+  void open_wake_log();
   void show_window();
   void hide_window();
   void refresh_visible();

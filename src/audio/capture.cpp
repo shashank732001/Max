@@ -11,6 +11,7 @@
 #include "audio/wasapi.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "core/wake_log.hpp"
 
 namespace max::audio {
 
@@ -65,8 +66,10 @@ void CaptureStream::run() {
       failed_opens = 0;
       ++restarts_;
       log_warn("audio", "microphone stream lost ({}); opening the capture device again", lost);
+      wake_log("mic", "stream lost ({}); opening the capture device again", lost);
     } else if (++failed_opens == 1 || failed_opens % 15 == 0) {
       log_warn("audio", "cannot reopen the microphone yet ({}); trying again", lost);
+      wake_log("mic", "cannot reopen the microphone yet ({}); trying again", lost);
     }
     for (int i = 0; i < 20 && !stop_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(failed_opens == 0 ? 15 : 50));
   }
@@ -197,7 +200,11 @@ void CaptureStream::session(bool first, std::string& lost, bool& opened) {
   running_ = true;
   opened = true;
   start_state_ = 1;
-  if (!first) log_info("audio", "microphone reopened: {}", description_);
+  if (!first) {
+    log_info("audio", "microphone reopened: {}", description_);
+    wake_log("mic", "microphone reopened: {}", description_);
+  }
+  restart_ = false;  // a request made while this session was opening is answered by it
 
   // Which device the default is, to notice a switch (headphones plugged in, a Bluetooth headset connected).  Only when following the default.
   auto id_of = [](IMMDevice* d) {
@@ -214,6 +221,11 @@ void CaptureStream::session(bool first, std::string& lost, bool& opened) {
     DWORD w = WaitForSingleObject(event, 100);
     if (w == WAIT_FAILED) {
       lost = "waiting for audio failed";
+      break;
+    }
+    if (restart_.exchange(false)) {
+      std::lock_guard lk(restart_mu_);
+      lost = "restart requested: " + restart_why_;
       break;
     }
     UINT32 packet = 0;

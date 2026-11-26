@@ -91,6 +91,10 @@ class Segmenter {
   std::optional<double> last_speech_db;  // level of the loudest half of its frames
   UtteranceStats last_stats;             // set by finish() and snapshot()
   uint64_t discarded() const { return discarded_; }  // bursts that opened an utterance but had too little speech
+  /// The voice detector's probability for the last frame fed, and how many frames in a row (while no utterance is open) were below 0.2: the
+  /// watchdog reads both (a long quiet stretch is when the detector and the keyword spotter can be refreshed without losing a word).
+  float last_prob() const { return last_prob_; }
+  size_t quiet_frames() const { return quiet_run_; }
   UnopenedStats take_unopened();
 
  private:
@@ -114,6 +118,8 @@ class Segmenter {
   std::vector<float> probs_;  // VAD probability of the frames of preroll_ / buffer_ (parallel to them)
   float run_max_prob_ = 0;    // highest probability of the candidate run / open utterance
   uint64_t discarded_ = 0;
+  float last_prob_ = 0;
+  size_t quiet_run_ = 0;
   UnopenedStats unopened_;
   std::deque<std::vector<float>> preroll_;
   std::vector<std::vector<float>> buffer_;

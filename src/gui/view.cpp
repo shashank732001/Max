@@ -135,8 +135,9 @@ bool View::create() {
   start_btn = {16.0f, 488.0f, 240.0f, 46.0f};
   settings_btn = {264.0f, 488.0f, 46.0f, 46.0f};
   quit_btn = {318.0f, 488.0f, 46.0f, 46.0f};
-  popover_box = {20.0f, 330.0f, 340.0f, 136.0f};
-  toggle_btn = {292.0f, 352.0f, 44.0f, 24.0f};
+  popover_box = {20.0f, 278.0f, 340.0f, 188.0f};
+  toggle_btn = {292.0f, 300.0f, 44.0f, 24.0f};
+  wake_btn = {36.0f, 352.0f, 308.0f, 44.0f};
   open_btn = {36.0f, 404.0f, 308.0f, 44.0f};
   set_label();
   relayout();
@@ -273,6 +274,7 @@ Hit View::hit_test(float x, float y) const {
   if (popover) {
     if (toggle_btn.contains(x, y)) return Hit::Toggle;
     if (open_btn.contains(x, y)) return Hit::OpenSettings;
+    if (wake_btn.contains(x, y)) return Hit::WakeLog;
   }
   if (start_btn.contains(x, y)) return Hit::Start;
   if (settings_btn.contains(x, y)) return Hit::Settings;

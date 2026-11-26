@@ -551,3 +551,15 @@ TEST_CASE("text mode: piped lines survive a gate question, in order, and the ans
   CHECK(ears.wait_for_wake() == "thanks");
   CHECK_THROWS_AS(ears.wait_for_wake(), max::ears::InputClosed);
 }
+
+TEST_CASE("app: the window can ask for the microphone to be reopened (resume from sleep) from any thread, while Max waits for his name") {
+  Rig r;
+  r.start();
+  REQUIRE(wait_until([&] { return r.saw_state_after("idle", 0); }, 5.0));
+  r.app->reopen_microphone("the PC woke from sleep");
+  r.app->reopen_microphone("again");
+  std::lock_guard lk(r.ears->reopen_mu);
+  REQUIRE(r.ears->reopen_calls.size() == 2);
+  CHECK(r.ears->reopen_calls[0] == "the PC woke from sleep");
+  r.stop();
+}

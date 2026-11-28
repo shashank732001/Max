@@ -237,6 +237,7 @@ TEST_CASE("ask brain: no tools of any kind, every tool request denied") {
     return "<missing>";
   };
   CHECK(at("--tools") == "");
+  CHECK(std::find(args.begin(), args.end(), "--no-session-persistence") != args.end());  // no plain-text CLI transcript
   CHECK(at("--disallowedTools") == ask_disallowed_tools());
   CHECK(at("--permission-prompt-tool") == "stdio");
   CHECK(at("--permission-mode") == "default");

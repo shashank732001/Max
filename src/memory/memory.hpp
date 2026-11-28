@@ -127,6 +127,7 @@ class Memory {
   std::vector<WeekBucket> load_week();
   void save_core(int next_n, const std::vector<Fact>& items);
   void save_week();
+  bool scrub_week_of(const std::string& fact_text);  // caller holds mu_
   void clear_state();
   void audit(const nlohmann::ordered_json& rec);
   void rollover_locked(const Summarizer& summarize, bool save);

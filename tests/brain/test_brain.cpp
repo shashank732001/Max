@@ -212,7 +212,7 @@ TEST_CASE("brain: the command line matches what the Python SDK builds for brain.
   CHECK(json::parse(a[expected_head.size()]) == json::parse(R"({"mcpServers":{"max":{"type":"sdk","name":"max"}}})"));
   const std::vector<std::string> tail(a.begin() + static_cast<long>(expected_head.size()) + 1, a.end());
   CHECK(tail == std::vector<std::string>{"--include-partial-messages", "--strict-mcp-config", "--setting-sources=", "--thinking", "disabled",
-                                         "--effort", "low", "--input-format", "stream-json"});
+                                         "--effort", "low", "--input-format", "stream-json", "--no-session-persistence"});
   auto r = b.build_args(std::string("sess-9"));
   CHECK(std::find(r.begin(), r.end(), "--resume=sess-9") != r.end());
   auto env = b.build_env();

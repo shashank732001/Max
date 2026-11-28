@@ -202,6 +202,12 @@ std::string Shell::scan_segments(std::vector<Seg>& segs) {
     cross = seg_recurses(seg);
     listing = in(v::kListing, seg.cmd_or_empty()) && !readers && !cross;
     extra_paths(seg);
+    if (ctx.deny_data_reach)  // C++ only: `$d\vault.key` after a variable is never allowed
+      for (const Tok& tok : seg.toks)
+        if (var_path_names_vault(tok.text) || (tok.whole && var_path_names_vault(*tok.whole))) {
+          add(DENY, "P-VAULT", "touch Max's encrypted memory files", "P-VAULT", "read", tok.text);
+          break;
+        }
     if (seg.data) {
       masked += seg.raw_sep + std::string(py::len(seg.text), ' ');
       data_paths(seg);

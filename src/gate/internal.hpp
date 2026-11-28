@@ -47,6 +47,8 @@ const std::vector<std::string>& wild_reps(const Roots& r);
 const std::vector<std::string>& denied_reps(const Roots& r);
 /// C++ only (deny_data_reach): the protected files inside Max's data folder(s) (what a wildcard / recursive search could reach).
 std::vector<std::string> data_file_reps(const Roots& r);
+/// C++ only (deny_data_reach): `$d\vault.key`-style text (a `$` somewhere, ends in a protected file name).
+bool var_path_names_vault(const std::string& raw);
 bool wild_match(const std::string& pattern, const std::string& path, bool cross);
 bool is_download_dir(const std::string& p, const Roots& r);
 

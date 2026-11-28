@@ -436,6 +436,30 @@ TEST_CASE("data folder reach: wildcards and recursive Grep/Glob that can name Ma
   CHECK(shell_tier(R"(gci -r C:\Users\u | Get-Content)", ctx) >= static_cast<int>(Decision::Confirm));
 }
 
+TEST_CASE("a path built from a variable that ends in a protected file name is denied (P-VAULT) when the app sets deny_data_reach") {
+  PolicyContext ctx = relaxed_ctx(R"(C:\Users\u\sandbox)");
+  ctx.deny_data_reach = true;
+  PolicyContext off = ctx;  // the Python gate's behaviour (parity corpus)
+  off.deny_data_reach = false;
+  const int deny = static_cast<int>(Decision::Deny);
+  for (const char* name : {"vault.key", "recovery.key", "core.mem", "week.mem", "secrets.mem", "unlock.dpapi", "unlock.fail", "ask.token", "ask_lan.thumb"}) {
+    const std::string n = name;
+    for (const std::string& cmd : {R"($d = "C:\Users\u\max\data"; Get-Content $d\)" + n, R"($d = 'C:\Users\u\max\data'; gc ")" + std::string(R"($d\)") + n + "\"",
+                                   R"($env:MAXD\)" + n, R"(Get-Content ${d}\)" + n, "Copy-Item $d/" + n + " x.bin"}) {
+      CAPTURE(cmd);
+      CHECK(shell_tier(cmd, ctx) == deny);
+    }
+    CAPTURE(n);
+    CHECK(shell_tier("cat $D/" + n, ctx, "Bash") == deny);
+  }
+  CHECK(shell_tier(R"($x = Get-Date; Get-Content $x\recovery.key)", off) < deny);  // flag off = the Python gate
+  CHECK(shell_tier(R"($d = 'C:\Users\u\sandbox'; Get-Content $d\notes.txt)", ctx) < deny);  // ordinary name: not denied
+  // the spoken summary of a delete through a variable says what it is
+  const Verdict v = assess("PowerShell", Json::object({{"command", R"($d = 'C:\Users\u\sandbox'; Remove-Item $d\notes.txt)"}}), ctx);
+  CHECK(v.spoken_summary.find("can't see listed") == std::string::npos);
+  CHECK(v.spoken_summary.find("delete files at a path I can't check, $d\\notes.txt") != std::string::npos);
+}
+
 TEST_CASE("constructed delete commands and node fs promises ask in the relaxed profile (extra_delete_shapes); off = the Python gate") {
   const PolicyContext ctx = relaxed_ctx(R"(C:\Users\u\sandbox)");
   PolicyContext off = ctx;

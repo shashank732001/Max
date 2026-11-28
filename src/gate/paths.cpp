@@ -291,7 +291,7 @@ const Regex& vault_suffix() {
 
 // C++ only (deny_data_reach): the data-folder files that are not vault names, wherever they are.
 const Regex& vault_suffix_more() {
-  static const Regex& r = Regex::get(R"(\\(?:ask\.token|unlock\.dpapi|recovery\.key)(?:[.-][^\\]*)?$)");
+  static const Regex& r = Regex::get(R"(\\(?:ask\.token|ask_lan\.thumb|unlock\.dpapi|recovery\.key)(?:[.-][^\\]*)?$)");
   return r;
 }
 
@@ -334,6 +334,14 @@ bool is_sys(const std::string& p, const Roots& r) {
 }
 
 }  // namespace
+
+// C++ only (deny_data_reach): a token that builds a path from a variable ($d\vault.key, "${d}/recovery.key") and ends in a protected
+// file name.  The variable cannot be resolved, so the name is all there is to go on.
+bool var_path_names_vault(const std::string& raw) {
+  if (raw.find('$') == std::string::npos) return false;
+  std::string tail = py::rstrip_chars(py::strip_chars(py::strip(py::replace(py::lower(raw), "/", "\\")), "\"'"), ". ");
+  return vault_suffix().search(tail) || vault_suffix_more().search(tail);
+}
 
 std::pair<int, std::string> classify_one(const std::string& p, const std::optional<std::string>& cls_flag, const std::string& mode,
                                          const Roots& r, bool shell, std::optional<bool> exists, bool edit) {

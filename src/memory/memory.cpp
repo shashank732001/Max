@@ -480,18 +480,52 @@ std::string Memory::remember(std::string_view fact, std::string_view category) {
   return fid;
 }
 
+// Drops week-log lines that restate a forgotten fact: a line goes when it holds the fact's distinctive words
+// (all of them, or two thirds once there are three or more). Returns true if anything was removed.
+static bool distinctive_words_in(const std::string& line, const std::vector<std::string>& words) {
+  size_t need = words.size() < 3 ? words.size() : (2 * words.size() + 2) / 3, hit = 0;
+  for (const auto& w : words)
+    for (size_t p = line.find(w); p != std::string::npos; p = line.find(w, p + 1)) {
+      auto edge = [&](size_t i) { return i >= line.size() || !(std::isalnum(static_cast<unsigned char>(line[i])) || static_cast<unsigned char>(line[i]) >= 0x80); };
+      if ((p == 0 || edge(p - 1)) && edge(p + w.size())) { ++hit; break; }
+    }
+  return need > 0 && hit >= need;
+}
+
+bool Memory::scrub_week_of(const std::string& fact_text) {
+  static const std::set<std::string> stop = {"the", "and", "that", "this", "with", "for", "was", "are", "has", "have", "his", "her", "its", "not", "but", "you", "owner", "owner's", "user", "their", "from", "into"};
+  std::vector<std::string> words;
+  const std::string folded = pytext::casefold(fact_text);
+  for (size_t i = 0; i < folded.size();) {
+    size_t j = i;
+    while (j < folded.size() && (std::isalnum(static_cast<unsigned char>(folded[j])) || static_cast<unsigned char>(folded[j]) >= 0x80)) ++j;
+    std::string w = folded.substr(i, j - i);
+    i = j + 1;
+    if (w.size() >= 3 && !stop.count(w) && std::find(words.begin(), words.end(), w) == words.end()) words.push_back(w);
+  }
+  bool changed = false;
+  for (auto& b : week_) {
+    size_t n = b.lines.size();
+    std::erase_if(b.lines, [&](const std::string& l) { return distinctive_words_in(pytext::casefold(l), words); });
+    changed |= b.lines.size() != n;
+  }
+  return changed;
+}
+
 bool Memory::forget(std::string_view fact_id) {
   std::scoped_lock lk(mu_);
   require();
   std::vector<Fact> rest;
   bool found = false;
+  std::string gone;
   for (const auto& f : core_) {
-    if (f.id == fact_id) found = true;
+    if (f.id == fact_id) { found = true; gone = f.text; }
     else rest.push_back(f);
   }
   if (!found) return false;
   save_core(next_n_, rest);
   core_ = std::move(rest);
+  if (scrub_week_of(gone)) save_week();
   return true;
 }
 

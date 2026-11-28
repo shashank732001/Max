@@ -248,9 +248,13 @@ void h_delete(Shell& sh, Seg& seg, size_t i, const std::string& c) {
   for (size_t j : targets) if (wild.search(seg.toks[j].text)) wildcard = true;
   std::optional<std::string> first;
   if (!targets.empty() && !indirect) first = speak_path(sh.classify(seg.toks[targets[0]].text, "delete").shown, sh.ctx);
+  std::string unseen = "delete files I can't see listed";
+  if (sh.ctx.extra_delete_shapes)  // C++ only: name the variable path instead of "files I can't see listed"
+    for (size_t j : targets)
+      if (py::starts_with(seg.toks[j].text, "$")) { unseen = "delete files at a path I can't check, " + seg.toks[j].text; break; }
   sh.info.del.push_back(delete_targets(sh, seg, i, targets));
   if (recursive || indirect || wildcard || targets.size() > 3) {
-    sh.add(REPEAT, "SH-DEL-MASS", first ? "delete " + *first + " and everything inside it" : "delete files I can't see listed", "", "", std::nullopt, "rm");
+    sh.add(REPEAT, "SH-DEL-MASS", first ? "delete " + *first + " and everything inside it" : unseen, "", "", std::nullopt, "rm");
   }
   sh.add(CONFIRM, "SH-DEL", "delete " + (first ? *first : std::string("files")) + (force ? ", including hidden or read-only files" : ""), "", "", std::nullopt, "rm");
   for (size_t j : targets) {

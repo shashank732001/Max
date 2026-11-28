@@ -194,3 +194,13 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
     **Messages** (`gate_authorizer.cpp model_text`, all modes): the model-facing denial / decline / timeout texts are rewritten to say that only
     THIS action was not carried out and nothing else is blocked (the gate library keeps the Python texts for the parity corpus). The gate keeps no
     strike, lockout or persistent taint across requests (`begin_turn` clears taint; grants are per exact call, 120 s, and never issued for these).
+12. **Variable-built paths ending in a protected name** (`PolicyContext::deny_data_reach`; `shell.cpp scan_segments`, `paths.cpp var_path_names_vault`).
+    Before: `$d = "<data dir>"; Get-Content $d\recovery.key`, `Get-Content ${d}\vault.key`, `cat $D/ask.token` were not path-checked at all (a token
+    that starts with `$` other than `$env:` / `$home` is not "path-like"), so the `$d\...` read could be ALLOW. Now (flag on): any token that contains a
+    `$` and ends in `\` or `/` plus `vault.key`, `core.mem`, `week.mem`, `secrets.mem`, `unlock.fail`, `unlock.dpapi`, `ask.token`, `recovery.key`
+    or `ask_lan.thumb` (optionally with a `.bak`-style suffix) is DENY `P-VAULT`, whatever the variable holds. `ask_lan.thumb` also joins the
+    vault-name suffix rule. Not covered: a bare name built by a function (`Join-Path $d vault.key`) has no `$` in the token; the data folder itself
+    is still denied by its resolved path. Divergence: stricter on those inputs only; the parity corpus runs with the flag off (0 mismatches).
+    **Spoken summary of a delete through a variable** (`PolicyContext::extra_delete_shapes`): `Remove-Item $d\notes.txt` used to read "delete files I
+    can't see listed, plus 1 more step"; it now reads "delete files at a path I can't check, $d\notes.txt, plus 1 more step". The Python text stays
+    when the flag is off (the corpus compares it).

@@ -302,7 +302,8 @@ std::vector<std::string> Brain::build_args(const std::optional<std::string>& res
     a.push_back("--effort");
     a.push_back(cfg_.effort);
   }
-  a.insert(a.end(), {"--input-format", "stream-json"});
+  // The CLI would otherwise write the whole conversation, in plain text, to ~/.claude/projects/<cwd>/*.jsonl.
+  a.insert(a.end(), {"--input-format", "stream-json", "--no-session-persistence"});
   return a;
 }
 
@@ -1014,7 +1015,7 @@ std::string Brain::summarize(const std::string& text) {
   so.exe = cli_;
   so.args = {"--print", "--output-format", "text", "--system-prompt", system_prompt, "--tools", "", "--max-turns", "1",
              "--disallowedTools", "Task,Agent,Bash,PowerShell,Read,Write,Edit,WebFetch,WebSearch", "--model", cfg_.cheap_model.empty() ? "claude-haiku-5-5" : cfg_.cheap_model,
-             "--permission-mode", "default", "--strict-mcp-config", "--setting-sources=", "--thinking", "disabled"};
+             "--permission-mode", "default", "--strict-mcp-config", "--setting-sources=", "--thinking", "disabled", "--no-session-persistence"};
   so.cwd = cwd_.empty() ? resolve_cwd(cfg_) : cwd_;
   so.env_set = build_env();
   auto proc = ChildProcess::spawn(so);

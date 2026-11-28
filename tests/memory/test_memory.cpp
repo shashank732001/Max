@@ -70,6 +70,26 @@ TEST_CASE("memory: remember, dedupe, forget, categories and context") {
   CHECK_THROWS_AS(m.unlock("wrong passphrase value 1"), WrongPassphrase);
 }
 
+TEST_CASE("memory: forget also drops the week-log turn that stated the fact") {
+  clear_registered_secrets();
+  TempDir td;
+  Clock c;
+  Memory m(td.path, test_options(c));
+  m.create(kPass);
+  std::string id = m.remember("my cat is called Mango");
+  m.log("asked: my cat is called Mango | max: Mango, got it.");
+  m.log("asked: what is the weather | max: sunny.");
+  m.log("asked: my category list | max: ok.");
+  CHECK(m.forget(id));
+  size_t n = 0;
+  for (const auto& b : m.week())
+    for (const auto& l : b.lines) {
+      ++n;
+      CHECK(l.find("Mango") == std::string::npos);
+    }
+  CHECK(n == 2);
+}
+
 TEST_CASE("memory: secret-looking text is redacted before it is stored") {
   clear_registered_secrets();
   TempDir td;

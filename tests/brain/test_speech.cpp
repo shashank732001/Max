@@ -108,6 +108,8 @@ TEST_CASE("speech: condense_reply cuts step narration after actions but never an
   CHECK(condense_reply({"I couldn't open it.", "The file is locked.", "It may be in use."}, act).size() == 3);
   CHECK(condense_reply({"Done.", "I made two files.", "Which one should I keep?"}, act).size() == 3);
   CHECK(condense_reply({"That was blocked.", "Safer: use the desktop.", "Want that?"}, act).size() == 3);
+  // a suggestion list that ends in a question, or a hand-off offer, survives a tool-using turn
+  CHECK(condense_reply({"Try Dark, Severance or Arrival.", "Dark is moody sci-fi.", "Severance is eerie.", "Want one of those or something else?"}, act).size() == 4);
   // quick answers are cut to two sentences
   ReplyContext quick;
   quick.quick = true;
@@ -119,6 +121,8 @@ TEST_CASE("speech: owner_asks_for_content") {
   CHECK(owner_asks_for_content("what is on my desktop"));
   CHECK(owner_asks_for_content("[It is now Friday.]\nList the files in downloads"));
   CHECK(owner_asks_for_content("How many files are in there"));
+  CHECK(owner_asks_for_content("I want to know why the sky is blue"));
+  CHECK(owner_asks_for_content("suggest a dinner and a movie"));
   CHECK_FALSE(owner_asks_for_content("create a file called a on the desktop"));
   CHECK_FALSE(owner_asks_for_content("can you open notepad"));
   CHECK_FALSE(owner_asks_for_content("open calculator then close it"));

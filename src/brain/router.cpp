@@ -152,7 +152,7 @@ RouteDecision route_tier(const std::string& text_in, Tier prev, bool followup) {
   for (char c : text) ands += (c == ',' || c == ';');  // each clause of a list counts as a step
   if (has_any(f, {"write", "draft", "compose", "code", "script", "program", "debug", "fix", "refactor", "implement", "summarize",
                   "summarise", "summary", "translate", "rewrite", "organize", "organise", "download", "install", "build", "generate",
-                  "plan", "explain", "analyse", "analyze", "compare", "look up", "search for", "find out", "email", "essay", "report",
+                  "plan", "explain", "why", "how does", "how do", "how come", "want to know", "wonder", "curious", "analyse", "analyze", "compare", "look up", "search for", "find out", "email", "essay", "report",
                   "spreadsheet", "calculate", "convert", "edit", "merge", "sort"})) {
     tier = Tier::Standard;
     reason = "writing, coding or multi-step work";

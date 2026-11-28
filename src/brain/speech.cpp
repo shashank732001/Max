@@ -800,7 +800,8 @@ bool owner_asks_for_content(std::string_view owner_text) {
                                       "summarise", "explain", "describe", "count", "look", "get"};
   for (const char* l : kLead)
     if (first == l) return true;
-  return false;
+  // "I want to know why ...", "I'm curious ...", "suggest something to watch": the answer is the content.
+  return has_any_of(t, {"want to know", "wonder", "curious", "suggest", "recommend", "should i "});
 }
 
 std::vector<std::string> condense_reply(std::vector<std::string> sentences, const ReplyContext& ctx) {

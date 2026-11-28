@@ -28,6 +28,8 @@ TEST_CASE("router: fresh utterances land on the right tier") {
       {"open calculator and notepad", Tier::Light},
       {"explain how a hash map works", Tier::Standard},
       {"who wrote Hamlet", Tier::Light},
+      {"I want to know why the sky is blue", Tier::Standard},
+      {"how does a fridge work", Tier::Standard},
       {"write an email to my landlord about the broken heater", Tier::Standard},
       {"fix the bug in my python script", Tier::Standard},
       {"open the downloads folder and then rename the newest file to invoice", Tier::Standard},

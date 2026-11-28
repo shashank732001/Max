@@ -1212,6 +1212,7 @@ void MaxApp::log_turn(const std::string& request, const std::vector<std::string>
   }
   try {
     memory_->log(line);
+    memory_->learn(request);
   } catch (const std::exception& e) {
     log_warn("app", "memory.log failed: {}", e.what());
   }

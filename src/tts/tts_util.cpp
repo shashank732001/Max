@@ -322,6 +322,14 @@ std::string stock_prefix(const TtsSettings& s) {
   return sha1_hex(j).substr(0, 10);
 }
 
+int clear_stock_cache(const std::filesystem::path& dir) {
+  int n = 0;
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+    if (e.is_regular_file(ec) && e.path().extension() == ".pcm" && std::filesystem::remove(e.path(), ec)) ++n;
+  return n;
+}
+
 std::string stock_file_name(const TtsSettings& s, std::string_view text) {
   return stock_prefix(s) + "_" + sha1_hex(text).substr(0, 12) + ".pcm";
 }

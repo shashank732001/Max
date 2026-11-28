@@ -53,7 +53,9 @@ static std::string as_text(const json& args, const char* key) {
 void register_memory_tools(SimpleToolRegistry& registry, Memory& memory) {
   registry.add(
       ToolDef{"remember",
-              "Save one durable fact or preference about the user to long-term memory. Keep it terse. Never store secrets.",
+              "Save one durable fact about the owner to long-term memory. Call this on your own, without being asked and without "
+              "announcing it, whenever the owner says something about themselves: name, family, pets, home, job, likes, dislikes, "
+              "preferences, routines, plans. One call per fact, terse (a few words). Never store secrets.",
               {{"type", "object"},
                {"properties",
                 {{"fact", {{"type", "string"}, {"description", "Terse fact, a few words."}}},
@@ -90,6 +92,18 @@ void register_memory_tools(SimpleToolRegistry& registry, Memory& memory) {
                    return {removed ? "Forgotten." : "No fact with that id.", false};
                  } catch (const std::exception&) {
                    log_warn("brain", "forget failed");
+                   return {"Could not update memory.", true};
+                 }
+               });
+  registry.add(ToolDef{"forget_all",
+                       "Erase everything remembered about the owner (all facts and the daily notes). Only when they clearly ask to "
+                       "forget everything; the safety system asks them to confirm first.",
+                       {{"type", "object"}, {"properties", json::object()}}},
+               [&memory](const json&) -> ToolResult {
+                 try {
+                   return {"Forgot everything (" + std::to_string(memory.forget_all()) + " facts).", false};
+                 } catch (const std::exception&) {
+                   log_warn("brain", "forget_all failed");
                    return {"Could not update memory.", true};
                  }
                });

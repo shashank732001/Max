@@ -3,9 +3,11 @@
 
 #include <deque>
 
+#include "app/adapters.hpp"
 #include "app/remember.hpp"
 #include "app/setup.hpp"
 #include "testutil.hpp"
+#include "tts/voice.hpp"
 
 using namespace max;
 using namespace max::app;
@@ -273,4 +275,89 @@ TEST_CASE("setup: first run with the input closed after the passphrase (piped st
   Memory m2(t2.path, fast_options());
   Scripted none;
   CHECK_THROWS_AS(open_vault(m2, none), StartupAbort);
+}
+
+TEST_CASE("setup: choosing a PIN at first run offers a recovery passphrase, and the PIN opens the vault next time") {
+  maxtest::TempDir t;
+  MemoryOptions mo = fast_options();
+  mo.vault.use_dpapi = true;
+  const char* kRec = "orange harbor violin quartz 77";
+  {
+    Memory m(t.path, mo);
+    Scripted io;
+    io.secrets = {"1234", "4821", "4821", kRec, kRec};  // 1234 is refused (a run), then the PIN twice, then the recovery twice
+    io.visible = {""};
+    open_vault(m, io);
+    CHECK(m.unlocked());
+    CHECK(io.said(kPinAdvice));
+    CHECK(io.said(validate_credential("1234")));
+    CHECK(io.said("Recovery passphrase saved."));
+    CHECK(m.has_recovery());
+    m.lock();
+  }
+  Memory m(t.path, mo);
+  Scripted io;
+  io.secrets = {"4821"};
+  open_vault(m, io);
+  CHECK(m.unlocked());
+}
+
+TEST_CASE("setup: --set-pin switches a passphrase vault to a PIN and keeps the memory; skipping the recovery is fine") {
+  maxtest::TempDir t;
+  MemoryOptions mo = fast_options();
+  mo.vault.use_dpapi = true;
+  {
+    Memory m(t.path, mo);
+    m.create(kGood);
+    m.remember("likes jazz");
+    m.lock();
+  }
+  Memory m(t.path, mo);
+  Scripted io;
+  io.secrets = {"words are not a pin", "4821", "4821", kGood, ""};
+  CHECK(change_passphrase(m, io, 3, {}, true));
+  CHECK(io.said("A PIN is 4 to 8 digits."));
+  CHECK(io.said("PIN set. Your memory is unchanged."));
+  CHECK(io.said("No recovery passphrase."));
+  CHECK_FALSE(m.has_recovery());
+  Scripted again;
+  again.secrets = {"4821"};
+  open_vault(m, again);
+  CHECK(m.facts().at(0).text == "likes jazz");
+}
+
+TEST_CASE("memory adapter: keeps what the owner says about themselves unless the model already saved something this turn") {
+  maxtest::TempDir t;
+  Memory m(t.path, fast_options());
+  m.create(kGood);
+  MemoryAdapter ad(m);
+  ad.learn("My name is Sam and I like jazz.");  // the model saved nothing: the safety net does
+  REQUIRE(m.facts().size() == 1);
+  m.remember("likes tea");                      // the model saved its own note this turn
+  ad.learn("I love tea.");
+  CHECK(m.facts().size() == 2);
+  ad.learn("I live in Oslo.");                  // next turn, nothing saved by the model: learned
+  CHECK(m.facts().size() == 3);
+}
+
+TEST_CASE("cache: clearing the voice cache removes only cached phrases; memory and the vault stay intact") {
+  maxtest::TempDir t;
+  {
+    Memory m(t.path / "data", fast_options());
+    m.create(kGood);
+    m.remember("likes jazz");
+    m.lock();
+  }
+  const auto cache = t.path / "cache" / "tts";
+  std::filesystem::create_directories(cache);
+  maxtest::write_file(cache / "abc_111.pcm", {1, 2, 3});
+  maxtest::write_file(cache / "abc_222.pcm", {4, 5});
+  maxtest::write_file(cache / "notes.txt", {6});
+  CHECK(tts::clear_stock_cache(cache) == 2);
+  CHECK(std::filesystem::exists(cache / "notes.txt"));
+  CHECK(tts::clear_stock_cache(cache) == 0);
+  CHECK(tts::clear_stock_cache(t.path / "missing") == 0);
+  Memory m(t.path / "data", fast_options());
+  m.unlock(kGood);
+  CHECK(m.facts().at(0).text == "likes jazz");
 }

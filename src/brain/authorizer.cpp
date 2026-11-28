@@ -9,7 +9,8 @@ AuthDecision DenyAll::authorize(const std::string&, const nlohmann::ordered_json
 }
 
 AuthDecision AllowList::authorize(const std::string& tool_name, const nlohmann::ordered_json&) {
-  if (tool_name == "mcp__max__remember" || tool_name == "mcp__max__forget" || tool_name == "mcp__max__recall")
+  if (tool_name == "mcp__max__remember" || tool_name == "mcp__max__forget" || tool_name == "mcp__max__recall" ||
+      tool_name == "mcp__max__forget_all" || tool_name == "mcp__max__clear_cache")
     return AuthDecision{true, {}, std::nullopt};
   return AuthDecision{false, kMsgGateDenied, std::nullopt};
 }

@@ -3,10 +3,12 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <format>
 #include <map>
+#include <regex>
 #include <set>
 
 #include "core/log.hpp"
@@ -186,6 +188,55 @@ std::string validate_passphrase(std::string_view passphrase, bool dpapi) {
          ". Choose four random words (for example from a dice-word list) as the passphrase: that is about 51 bits "
          "of randomness and would take a GPU farm thousands of years. A PIN is only acceptable with the Windows "
          "binding on: 8 digits take about 4 days per GPU to brute force, 10 digits about a year.";
+}
+
+std::string validate_credential(std::string_view secret, bool dpapi) {
+  if (!is_pin(secret)) return validate_passphrase(secret, dpapi);
+  auto reasons = check_credential(secret, dpapi);
+  std::string joined;
+  for (size_t i = 0; i < reasons.size(); ++i) joined += (i ? "; " : "") + reasons[i];
+  if (joined.empty()) return {};
+  joined[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(joined[0])));
+  return joined + ". Pick another PIN (4 to 8 digits), or use a passphrase.";
+}
+
+std::vector<std::pair<std::string, std::string>> personal_facts(std::string_view utterance) {
+  struct Rule {
+    std::regex re;
+    const char* category;
+    bool capture;  // store group 1 instead of the whole sentence
+  };
+  auto rx = [](const char* p) { return std::regex(p, std::regex::icase | std::regex::ECMAScript); };
+  static const std::vector<Rule> rules = {
+      {rx(R"(^\W*(?:please )?(?:remember|don't forget|do not forget|keep in mind|note) (?:that )?(.{4,}))"), "general", true},
+      {rx(R"(\bmy name is\b|\bcall me [a-z]|\bi(?: am|'m) (?:called|named)\b)"), "person", false},
+      {rx(R"(\bi(?: am|'m) (?:from|an? (?!bit\b|little\b|lot\b|big\b)|\d{1,3} years? old|left.handed|right.handed|allergic|vegan|vegetarian|diabetic|lactose))"),
+       "person", false},
+      {rx(R"(\bi (?:live|work|study|grew up|was born|moved)\b)"), "person", false},
+      {rx(R"(\bmy (?:[a-z']+ ){0,2}(?:name|wife|husband|partner|girlfriend|boyfriend|son|daughter|kids?|children|mom|mother|dad|father|brother|sister|dog|cat|pet|birthday|favou?rite|job|boss|company|team|address|hometown|school|schedule|routine|email|car|laptop)\b[^.!?]*\b(?:is|are|was|were|called|named)\b)"),
+       "person", false},
+      {rx(R"(\bi (?:really |also |absolutely |do not |don't |just )?(?:like|love|prefer|hate|dislike|enjoy|adore|can't stand|cannot stand)\b(?! (?:that|it|this|those|these|the idea|when you)\b))"),
+       "preference", false},
+      {rx(R"(\bi (?:always|usually|never|normally|typically|often)\b)"), "schedule", false},
+  };
+  std::string s(utterance);
+  for (size_t p; (p = s.find("\xE2\x80\x99")) != std::string::npos;) s.replace(p, 3, "'");
+  std::vector<std::pair<std::string, std::string>> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    size_t e = s.find_first_of(".!?\n", i);
+    const bool question = e != std::string::npos && s[e] == '?';
+    std::string sentence = pytext::collapse(s.substr(i, e == std::string::npos ? std::string::npos : e - i));
+    i = e == std::string::npos ? s.size() : e + 1;
+    if (question || sentence.size() < 8 || sentence.size() > 200) continue;
+    for (const Rule& r : rules) {
+      std::smatch m;
+      if (!std::regex_search(sentence, m, r.re)) continue;
+      out.emplace_back(r.capture ? m[1].str() : "Owner said: " + sentence, r.category);
+      break;
+    }
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------------------------------ schema validation
@@ -410,6 +461,7 @@ std::string Memory::remember(std::string_view fact, std::string_view category) {
   save_core(next_n_ + 1, items);
   core_ = std::move(items);
   ++next_n_;
+  ++saves_;
   return fid;
 }
 
@@ -426,6 +478,18 @@ bool Memory::forget(std::string_view fact_id) {
   save_core(next_n_, rest);
   core_ = std::move(rest);
   return true;
+}
+
+int Memory::forget_all() {
+  std::scoped_lock lk(mu_);
+  require();
+  const int n = static_cast<int>(core_.size());
+  save_core(next_n_, {});
+  core_.clear();
+  week_.clear();
+  save_week();
+  audit(ojson{{"ev", "forget_all"}, {"count", n}});
+  return n;
 }
 
 void Memory::log(std::string_view text) {

@@ -80,7 +80,7 @@ dist\Max\max.exe --check       rem self-test: models, devices, voice, Claude log
 dist\Max\MaxApp.exe --demo     rem the window with scripted states, no microphone, no vault
 ```
 
-On first start Max asks you to choose a passphrase and creates the vault in `data\`.
+On first start Max asks you to choose a passphrase (or a 4-8 digit PIN, see below) and creates the vault in `data\`.
 
 ## Configuration
 
@@ -279,6 +279,24 @@ Memory is a vault in `data\`: `vault.key` (the passphrase-derived key material, 
 if you choose "remember" at unlock, a copy is bound to your Windows account with DPAPI (`unlock.dpapi`), so the same user on
 the same machine unlocks automatically; delete that file to make Max ask again. `unlock.fail` counts wrong attempts. There is
 no recovery from a lost passphrase: keep a backup copy of `data\` somewhere safe.
+
+**PIN instead of a passphrase.** At first start (or later with `max.exe --set-pin`, which keeps your memory) you can choose a
+4 to 8 digit PIN. A short PIN alone could be guessed offline, so it is combined with a random secret that only this Windows
+account can open (DPAPI): the vault key comes from Argon2id(PIN) mixed with that secret. A copied `data\` folder is useless
+without both your Windows login and the PIN, and wrong PINs are slowed down on disk (`unlock.fail`: 1, 2, 4 ... 30 seconds,
+and Max gives up for the session after six). Trade-off: a PIN vault is tied to this Windows account. After a Windows reinstall,
+a new account or a PC move the memory cannot be opened, unless you also set the optional recovery passphrase that setup
+offers (stored as `recovery.key`, a second wrapping of the same data key without the Windows binding; keep it somewhere safe).
+Type the recovery passphrase at the PIN prompt on the new account, then run `max.exe --set-pin` to bind a new PIN there.
+Passphrase vaults keep working unchanged, and a Python Max can still open the vault files.
+
+**What Max remembers.** The model saves facts about you with its `remember` tool, and as a safety net Max also keeps clear
+personal statements ("my name is ...", "I like ...", "I live in ...", "remember that ...") that the model did not save
+itself. Say "forget <fact>" to drop one, or "forget everything about me" (Max asks you to confirm first). Facts and the
+recent-days notes are deflated before they are encrypted, so the vault stays a few kilobytes.
+
+**Clearing caches.** `max.exe --clear-cache` (or "clear your cache", which asks first) deletes the cached stock voice phrases in
+`cache\tts` (they are made again when needed). It never touches `data\` or your memory.
 
 ## Tests
 

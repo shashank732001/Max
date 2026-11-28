@@ -250,6 +250,10 @@ int AppRunner::run() {
   std::atomic<MaxApp*> app_ref{nullptr};
   auto registry = std::make_shared<brain::SimpleToolRegistry>();
   brain::register_memory_tools(*registry, *memory);
+  registry->add(brain::ToolDef{"clear_cache", "Delete Max's cached voice phrases (they are re-made when needed). Memory is never touched.", {{"type", "object"}, {"properties", nlohmann::json::object()}}},
+                [dir = tts::TtsSettings::from_config(cfg_).cache_dir](const nlohmann::json&) -> brain::ToolResult {
+                  return {"Cleared " + std::to_string(tts::clear_stock_cache(dir)) + " cached voice phrases. Memory is untouched.", false};
+                });
   brain::BrainConfig bc = brain::BrainConfig::from_config(cfg_);
   bc.max_root = root;
   bc.cli_search.push_back(exe_folder() / L"claude");  // brain.cli_path (config) wins, then <exe folder>\claude\claude.exe

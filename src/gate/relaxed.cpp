@@ -790,6 +790,7 @@ std::vector<Hit> desktop_hits(const std::string& name, const Json& inp, const Po
   std::string low = py::lower(name);
   if (in(kSafeDesktop, low)) return {};
   if (low == "forget") return {mk(CONFIRM, "MCP-MAX", "forget one remembered fact")};
+  if (low == "forget_all") return {mk(CONFIRM, "MCP-MAX", "erase everything Max remembers about you")};
   if (!py::starts_with(low, "desktop_")) return {};
   const std::optional<Fg>& fg = st.fg;
   if (low == "desktop_open_app") return open_app_hits(inp, ctx, r, facts, st);

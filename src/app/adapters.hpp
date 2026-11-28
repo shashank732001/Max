@@ -71,8 +71,20 @@ class MemoryAdapter final : public IMemory {
   void log(const std::string& line) override { m_.log(line); }
   void rollover() override { m_.rollover(summarizer_); }
   void lock() override { m_.lock(); }
+  // Safety net: when the model saved nothing this turn, keep the personal statements the owner made (see personal_facts).
+  void learn(const std::string& request) override {
+    if (m_.save_count() == seen_)
+      for (const auto& [text, category] : personal_facts(request)) {
+        try {
+          m_.remember(text, category);
+        } catch (const std::exception&) {
+        }
+      }
+    seen_ = m_.save_count();
+  }
 
  private:
+  unsigned seen_ = 0;
   Memory& m_;
   Memory::Summarizer summarizer_;
 };

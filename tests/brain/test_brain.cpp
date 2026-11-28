@@ -525,11 +525,12 @@ TEST_CASE("mcp: initialize, tools/list and tools/call (remember / forget / recal
   CHECK(mr("m1")["result"]["capabilities"].contains("tools"));
   CHECK(mr("m2") == json({{"jsonrpc", "2.0"}, {"result", json::object()}}));
   auto tools = mr("m3")["result"]["tools"];
-  REQUIRE(tools.size() == 3);
+  REQUIRE(tools.size() == 4);
   CHECK(tools[0]["name"] == "remember");
   CHECK(tools[0]["inputSchema"]["required"] == json::array({"fact"}));
   CHECK(tools[1]["name"] == "forget");
-  CHECK(tools[2]["name"] == "recall");
+  CHECK(tools[2]["name"] == "forget_all");
+  CHECK(tools[3]["name"] == "recall");
   CHECK(mr("m4")["result"]["content"][0]["text"] == "Saved (id c1).");
   CHECK(mr("m4")["result"]["isError"] == false);
   CHECK(mr("m5")["result"]["content"][0]["text"].get<std::string>().find("my test colour is teal") != std::string::npos);

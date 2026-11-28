@@ -79,6 +79,10 @@ struct VaultOptions {
 /// Policy violations for a passphrase (empty = acceptable), same rules and messages as vault.py check_passphrase.
 std::vector<std::string> check_passphrase(std::string_view passphrase_utf8, bool dpapi);
 
+/// Policy for what create()/change_passphrase() accept: a 4-8 digit PIN (only with the Windows binding) or a passphrase.
+bool is_pin(std::string_view s);
+std::vector<std::string> check_credential(std::string_view secret_utf8, bool dpapi);
+
 /// Atomic file write: temp file + flush + replace (old file survives any failure).
 void atomic_write(const std::filesystem::path& path, const Bytes& data,
                   const std::function<void(double)>& sleep = {});
@@ -105,6 +109,10 @@ class Vault {
   void unlock(std::string_view passphrase);
   /// Re-wrap the unchanged data key under a new passphrase (one atomic replace of vault.key).
   void change_passphrase(std::string_view old_pass, std::string_view new_pass);
+  /// Optional recovery passphrase (recovery.key): wraps the same data key without the Windows binding, so a PIN vault can still be
+  /// opened after a Windows reinstall or on a new account.  `secret` is the current PIN or passphrase.
+  void set_recovery(std::string_view secret, std::string_view recovery);
+  bool has_recovery() const;
   /// Plaintext of core/week/secrets, or nullopt when the file does not exist.
   std::optional<Bytes> read(const std::string& name);
   void write(const std::string& name, const Bytes& plaintext);
@@ -123,6 +131,9 @@ class Vault {
   Bytes build_key_file(std::string_view passphrase, const KdfParams& p, const Bytes& salt, const Bytes& key_id,
                        const SecureBytes& dek, const SecureBytes* pepper, const Bytes& blob);
   SecureBytes unwrap(const KeyFile& kf, std::string_view passphrase);
+  std::optional<SecureBytes> unwrap_one(const KeyFile& kf, std::string_view passphrase);
+  std::optional<KeyFile> read_recovery(const KeyFile& primary);
+  std::filesystem::path recovery_path() const { return data_dir_ / L"recovery.key"; }
   void install_keys(const SecureBytes& dek, const Bytes& key_id);
   void wipe();
   SecureBytes key_for(const std::string& name);

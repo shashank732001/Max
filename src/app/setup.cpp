@@ -26,6 +26,9 @@ const char* const kPassphraseAdvice =
     "Choose four random words (for example from a dice-word list) as the passphrase: that is about 51 bits "
     "of randomness and would take a GPU farm thousands of years. A PIN is only acceptable with the Windows "
     "binding on: 8 digits take about 4 days per GPU to brute force, 10 digits about a year.";
+const char* const kPinAdvice =
+    "Or use a PIN of 4 to 8 digits instead of a passphrase. A PIN works because it is tied to this Windows account: a copied "
+    "memory file cannot be opened without this Windows login AND the PIN. Wrong PINs are slowed down more and more.";
 const char* const kDpapiWarning =
     "Max's memory is bound to this Windows account: it can only be opened on this PC with this Windows login. "
     "If you reset (not change) your Windows password, move to another PC or reinstall Windows, the memory "
@@ -63,10 +66,15 @@ struct Secret {
 };
 
 /// Loop until the policy accepts the passphrase and it was typed twice identically.
-std::string choose_passphrase(Prompts& io, const std::string& first_prompt, const std::string& repeat_prompt) {
+std::string choose_passphrase(Prompts& io, const std::string& first_prompt, const std::string& repeat_prompt,
+                              bool pin_only = false) {
   for (;;) {
     Secret first(io.ask_secret(first_prompt));
-    const std::string problem = validate_passphrase(first.v, true);
+    if (pin_only && !is_pin(first.v)) {
+      io.tell("A PIN is 4 to 8 digits.");
+      continue;
+    }
+    const std::string problem = validate_credential(first.v, true);
     if (!problem.empty()) {
       io.tell(problem);
       continue;
@@ -95,6 +103,37 @@ void remember_after_unlock(const std::string& pass, Prompts& io, const RememberO
             "Turn this off with remember_passphrase = false in config.toml.");
 }
 
+/// A PIN vault should have a way back in after a Windows reinstall: offer an optional recovery passphrase.
+void offer_recovery(Memory& memory, Prompts& io, const std::string& pin) {
+  if (!is_pin(pin) || memory.has_recovery()) return;
+  io.tell("Optional: a recovery passphrase opens your memory even without this Windows account (after a reinstall or on another PC). "
+          "Without one, a lost Windows login means the memory is gone. Keep it somewhere safe.");
+  for (;;) {
+    Secret rec(io.ask_secret("Recovery passphrase (Enter to skip): "));
+    if (rec.v.empty()) {
+      io.tell("No recovery passphrase. Your memory is tied to this Windows account.");
+      return;
+    }
+    const std::string problem = validate_passphrase(rec.v, false);
+    if (!problem.empty()) {
+      io.tell(problem);
+      continue;
+    }
+    Secret again(io.ask_secret("Repeat recovery passphrase: "));
+    if (again.v != rec.v) {
+      io.tell("Those didn't match. Let's try again.");
+      continue;
+    }
+    try {
+      memory.set_recovery(pin, rec.v);
+      io.tell("Recovery passphrase saved.");
+    } catch (const VaultError& e) {
+      io.tell(vault_message(e));
+    }
+    return;
+  }
+}
+
 std::string retry_text(double wait, const char* tail_inf, const char* fmt_prefix, const char* fmt_suffix) {
   if (std::isinf(wait)) return tail_inf;
   return std::string(fmt_prefix) + std::to_string(static_cast<long long>(wait + 0.5)) + fmt_suffix;
@@ -105,6 +144,7 @@ void first_time_setup(Memory& memory, Prompts& io, const RememberOptions& rememb
   io.tell("First-time setup: let's create Max's encrypted memory.");
   io.tell("You'll type the passphrase each time Max starts; it is never spoken, logged or stored.");
   io.tell(kPassphraseAdvice);
+  io.tell(kPinAdvice);
   io.tell(kDpapiWarning);
   for (;;) {
     Secret pass(choose_passphrase(io, "New passphrase: ", "Repeat passphrase: "));
@@ -118,6 +158,7 @@ void first_time_setup(Memory& memory, Prompts& io, const RememberOptions& rememb
       throw StartupAbort(1, "vault setup failed");
     }
     remember_after_unlock(pass.v, io, remember);
+    offer_recovery(memory, io, pass.v);
     break;
   }
   io.tell("Optional: paste your ElevenLabs API key for the natural voice (press Enter to skip and use the offline voice).");
@@ -166,13 +207,14 @@ void unlock_with_retries(Memory& memory, Prompts& io, int attempts, const Rememb
   throw StartupAbort(1, "too many wrong passphrases");
 }
 
-bool change_passphrase(Memory& memory, Prompts& io, int attempts, const RememberOptions& remember) {
-  io.tell("Choose the new passphrase first.");
-  io.tell(kPassphraseAdvice);
-  Secret fresh(choose_passphrase(io, "New passphrase: ", "Repeat new passphrase: "));
+bool change_passphrase(Memory& memory, Prompts& io, int attempts, const RememberOptions& remember, bool pin) {
+  io.tell(pin ? "Choose the new PIN first." : "Choose the new passphrase first.");
+  io.tell(pin ? kPinAdvice : kPassphraseAdvice);
+  Secret fresh(pin ? choose_passphrase(io, "New PIN (4-8 digits): ", "Repeat new PIN: ", true)
+                   : choose_passphrase(io, "New passphrase: ", "Repeat new passphrase: "));
   for (int attempt = 1; attempt <= attempts; ++attempt) {
     try {
-      Secret current(io.ask_secret("Current passphrase: "));
+      Secret current(io.ask_secret(pin ? "Current PIN or passphrase: " : "Current passphrase: "));
       memory.change_passphrase(current.v, fresh.v);
     } catch (const TooManyAttempts& e) {
       io.tell(std::isinf(e.retry_after_s)
@@ -189,8 +231,9 @@ bool change_passphrase(Memory& memory, Prompts& io, int attempts, const Remember
       io.tell(vault_message(e));
       return false;
     }
-    io.tell("Passphrase changed. Your memory is unchanged.");
+    io.tell(pin ? "PIN set. Your memory is unchanged." : "Passphrase changed. Your memory is unchanged.");
     remember_after_unlock(fresh.v, io, remember);
+    offer_recovery(memory, io, fresh.v);
     return true;
   }
   return false;

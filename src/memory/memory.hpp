@@ -6,6 +6,7 @@
 //   secrets.mem {"name": "value", ...}
 // Everything stored is passed through scrub() first, so secret-looking text never reaches the disk.
 #pragma once
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -49,6 +50,12 @@ LocalTime local_now();
 
 /// Same complaint text as validate_passphrase() in memory.py ("" when the passphrase is fine).
 std::string validate_passphrase(std::string_view passphrase, bool dpapi = true);
+/// Same, but a 4-8 digit PIN is accepted too (with the Windows binding).  "" when fine.
+std::string validate_credential(std::string_view secret, bool dpapi = true);
+
+/// Personal statements in what the owner said ("my name is ...", "I like ...", "I live in ...", "remember that ..."), as
+/// {fact text, category}.  Questions are skipped.  The safety net for when the model forgets to call remember.
+std::vector<std::pair<std::string, std::string>> personal_facts(std::string_view utterance);
 
 struct MemoryOptions {
   std::function<LocalTime()> clock;                       // default: local_now
@@ -84,12 +91,19 @@ class Memory {
   void create(std::string_view passphrase);
   void unlock(std::string_view passphrase);
   void change_passphrase(std::string_view old_pass, std::string_view new_pass);
+  /// Optional recovery passphrase for a PIN vault (see Vault::set_recovery).
+  void set_recovery(std::string_view secret, std::string_view recovery) { vault_.set_recovery(secret, recovery); }
+  bool has_recovery() const { return vault_.has_recovery(); }
   void lock();
 
   /// Store one durable fact, returns its id.  std::invalid_argument when nothing is left after scrubbing;
   /// MemoryFull at the caps; VaultLocked when locked.
   std::string remember(std::string_view fact, std::string_view category = "general");
   bool forget(std::string_view fact_id);
+  /// Erase every fact and the daily notes (secrets stay).  Returns how many facts were removed.
+  int forget_all();
+  /// How many new facts have been stored by this object (duplicates do not count).
+  unsigned save_count() const { return saves_; }
 
   /// Append one scrubbed line to today's running memory.
   void log(std::string_view text);
@@ -125,6 +139,7 @@ class Memory {
   Vault vault_;
   std::recursive_mutex mu_;
   int next_n_ = 1;
+  std::atomic<unsigned> saves_{0};
   std::vector<Fact> core_;
   std::vector<WeekBucket> week_;
   nlohmann::ordered_json secrets_ = nlohmann::ordered_json::object();

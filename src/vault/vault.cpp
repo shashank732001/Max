@@ -167,6 +167,26 @@ std::vector<std::string> check_passphrase(std::string_view pw, bool dpapi) {
   return reasons;
 }
 
+bool is_pin(std::string_view s) {
+  if (s.size() < 4 || s.size() > 8) return false;
+  for (char c : s)
+    if (c < '0' || c > '9') return false;
+  return true;
+}
+
+// A 4-8 digit PIN is only acceptable with the Windows binding (the DPAPI pepper is the real secret; the PIN is the second
+// factor).  Everything else follows the passphrase policy.
+std::vector<std::string> check_credential(std::string_view pw, bool dpapi) {
+  if (!is_pin(pw)) return check_passphrase(pw, dpapi);
+  if (!dpapi) return {"a PIN needs the Windows account binding: use a passphrase instead"};
+  std::u32string s = to_u32(widen(pw));
+  std::vector<std::string> reasons;
+  if (std::set<char32_t>(s.begin(), s.end()).size() == 1) reasons.emplace_back("all one digit");
+  if (is_run(s)) reasons.emplace_back("runs like 1234 or 4321 are not allowed");
+  if (is_repeat(s)) reasons.emplace_back("a short block repeated over and over is not allowed");
+  return reasons;
+}
+
 // ------------------------------------------------------------------------------------------ files
 
 void atomic_write(const fs::path& path, const Bytes& data, const std::function<void(double)>& sleep) {
@@ -368,7 +388,7 @@ static SecureBytes derive_kek(std::string_view passphrase, const Bytes& salt, co
 
 void Vault::create(std::string_view passphrase, const std::map<std::string, Bytes>& initial) {
   if (exists()) throw VaultExists(narrow(key_path().wstring()));
-  auto reasons = check_passphrase(passphrase, opts_.use_dpapi);
+  auto reasons = check_credential(passphrase, opts_.use_dpapi);
   if (!reasons.empty()) throw WeakPassphrase(reasons);
   for (const auto& [name, _] : initial)
     if (file_type(name) == 0) throw VaultError("unknown vault file name: " + name);
@@ -482,7 +502,7 @@ void Vault::finish_unlock() {
   clear_throttle();
 }
 
-SecureBytes Vault::unwrap(const KeyFile& kf, std::string_view passphrase) {
+std::optional<SecureBytes> Vault::unwrap_one(const KeyFile& kf, std::string_view passphrase) {
   std::optional<SecureBytes> pepper;
   if (kf.flags & kFlagDpapi) {
     try {
@@ -495,8 +515,59 @@ SecureBytes Vault::unwrap(const KeyFile& kf, std::string_view passphrase) {
   SecureBytes kek = derive_kek(passphrase, kf.salt, kf.params, pepper ? &*pepper : nullptr);
   auto dek = crypto::aes256gcm_decrypt(kek, kf.nonce, kf.aad, kf.wrapped);
   secure_zero(kek.data(), kek.size());
+  return dek;
+}
+
+// recovery.key: the same data key wrapped under a recovery passphrase with no Windows binding (optional, PIN mode).
+std::optional<Vault::KeyFile> Vault::read_recovery(const KeyFile& primary) {
+  std::error_code ec;
+  if (!fs::is_regular_file(recovery_path(), ec)) return std::nullopt;
+  try {
+    KeyFile rec = parse_key_file(slurp(recovery_path()));
+    if (rec.key_id != primary.key_id || (rec.flags & kFlagDpapi)) return std::nullopt;
+    return rec;
+  } catch (const VaultCorrupt&) {
+    return std::nullopt;
+  }
+}
+
+SecureBytes Vault::unwrap(const KeyFile& kf, std::string_view passphrase) {
+  std::optional<KeyFile> rec = read_recovery(kf);
+  std::optional<SecureBytes> dek;
+  try {
+    dek = unwrap_one(kf, passphrase);
+  } catch (const VaultUnavailable&) {  // another Windows account: only the recovery passphrase can still open it
+    if (!rec) throw;
+  }
+  if (!dek && rec) dek = unwrap_one(*rec, passphrase);
   if (!dek) fail();
   return std::move(*dek);
+}
+
+bool Vault::has_recovery() const {
+  std::error_code ec;
+  return fs::is_regular_file(recovery_path(), ec);
+}
+
+void Vault::set_recovery(std::string_view secret, std::string_view recovery) {
+  if (!exists()) throw VaultMissing(narrow(key_path().wstring()));
+  auto reasons = check_passphrase(recovery, false);
+  if (!reasons.empty()) throw WeakPassphrase(reasons);
+  bool held_before = instance_->held();
+  instance_->acquire();
+  try {
+    check_throttle();
+    KeyFile kf = parse_key_file(slurp(key_path()));
+    SecureBytes dek = unwrap(kf, secret);
+    Bytes data = build_key_file(recovery, checked_create_params(), crypto::random_bytes(16), kf.key_id, dek, nullptr, {});
+    atomic_write(recovery_path(), data, opts_.sleep);
+    clear_throttle();
+  } catch (...) {
+    if (!held_before) instance_->release();
+    throw;
+  }
+  if (!held_before) instance_->release();
+  audit("recovery_set");
 }
 
 std::pair<int, double> Vault::read_throttle() {
@@ -561,7 +632,7 @@ void Vault::change_passphrase(std::string_view old_pass, std::string_view new_pa
     KeyFile kf = parse_key_file(raw);
     // Ruling k: a passphrase change never removes the DPAPI binding (it is added if use_dpapi is set).
     bool dpapi = (kf.flags & kFlagDpapi) != 0 || opts_.use_dpapi;
-    auto reasons = check_passphrase(new_pass, dpapi);
+    auto reasons = check_credential(new_pass, dpapi);
     if (!reasons.empty()) throw WeakPassphrase(reasons);
     SecureBytes dek = unwrap(kf, old_pass);
     KdfParams params = checked_create_params();

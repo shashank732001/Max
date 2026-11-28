@@ -66,6 +66,8 @@ class IMemory {
   virtual void log(const std::string& line) = 0;
   virtual void rollover() = 0;
   virtual void lock() = 0;
+  /// Called after every turn with what the owner said: keep personal facts the model did not save itself.
+  virtual void learn(const std::string&) {}
 };
 
 /// How the app talks to whoever starts it (console by default, a window for a GUI).

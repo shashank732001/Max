@@ -33,6 +33,7 @@ struct StartupAbort : std::runtime_error {
 
 extern const char* const kPassphraseAdvice;
 extern const char* const kDpapiWarning;
+extern const char* const kPinAdvice;
 
 /// One plain line for a vault failure (no paths, no secrets).
 std::string vault_message(const std::exception& e);
@@ -43,7 +44,8 @@ void open_vault(Memory& memory, Prompts& io);
 void open_vault(Memory& memory, Prompts& io, const RememberOptions& remember);
 void first_time_setup(Memory& memory, Prompts& io, const RememberOptions& remember = {});
 void unlock_with_retries(Memory& memory, Prompts& io, int attempts = 3, const RememberOptions& remember = {});
-bool change_passphrase(Memory& memory, Prompts& io, int attempts = 3, const RememberOptions& remember = {});
+/// `pin` = `max.exe --set-pin`: the new secret must be a 4-8 digit PIN (same flow, memory kept).
+bool change_passphrase(Memory& memory, Prompts& io, int attempts = 3, const RememberOptions& remember = {}, bool pin = false);
 bool set_voice_key(Memory& memory, Prompts& io);
 /// ElevenLabs key with VISIBLE input (so a paste can be checked); "" when skipped.
 std::string read_api_key(Prompts& io);

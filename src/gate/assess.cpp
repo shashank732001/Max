@@ -168,6 +168,7 @@ static std::vector<Hit> mcp_hits(const std::string& tool, const Json& inp, const
   if (py::lower(server) == "max") {
     std::string ln = py::lower(name);
     if (ln == "recall" || ln == "remember") return {};
+    if (ln == "forget_all") return one(CONFIRM, "MCP-MAX", "erase everything Max remembers about you");
     return one(CONFIRM, "MCP-MAX", ln == "forget" ? "forget one remembered fact" : "use Max's " + name + " tool");
   }
   std::vector<std::string> wl = mcp_words(name);

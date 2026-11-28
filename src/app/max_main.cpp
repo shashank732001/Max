@@ -2,7 +2,8 @@
 //
 //   max.exe [--text] [--config PATH] [--data-dir DIR]     run (voice by default; --text types instead of speaks)
 //   max.exe --check                                       verify config, models, mic, speakers, Claude login, vault, gate
-//   max.exe --set-voice-key | --change-passphrase         vault maintenance, then exit
+//   max.exe --set-voice-key | --change-passphrase | --set-pin   vault maintenance, then exit
+//   max.exe --clear-cache                                 delete the cached voice phrases (never the memory), then exit
 // Verification helpers (no human needed): --input-wav [DELAY_S=]FILE (repeatable) feeds WAV files in as the microphone,
 // --auto-stop SECONDS, --timing, --report-memory SECONDS.  There is no option that changes what tools Max may use.
 #include <windows.h>
@@ -22,6 +23,7 @@
 #include "brain/brain.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "tts/voice.hpp"
 
 using namespace max;
 namespace fs = std::filesystem;
@@ -40,7 +42,7 @@ BOOL WINAPI on_ctrl(DWORD type) {
 }
 
 void usage() {
-  std::cerr << "usage: max.exe [--text] [--check] [--set-voice-key] [--change-passphrase] [--config PATH] [--data-dir DIR]\n";
+  std::cerr << "usage: max.exe [--text] [--check] [--set-voice-key] [--change-passphrase] [--set-pin] [--clear-cache] [--config PATH] [--data-dir DIR]\n";
 }
 
 fs::path exe_dir() {
@@ -52,7 +54,7 @@ fs::path exe_dir() {
 
 int wmain(int argc, wchar_t** argv) {
   SetConsoleOutputCP(CP_UTF8);
-  bool text = false, check = false, set_key = false, change_pass = false, timing = false;
+  bool text = false, check = false, set_key = false, change_pass = false, timing = false, set_pin = false, clear_cache = false;
   std::string config_arg, data_arg;
   double auto_stop = 0, report_memory = 0;
   std::vector<std::pair<double, std::string>> wavs;
@@ -63,6 +65,8 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--check") check = true;
     else if (a == L"--set-voice-key") set_key = true;
     else if (a == L"--change-passphrase") change_pass = true;
+    else if (a == L"--set-pin") set_pin = true;
+    else if (a == L"--clear-cache") clear_cache = true;
     else if (a == L"--config") config_arg = next();
     else if (a == L"--data-dir") data_arg = next();
     else if (a == L"--timing") timing = true;
@@ -82,8 +86,10 @@ int wmain(int argc, wchar_t** argv) {
       return 2;
     }
   }
-  if ((check ? 1 : 0) + (set_key ? 1 : 0) + (change_pass ? 1 : 0) > 1 || ((check || set_key || change_pass) && text)) {
-    std::cerr << "--check, --set-voice-key and --change-passphrase are separate modes\n";
+  change_pass = change_pass || set_pin;
+  if ((check ? 1 : 0) + (set_key ? 1 : 0) + (change_pass ? 1 : 0) + (clear_cache ? 1 : 0) > 1 ||
+      ((check || set_key || change_pass || clear_cache) && text)) {
+    std::cerr << "--check, --set-voice-key, --change-passphrase, --set-pin and --clear-cache are separate modes\n";
     return 2;
   }
 
@@ -107,6 +113,12 @@ int wmain(int argc, wchar_t** argv) {
   std::optional<fs::path> data_dir;
   if (!data_arg.empty()) data_dir = fs::path(widen(data_arg));
 
+  if (clear_cache) {
+    const int n = tts::clear_stock_cache(tts::TtsSettings::from_config(cfg).cache_dir);
+    std::cout << "Cleared " << n << " cached voice phrases. Memory is untouched.\n";
+    return 0;
+  }
+
   if (check) {
     const bool ok = app::print_checklist(app::run_checks(cfg, data_dir), std::cout);
     return ok ? 0 : 1;
@@ -127,7 +139,7 @@ int wmain(int argc, wchar_t** argv) {
       MemoryOptions mo;
       mo.audit = [&audit](const nlohmann::ordered_json& r) { audit(r); };
       Memory memory(ddir, std::move(mo));
-      return (set_key ? app::set_voice_key(memory, io) : app::change_passphrase(memory, io, 3, app::remember_options(cfg, ddir))) ? 0 : 1;
+      return (set_key ? app::set_voice_key(memory, io) : app::change_passphrase(memory, io, 3, app::remember_options(cfg, ddir), set_pin)) ? 0 : 1;
     } catch (const app::StartupAbort& e) {
       return e.code;
     } catch (const brain::ConfigRefused& e) {

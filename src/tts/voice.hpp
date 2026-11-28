@@ -78,6 +78,8 @@ std::vector<std::string> stock_phrases(const std::vector<std::string>& extra = {
 std::string stock_prefix(const TtsSettings& s);
 /// "<prefix>_<sha1(text)[:12]>.pcm"
 std::string stock_file_name(const TtsSettings& s, std::string_view text);
+/// Delete the cached stock phrases (*.pcm in `dir`, nothing else, never the memory vault).  Returns how many files went.
+int clear_stock_cache(const std::filesystem::path& dir);
 /// Python's repr(float) (used to build the key).
 std::string py_float_repr(double v);
 

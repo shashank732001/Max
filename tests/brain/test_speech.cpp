@@ -188,3 +188,22 @@ TEST_CASE("speech: owner_wants_depth and owner_wants_long_content") {
   CHECK_FALSE(owner_wants_long_content("tell me about the history of Rome"));  // "history" is not "story"
   CHECK_FALSE(owner_wants_long_content("what is the capital of France"));
 }
+
+#include <string>
+
+#include "brain/persona_text.hpp"
+
+TEST_CASE("persona: memory, cache, hand-off and secret rules are present") {
+  const std::string p = kPersona;
+  auto has = [&](const char* s) { return p.find(s) != std::string::npos; };
+  CHECK(has("call the remember tool right away"));
+  CHECK(has("forget_all"));
+  CHECK(has("clear_cache"));
+  CHECK(has("never touches memory"));
+  CHECK(has("Never store passwords, PINs, card numbers or codes"));
+  CHECK(has("password manager"));
+  CHECK(has("https://chatgpt.com/?q="));
+  CHECK(has("https://claude.ai/new?q="));
+  CHECK(has("desktop_clipboard"));  // Gemini: clipboard, no typing into the browser
+  CHECK(has("Remove-Item with the literal path"));
+}

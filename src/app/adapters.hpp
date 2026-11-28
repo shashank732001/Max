@@ -104,6 +104,8 @@ class TextEars final : public IEars {
   bool arm_barge_in(bargein::EchoReference*, std::function<void()>) override { return false; }
   bool disarm_barge_in() override { return false; }
   std::optional<std::string> listen_interrupt(double) override { return std::nullopt; }
+  /// A watch ended (MaxApp::post_announcement): wait_for_wake returns "" once, like the push-to-talk hotkey does.
+  void request_listen() override;
 
  private:
   struct State {
@@ -112,6 +114,7 @@ class TextEars final : public IEars {
     std::deque<std::string> lines;
     bool eof = false;
     bool closed = false;
+    bool listen_requested = false;
   };
   std::shared_ptr<State> st_;
 };

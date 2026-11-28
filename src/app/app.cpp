@@ -371,6 +371,40 @@ void MaxApp::request_listen() {
   }
 }
 
+void MaxApp::post_announcement(const std::string& line, const std::string& then) {
+  {
+    std::lock_guard lk(ann_mu_);
+    announcements_.push_back({line, then});
+  }
+  request_listen();  // wakes wait_for_wake like the hotkey; a conversation in progress leaves it queued for the next cycle
+}
+
+std::optional<MaxApp::Announcement> MaxApp::take_announcement() {
+  std::lock_guard lk(ann_mu_);
+  if (announcements_.empty()) return std::nullopt;
+  Announcement a = std::move(announcements_.front());
+  announcements_.pop_front();
+  return a;
+}
+
+bool MaxApp::announcement_pending() {
+  std::lock_guard lk(ann_mu_);
+  return !announcements_.empty();
+}
+
+// A watch ended: Max says so, then (if the owner left a follow-up) the stored follow-up goes through a normal model turn, so the risk gate
+// and its confirmations apply exactly as if the owner had asked just now.  The text of the watched window never gets here.
+void MaxApp::run_announcement(const Announcement& a) {
+  ears_->pause();
+  chime_if_enabled("wake");
+  say_model(a.line, nullptr);
+  if (a.then.empty() || exit_requested_.load()) return;
+  std::string prompt = "[A watch the owner set up earlier has just ended and was announced aloud. They asked, in their own words, for this to be done now: \"";
+  for (char c : a.then) prompt += (c == '"' || c == '\n' || c == '\r') ? ' ' : c;
+  prompt += "\". Do exactly that, as a normal request. Reply with one short confirmation only.]";
+  converse(prompt, true);
+}
+
 void MaxApp::reopen_microphone(const std::string& why) {
   try {
     ears_->reopen_capture(why);
@@ -419,6 +453,7 @@ void MaxApp::cycle() {
   std::string first;
   try {
     ears_->resume();
+    if (announcement_pending()) request_listen();  // one that arrived during the last conversation: wake the wait at once
     first = wait_for_wake_early();
   } catch (const ears::InputClosed&) {
     exit_requested_ = true;
@@ -433,7 +468,10 @@ void MaxApp::cycle() {
   // listening, the model's turn, confirmations and the follow-up window; it comes back when the conversation ends (or at the safety cap).
   DuckScope duck_scope(opt_.duck.get());
   try {
-    converse(first);
+    std::optional<Announcement> ann;
+    if (strip(first).empty()) ann = take_announcement();  // the wake-up came from post_announcement
+    if (ann) run_announcement(*ann);
+    else converse(first);
   } catch (const ears::InputClosed&) {
     exit_requested_ = true;
     return;
@@ -445,7 +483,7 @@ void MaxApp::cycle() {
   set_state(State::Idle);
 }
 
-void MaxApp::converse(const std::string& first_text) {
+void MaxApp::converse(const std::string& first_text, bool synthetic) {
   std::optional<std::string> text;
   if (!strip(first_text).empty()) text = strip(first_text);
   if (!(text && continue_grace_s_ > 0)) ears_->pause();  // with a request in hand the mic stays open for a continuation (turn())
@@ -456,15 +494,17 @@ void MaxApp::converse(const std::string& first_text) {
     emit("listening", *text);
   }
   std::string note;
+  bool from_watch = synthetic;  // only the first request of this conversation is the stored follow-up
   while (text && !text->empty() && !exit_requested_.load()) {
-    const std::string action = local_command(*text);
+    const std::string action = from_watch ? std::string() : local_command(*text);
     if (!action.empty()) {
       cancel_spec();
       local(action);
       return;
     }
     std::optional<Interruption> outcome;
-    if (!local_intent_turn(*text, outcome)) outcome = turn(*text, note);
+    if (from_watch || !local_intent_turn(*text, outcome)) outcome = turn(*text, note);
+    from_watch = false;
     note.clear();
     if (exit_requested_.load()) return;
     if (outcome && outcome->text && !ears::is_stop_word(*outcome->text)) {

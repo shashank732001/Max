@@ -53,8 +53,12 @@ TextEars::TextEars(std::istream& in) : st_(std::make_shared<State>()) {
 std::string TextEars::wait_for_wake() {
   std::cout << "you> " << std::flush;
   std::unique_lock lk(st_->mu);
-  st_->cv.wait(lk, [&] { return !st_->lines.empty() || st_->eof || st_->closed; });
+  st_->cv.wait(lk, [&] { return !st_->lines.empty() || st_->eof || st_->closed || st_->listen_requested; });
   if (st_->closed) throw ears::EarsClosed("closed");
+  if (st_->listen_requested) {
+    st_->listen_requested = false;
+    return {};
+  }
   if (st_->lines.empty()) throw ears::InputClosed("input closed");
   std::string line = std::move(st_->lines.front());
   st_->lines.pop_front();
@@ -95,6 +99,14 @@ std::optional<std::string> TextEars::listen_reply(double timeout_s) {
   st_->lines.pop_back();
   if (line.empty()) return std::nullopt;
   return line;
+}
+
+void TextEars::request_listen() {
+  {
+    std::lock_guard lk(st_->mu);
+    st_->listen_requested = true;
+  }
+  st_->cv.notify_all();
 }
 
 void TextEars::close() {

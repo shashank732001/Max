@@ -55,6 +55,10 @@ struct PolicyContext {
   /// (typing into Max's own window) is a plain tool refusal telling the model to focus the target app.  The app sets this;
   /// false = identical to the Python gate (parity corpus).
   bool block_ask = false;
+  /// C++-ONLY: the app's own watch_until / watch_list / watch_cancel tools (mcp__max__watch_*) only look at a window and queue the
+  /// owner's follow-up; they are ALLOW with no spoken confirmation (the follow-up itself goes through the gate when it runs).  The app
+  /// sets this; false = identical to the Python gate (parity corpus: every unknown mcp__max__ tool still asks, MCP-MAX).
+  bool allow_watch_tools = false;
 
   /// ctx.env.get(key) (exact-case lookup)
   const std::string* env_get(const std::string& key) const;

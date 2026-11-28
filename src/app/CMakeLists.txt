@@ -1,7 +1,7 @@
 # maxapp: the orchestrator (port of maxbot/app.py), GateAuthorizer, setup/unlock prompts, --check and max.exe.
 # Owned by the app agent.
 add_library(maxapp STATIC
-  commands.cpp local_intents.cpp app.cpp setup.cpp remember.cpp gate_authorizer.cpp ui_hook.cpp computer_control.cpp adapters.cpp runner.cpp checks.cpp)
+  commands.cpp local_intents.cpp app.cpp setup.cpp remember.cpp gate_authorizer.cpp ui_hook.cpp computer_control.cpp adapters.cpp runner.cpp checks.cpp watch.cpp)
 max_target(maxapp)
 target_include_directories(maxapp PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(maxapp PUBLIC maxask maxears maxtts maxbrain maxmemory maxgate maxdesktop maxbargein maxaudio maxvault maxcore)

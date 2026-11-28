@@ -76,7 +76,13 @@ class MaxApp {
   bool exit_requested() const { return exit_requested_.load(); }
 
   // One conversation: the name (and maybe the request) was heard; talk until the owner is done.
-  void converse(const std::string& first_text);
+  // `synthetic` = the request is a watch's stored follow-up, not something the owner said: it goes straight to the model (no local
+  // intent), the rest of the conversation (follow-up window, interruptions) is the normal one.
+  void converse(const std::string& first_text, bool synthetic = false);
+
+  /// Any thread (a watch ended): say `line`, then (when `then` is not empty) run `then` as a normal turn, no wake word needed.  If a
+  /// conversation is going on, it runs right after it; otherwise at once (the ears are woken like the push-to-talk hotkey does).
+  void post_announcement(const std::string& line, const std::string& then);
   /// Send `text` to the brain and speak the reply sentence by sentence.  An Interruption if the owner talked over Max.
   /// If the owner resumes talking (no wake word) before Max starts to answer or an action runs, the turn is cancelled like a
   /// speculative one and a new turn starts on the first part joined with what they added.
@@ -110,6 +116,12 @@ class MaxApp {
   /// utterance); if nothing follows, the same short acknowledgement as for a call from idle.
   std::optional<std::string> after_bare_name();
   void local(const std::string& action);
+  struct Announcement {
+    std::string line, then;
+  };
+  std::optional<Announcement> take_announcement();
+  bool announcement_pending();
+  void run_announcement(const Announcement& a);
   /// A request that needs no model (the time, opening a well-known app, the volume ...): handled here, through the risk gate for
   /// actions.  False = not one (or the action failed): the model gets the request.  `outcome` = the owner talked over the reply.
   bool local_intent_turn(const std::string& text, std::optional<Interruption>& outcome);
@@ -185,6 +197,8 @@ class MaxApp {
   std::string local_context_;    // what local intents did since the model last ran (prefixed to its next prompt, then cleared)
   std::mutex ack_mu_;
   std::thread ack_thread_;
+  std::mutex ann_mu_;
+  std::deque<Announcement> announcements_;  // watches that ended while Max was busy (guarded by ann_mu_)
 };
 
 }  // namespace max::app

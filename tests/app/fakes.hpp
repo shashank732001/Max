@@ -138,6 +138,13 @@ struct FakeEars final : IEars {
     std::lock_guard lk(mu);
     events.push_back(e);
   }
+  void request_listen() override {  // like the hotkey: the wake wait returns ""
+    {
+      std::lock_guard lk(mu);
+      wakes.push_back("");
+    }
+    cv.notify_all();
+  }
   std::string wait_for_wake() override {
     std::unique_lock lk(mu);
     cv.wait(lk, [&] { return !wakes.empty() || closed.load(); });

@@ -11,6 +11,7 @@
 #include "app/computer_control.hpp"
 #include "app/gate_authorizer.hpp"
 #include "app/setup.hpp"
+#include "app/watch.hpp"
 #include "app/wiring.hpp"
 #include "ask/endpoint.hpp"
 #include "audio/duck.hpp"
@@ -285,6 +286,14 @@ int AppRunner::run() {
   auto brain_obj = std::make_shared<brain::Brain>(bc, wiring.authorizer, registry, [m = memory.get()] { return m->context(); });
   auto brain_adapter = std::make_shared<BrainAdapter>(brain_obj);
   if (opts_.timing_report) brain_obj->set_turn_report([&io](const std::string& s) { io.tell(s); });
+  // Watch mode: a poll thread looks at the watched window; when it ends the app loop is handed the stored follow-up.
+  std::shared_ptr<WatchManager> watcher;
+  if (wiring.computer_control) {
+    watcher = make_win32_watch_manager([&app_ref](const WatchFire& f) {
+      if (MaxApp* a = app_ref.load()) a->post_announcement(f.line, f.then);
+    });
+    register_watch_tools(*registry, watcher);
+  }
   if (!wiring.computer_control) io.tell(kComputerControlDisabledLine);
   log_info("app", "computer control: {}", wiring.computer_control ? "enabled (gate approved)" : "disabled in this build");
 
@@ -363,6 +372,7 @@ int AppRunner::run() {
     if (stop_) app.request_stop();
   }
   app.run();
+  if (watcher) watcher->stop();
   wake_log("listen", "listening stopped: Max's run ended");
   {
     std::lock_guard lk(mu_);

@@ -81,6 +81,7 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   c.deny_data_reach = true;  // wildcards / recursive Grep+Glob that reach audit.log, ask.token, unlock.dpapi, ... are refused like the literal path (C++ only)
   // [gate] block_mode: "ask" (default; anything but "deny") turns former DENY verdicts into a spoken REPEAT confirmation, except
   // Max's secret material and credential extraction; "deny" restores the hard refusals.
+  c.allow_watch_tools = true;  // watch_until / watch_list / watch_cancel only look at a window and store the follow-up (C++ only)
   c.block_ask = !(g.contains("block_mode") && g["block_mode"].is_string() && g["block_mode"].get<std::string>() == "deny");
   c.allow_security_changes = g.contains("allow_security_changes") && g["allow_security_changes"].is_boolean() &&
                              g["allow_security_changes"].get<bool>();

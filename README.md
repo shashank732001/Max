@@ -18,6 +18,10 @@ memory footprint.
   Windows (SAPI) voice. Streaming playback, chimes, and "talk over Max" (barge-in) with echo-aware detection.
 - **Acts on your computer.** Built-in Claude tools (shell, files, web) plus desktop tools (windows, UI automation,
   screenshots, keyboard and mouse), every call passing through the risk gate.
+- **Watches for you.** "Once Claude finishes, open the preview", "let me know when the build is done": Max (the model decides
+  from the wording, not a keyword) starts a background watch on that window with `watch_until`, says one short line, keeps
+  listening for his name, and when the session ends he says so and does your follow-up by himself, through the normal risk gate.
+  Details below.
 - **Encrypted memory.** Facts, a rolling week of activity and secrets are stored in an encrypted vault.
 - **A window.** `MaxApp.exe` shows the state (idle, listening, thinking, speaking, confirming), a tray icon, settings,
   the passphrase prompt and start-with-Windows. `max.exe` is the same assistant in a console.
@@ -122,6 +126,18 @@ that folder). Every key is optional; `config.example.toml` lists them with their
 - `[gate] profile` (`relaxed` or `strict`), `allow_security_changes`, `extra_confirm_tools`.
 - `[audio] echo_cancel` (`auto`, `system`, `gate`, `off`), `echo_margin_db`: keeps Max's own voice out of the microphone. `auto` uses Windows' echo canceller only when Windows accepts the speakers as its reference (otherwise it would only colour your voice); else the plain microphone plus a loopback gate on the speaker output.
 - `[audio] echo_aec` (default `true`): while Max speaks, an adaptive echo canceller (`src\ears\aec.*`: GCC-PHAT delay search plus a 256 ms partitioned frequency-domain NLMS filter that freezes during double talk) uses the speaker loopback as reference and subtracts his voice from the microphone; `src\ears\near_end.*` then decides on what is left whether you are talking (energy above Max's own leftover echo per band, plus the VAD). This is what lets you interrupt when the laptop speakers are as loud as you. `false` = the older level detector.
+- Watch mode (`srcpp\watch.*`; tools `watch_until`, `watch_list`, `watch_cancel`; no config keys). A watch names a window (title or program
+  substring), a condition (`finished` default, `text_appears`, `text_gone`), the owner's follow-up in his words (`then`, empty = just tell him),
+  a spoken line and a timeout (default 120 min, at most 5 watches). One poll thread looks at the window every ~2 s with UI Automation; no model
+  call happens while waiting. `finished`: the Claude desktop app shows a live-region text "Claude is responding" and a group "Currently streaming
+  message" (outside its sidebar) while it works; Claude Code in a console or terminal shows "esc to interrupt" in its footer (read from the
+  terminal's UIA Text pattern; "esc to cancel" in a permission dialog counts as busy too). The marker must stay gone for 3 s. Any other window:
+  its text stopped changing for 8 s after it had changed. If nothing was ever busy or changing, after 20 s Max says it already looked finished. A
+  closed window counts as finished and Max says so; a timeout speaks "I stopped watching Claude after 2 hours; it never finished." and runs
+  nothing. When a watch ends Max wakes without the wake word (like Ctrl+Alt+M), says the line, then runs `then` as a normal turn (risk gate and
+  confirmations as always); during a conversation it waits for it to end. The follow-up is only the text stored when the watch was started: text
+  read from the window is never passed on. Watches live in memory and do not survive a Max restart. `--check` has a "watch mode" row. Tests:
+  `testspp	est_watch.cpp`.
 - `[audio] duck_media` (default `true`), `duck_level` (default `0.15`), `duck_min_level` (default `0.02`): media ducking (`src\audio\duck.*`). From the moment Max is called (wake word, Ctrl+Alt+M, a follow-up) until he is idle again (follow-up window included; a 60 s safety cap counts from the last state change), every other program's Core Audio session that is playing louder than `duck_min_level` (meter peak) is faded in 150 ms to `duck_level` (15 %, about -16 dB) of its current volume, so you can be heard over a YouTube video at full volume; afterwards each goes back to exactly what it was. Only per-app mixer volumes are changed (never the master volume, Max's own voice, or system sounds); a session whose volume you or the app changed meanwhile is left alone, and a session that vanished and came back at the ducked volume is put right. Master volume commands ("volume down", "mute", `desktop_set_volume`) are a different knob and are never undone by the restore; pausing with a media key still restores the volume. The ducked sessions are noted in `data\duck_state.tsv` while ducking, so if Max is killed meanwhile the next start puts them back. Max restores on shutdown, Ctrl+C and console close. `--check` shows "media ducking: on (other apps to 15% while Max listens)". `duck_media = false` turns it off. Manual check: `max_duck_probe duck 3 PID`. Tests: `tests\app\test_duck.cpp`.
 - `[barge_in] plain_min_speech_ms` (default 192): how long you must talk before Max stops when the microphone has no echo canceller in front of the level detector (injected WAV input, headphones, `echo_aec = false`); a short "Stop." is about 300 ms long. `min_speech_ms` (300) still applies beside the echo canceller.
 - `[barge_in] aec_margin_db` (default 4, presets low 6 / high 2.5) and `aec_min_ms` (default 192, presets 256 / 160): sensitivity of that detector. It never switches barge-in off for the session; the older keys apply to the level detector only.

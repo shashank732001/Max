@@ -204,3 +204,9 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
     **Spoken summary of a delete through a variable** (`PolicyContext::extra_delete_shapes`): `Remove-Item $d\notes.txt` used to read "delete files I
     can't see listed, plus 1 more step"; it now reads "delete files at a path I can't check, $d\notes.txt, plus 1 more step". The Python text stays
     when the flag is off (the corpus compares it).
+13. **Watch tools** (`PolicyContext::allow_watch_tools`, default false in the library; `make_policy_context` sets it). `mcp__max__watch_until`,
+    `watch_list` and `watch_cancel` only look at a window with UI Automation and store the owner's follow-up text; they act on nothing, so they are
+    ALLOW in both profiles with no spoken confirmation (strict used to ask `MCP-MAX` for any unknown `max` tool; the parity corpus has no such row and
+    runs with the flag off, 0 mismatches). When a watch ends, the stored follow-up runs as an ordinary model turn: every tool call in it goes through
+    the same authorizer, grants and confirmations as if the owner had just spoken it. Text read from the watched window is only compared with the
+    owner's `text_appears` / `text_gone` string; it is never put in a prompt or in `then`. Divergence: the Python gate asks for these tools.

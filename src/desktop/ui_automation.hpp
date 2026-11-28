@@ -86,6 +86,12 @@ class UiBackend {
   virtual std::optional<UiFocus> focused() = 0;
   /// True for Max's own top-level windows and for its console window.
   virtual bool is_own_window(int64_t hwnd) = 0;
+  /// The text of the window's terminal / document control (UIA Text pattern: a console or Windows Terminal screen), "" when it has
+  /// none.  Read-only; used by the watch tools, which look at a window every couple of seconds.
+  virtual std::string text_of(int64_t hwnd) {
+    (void)hwnd;
+    return {};
+  }
 };
 
 std::shared_ptr<UiBackend> make_win32_ui_backend();

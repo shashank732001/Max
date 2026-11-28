@@ -432,6 +432,32 @@ class Win32Ui final : public UiBackend {
     }
   }
 
+  std::string text_of(int64_t hwnd) override {
+    try {
+      Uia u;
+      ComPtr<IUIAutomationElement> root;
+      if (FAILED(u.uia()->ElementFromHandle(to_hwnd(hwnd), root.GetAddressOf())) || !root) return {};
+      VariantGuard v;
+      v.v.vt = VT_BOOL;
+      v.v.boolVal = VARIANT_TRUE;
+      ComPtr<IUIAutomationCondition> has_text;
+      if (FAILED(u.uia()->CreatePropertyCondition(UIA_IsTextPatternAvailablePropertyId, v.v, has_text.GetAddressOf()))) return {};
+      ComPtr<IUIAutomationElement> el;
+      if (FAILED(root->FindFirst(TreeScope_Descendants, has_text.Get(), el.GetAddressOf())) || !el) return {};
+      ComPtr<IUIAutomationTextPattern> tp;
+      if (FAILED(el->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&tp))) || !tp) return {};
+      ComPtr<IUIAutomationTextRange> range;
+      if (FAILED(tp->get_DocumentRange(range.GetAddressOf())) || !range) return {};
+      BSTR b = nullptr;
+      std::string out;
+      if (SUCCEEDED(range->GetText(60000, &b))) out = narrow(b, SysStringLen(b));
+      SysFreeString(b);
+      return out;
+    } catch (const std::exception&) {
+      return {};
+    }
+  }
+
   bool is_own_window(int64_t hwnd) override {
     const HWND h = to_hwnd(hwnd);
     if (!h) return true;  // no window: refuse

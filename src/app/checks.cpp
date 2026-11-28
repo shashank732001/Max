@@ -14,6 +14,7 @@
 
 #include "app/build_flags.hpp"
 #include "app/gate_authorizer.hpp"
+#include "app/watch.hpp"
 #include "app/runner.hpp"
 #include "audio/duck.hpp"
 #include "audio/playback.hpp"
@@ -207,6 +208,29 @@ CheckRow check_gate(const Json& cfg, const fs::path& root) {
     return {"risk gate", false, brief(e)};
   }
 }
+
+CheckRow check_watch(const Json& cfg, const fs::path& root) {
+  try {
+    gate::PolicyContext ctx = make_policy_context(cfg, narrow(root.wstring()), narrow(brain::user_home().wstring()));
+    gate::Json facts = gate::Json::object();
+    facts["real"] = gate::Json::object();
+    facts["exists"] = gate::Json::object();
+    gate::Json in = gate::Json::object();
+    in["window"] = "Claude";
+    const gate::Verdict v = gate::assess("mcp__max__watch_until", in, ctx, &facts);
+    if (v.decision != gate::Decision::Allow) return {"watch mode", false, std::string("the gate would ask about watch_until: ") + gate::decision_name(v.decision)};
+    auto be = desktop::make_win32_backend();
+    auto look = make_win32_watch_look(desktop::make_win32_ui_backend());
+    int readable = 0, seen = 0;
+    for (const auto& w : be->windows()) {
+      if (++seen > 3) break;
+      if (look(w).readable) ++readable;
+    }
+    return {"watch mode", true, std::format("watch_until / watch_list / watch_cancel allowed by the gate; UI Automation read {} of {} sampled windows", readable, std::min(seen, 3))};
+  } catch (const std::exception& e) {
+    return {"watch mode", false, brief(e)};
+  }
+}
 }  // namespace
 
 std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>& over) {
@@ -259,6 +283,7 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
       rows.push_back({"models", true, std::format("fixed: {}; effort {}; memory compaction on {}", bc.model, bc.effort.empty() ? "default" : bc.effort, bc.cheap_model)});
   }
   rows.push_back(check_gate(cfg, root));
+  rows.push_back(check_watch(cfg, root));
   {
     const Json g = section(cfg, "gate");
     gate::PolicyContext c = make_policy_context(cfg, narrow(root.wstring()), {});

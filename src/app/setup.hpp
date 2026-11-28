@@ -34,6 +34,7 @@ struct StartupAbort : std::runtime_error {
 extern const char* const kPassphraseAdvice;
 extern const char* const kDpapiWarning;
 extern const char* const kPinAdvice;
+extern const char* const kRecoveryWarning;
 
 /// One plain line for a vault failure (no paths, no secrets).
 std::string vault_message(const std::exception& e);

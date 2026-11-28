@@ -142,7 +142,7 @@ static std::vector<Hit> glob_hits(const Json& inp, const PolicyContext& ctx, con
     if (k != "path") {
       std::string low = py::lower(s);
       for (const char* bad : kGlobBad)
-        if (low.find(bad) != std::string::npos || (r.deny_data_reach && (low.find("unlock.dpapi") != std::string::npos || low.find("ask.token") != std::string::npos))) { hits.push_back(one(DENY, "GLOB-SECRET", "search for credential or Max memory files")[0]); break; }
+        if (low.find(bad) != std::string::npos || (r.deny_data_reach && (low.find("unlock.dpapi") != std::string::npos || low.find("ask.token") != std::string::npos || low.find("recovery.key") != std::string::npos))) { hits.push_back(one(DENY, "GLOB-SECRET", "search for credential or Max memory files")[0]); break; }
     }
     if (k == "path" || pathlike.search(s)) {
       std::vector<std::string> cwd = {ctx.cwd};

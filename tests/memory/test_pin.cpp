@@ -103,6 +103,36 @@ TEST_CASE("memory: personal statements are picked out of what the owner said") {
   CHECK(personal_facts("open notepad").empty());
 }
 
+TEST_CASE("memory: credentials and usable numbers the owner says are never kept by the safety net") {
+  for (const char* said : {"My email password is hunter2", "Remember that my PIN is 4821", "remember the door code is 4821",
+                           "My laptop login is sam and the password is tulip", "Remember my card number is 4111 1111 1111 1111",
+                           "Note that my bank account number is 12345678", "My phone number is 0612 345 678",
+                           "Remember that the alarm combination is 12 34 56", "remember my api key is abc", "I always use 7391 for my bike lock",
+                           "Remember my secret answer is Rex"}) {
+    CAPTURE(said);
+    CHECK(personal_facts(said).empty());
+  }
+  // ordinary facts with small numbers or a year still count
+  CHECK(personal_facts("I'm 34 years old").size() == 1);
+  CHECK(personal_facts("I was born in 1990 in Oslo").size() == 1);
+  CHECK(personal_facts("My name is Sam. My PIN is 4821. I like jazz").size() == 2);
+}
+
+TEST_CASE("pin: the recovery passphrase must be long (it has no Windows binding and can be guessed offline)") {
+  CHECK(check_recovery_passphrase(kRecovery).empty());
+  for (const char* weak : {"Summer2024!x", "0612345678912345678", "correcthorse", "aaaaaaaaaaaaaaaaaaaa", "abababababababababab"}) {
+    CAPTURE(weak);
+    CHECK_FALSE(check_recovery_passphrase(weak).empty());
+  }
+  clear_registered_secrets();
+  TempDir td;
+  Memory m(td.path, pin_options());
+  m.create(kPin);
+  CHECK_THROWS_AS(m.set_recovery(kPin, "Summer2024!x"), WeakPassphrase);  // passes the plain 10-character rule, not this one
+  CHECK_FALSE(m.has_recovery());
+  clear_registered_secrets();
+}
+
 TEST_CASE("memory: the vault is compressed before it is encrypted") {
   clear_registered_secrets();
   TempDir td;

@@ -341,7 +341,7 @@ TEST_CASE("audit.log and max.log: readable in the Python gate (P-AUDIT), unreada
   auto rd = [](const std::string& p) { return Json::object({{"file_path", p}}); };
   CHECK(assess("Read", rd(d + "audit.log"), ctx).decision == Decision::Allow);  // parity with the reference
   ctx.deny_audit_read = true;
-  for (const char* f : {"audit.log", "audit.log.1", "max.log", "ask.token", "unlock.dpapi", "vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail"}) {
+  for (const char* f : {"audit.log", "audit.log.1", "max.log", "ask.token", "unlock.dpapi", "recovery.key", "vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail"}) {
     CAPTURE(f);
     CHECK(assess("Read", rd(d + f), ctx).decision == Decision::Deny);
     CHECK(assess("Edit", Json::object({{"file_path", d + f}, {"old_string", "a"}, {"new_string", "b"}}), ctx).decision == Decision::Deny);
@@ -386,13 +386,15 @@ TEST_CASE("data folder reach: wildcards and recursive Grep/Glob that can name Ma
   for (const char* c : {R"(Get-Content C:\Users\u\max\d*\unlock.dpapi)", R"(Get-Content C:\Users\u\max\dat?\ask.token)",
                         R"(Get-Content C:\Users\u\max\*\audit.log)", R"(type C:\Users\u\max\d*\ask.token)", "cat /c/Users/u/max/d*/ask.token",
                         "cat /c/Users/u/max/da*/unlock.dpapi", R"(Get-Content C:\Users\u\max\data\unlock.d*)",
-                        R"(Get-Content C:\Users\u\max\data\ask.tok*)", R"(Get-Content C:\Users\u\max\data\*.log)"}) {
+                        R"(Get-Content C:\Users\u\max\data\ask.tok*)", R"(Get-Content C:\Users\u\max\data\*.log)",
+                        R"(Get-Content C:\Users\u\max\d*\recovery.key)", R"(Copy-Item C:\Users\u\max\data\recov* x.bin)"}) {
     CAPTURE(c);
     CHECK(shell_tier(c, ctx) == deny);
     CHECK(shell_tier(c, ctx, "Bash") == deny);
   }
   CHECK(shell_tier(R"(Get-Content C:\Users\u\max\d*\unlock.dpapi)", off) == allow);  // flag off = the Python gate
   CHECK(shell_tier(R"(Get-Content C:\Users\u\sandbox\d*\notes.txt)", ctx) < deny);  // another folder, ordinary name: not denied
+  CHECK(static_cast<int>(assess("Glob", Json::object({{"pattern", "**/recovery.key"}}), ctx).decision) == deny);  // the unbound recovery wrapping
   auto grep = [&](const std::string& path, const std::string& glob, const PolicyContext& c) {
     Json in = Json::object({{"pattern", "x"}, {"path", path}});
     if (!glob.empty()) in["glob"] = glob;

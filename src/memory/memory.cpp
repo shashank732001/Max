@@ -219,6 +219,21 @@ std::vector<std::pair<std::string, std::string>> personal_facts(std::string_view
        "preference", false},
       {rx(R"(\bi (?:always|usually|never|normally|typically|often)\b)"), "schedule", false},
   };
+  // Never kept on its own: anything that reads like a credential or a number someone could use (passwords, PINs, door codes,
+  // card / account / phone numbers).  Years (19xx, 20xx) and small numbers ("I'm 34") are fine.
+  static const std::regex credential = rx(
+      R"(\b(?:passwords?|passwd|pwd|passphrases?|pass ?codes?|pins?|cvv|cvc|ssn|social security|iban|routing number|account (?:number|no)|card (?:number|no)|credit card|debit card|api key|secret|tokens?|log ?in|username|user name|one.time)\b)");
+  static const std::regex weak_word = rx(R"(\b(?:codes?|combination|key)\b)");
+  static const std::regex long_number = rx(R"(\d{4,})");
+  static const std::regex year = rx(R"((?:19|20)\d\d)");
+  auto sensitive = [&](const std::string& t) {
+    if (std::regex_search(t, credential)) return true;
+    const auto digits = std::count_if(t.begin(), t.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+    if (digits >= 6 || (digits > 0 && std::regex_search(t, weak_word))) return true;
+    for (std::sregex_iterator it(t.begin(), t.end(), long_number), end; it != end; ++it)
+      if (!std::regex_match(it->str(), year)) return true;
+    return false;
+  };
   std::string s(utterance);
   for (size_t p; (p = s.find("\xE2\x80\x99")) != std::string::npos;) s.replace(p, 3, "'");
   std::vector<std::pair<std::string, std::string>> out;
@@ -228,7 +243,7 @@ std::vector<std::pair<std::string, std::string>> personal_facts(std::string_view
     const bool question = e != std::string::npos && s[e] == '?';
     std::string sentence = pytext::collapse(s.substr(i, e == std::string::npos ? std::string::npos : e - i));
     i = e == std::string::npos ? s.size() : e + 1;
-    if (question || sentence.size() < 8 || sentence.size() > 200) continue;
+    if (question || sentence.size() < 8 || sentence.size() > 200 || sensitive(sentence)) continue;
     for (const Rule& r : rules) {
       std::smatch m;
       if (!std::regex_search(sentence, m, r.re)) continue;

@@ -326,6 +326,31 @@ TEST_CASE("setup: --set-pin switches a passphrase vault to a PIN and keeps the m
   CHECK(m.facts().at(0).text == "likes jazz");
 }
 
+TEST_CASE("setup: --set-pin drops a remembered old passphrase when remembering is off, and refuses a short recovery passphrase") {
+  maxtest::TempDir t;
+  MemoryOptions mo = fast_options();
+  mo.vault.use_dpapi = true;
+  {
+    Memory m(t.path, mo);
+    m.create(kGood);
+    m.lock();
+  }
+  REQUIRE(save_passphrase(t.path, kGood));  // remembered earlier, then remember_passphrase = false
+  RememberOptions off;
+  off.enabled = false;
+  off.data_dir = t.path;
+  const char* kRec = "orange harbor violin quartz 77";
+  Memory m(t.path, mo);
+  Scripted io;
+  io.secrets = {"4821", "4821", kGood, "Summer2024!x", kRec, kRec};
+  CHECK(change_passphrase(m, io, 3, off, true));
+  CHECK_FALSE(std::filesystem::exists(t.path / "unlock.dpapi"));
+  CHECK(io.said(kRecoveryWarning));
+  CHECK(io.said("at least 16 characters"));
+  CHECK(io.said("Recovery passphrase saved."));
+  CHECK(m.has_recovery());
+}
+
 TEST_CASE("memory adapter: keeps what the owner says about themselves unless the model already saved something this turn") {
   maxtest::TempDir t;
   Memory m(t.path, fast_options());

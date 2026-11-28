@@ -29,6 +29,9 @@ const char* const kPassphraseAdvice =
 const char* const kPinAdvice =
     "Or use a PIN of 4 to 8 digits instead of a passphrase. A PIN works because it is tied to this Windows account: a copied "
     "memory file cannot be opened without this Windows login AND the PIN. Wrong PINs are slowed down more and more.";
+const char* const kRecoveryWarning =
+    "The recovery passphrase is NOT tied to Windows: anyone who copies the data folder can try to guess it offline, so the memory "
+    "is only as safe as this passphrase. Use four or more random words (at least 16 characters).";
 const char* const kDpapiWarning =
     "Max's memory is bound to this Windows account: it can only be opened on this PC with this Windows login. "
     "If you reset (not change) your Windows password, move to another PC or reinstall Windows, the memory "
@@ -108,15 +111,16 @@ void offer_recovery(Memory& memory, Prompts& io, const std::string& pin) {
   if (!is_pin(pin) || memory.has_recovery()) return;
   io.tell("Optional: a recovery passphrase opens your memory even without this Windows account (after a reinstall or on another PC). "
           "Without one, a lost Windows login means the memory is gone. Keep it somewhere safe.");
+  io.tell(kRecoveryWarning);
   for (;;) {
     Secret rec(io.ask_secret("Recovery passphrase (Enter to skip): "));
     if (rec.v.empty()) {
       io.tell("No recovery passphrase. Your memory is tied to this Windows account.");
       return;
     }
-    const std::string problem = validate_passphrase(rec.v, false);
-    if (!problem.empty()) {
-      io.tell(problem);
+    const std::vector<std::string> problems = check_recovery_passphrase(rec.v);
+    if (!problems.empty()) {
+      io.tell(join_reasons(WeakPassphrase(problems)));
       continue;
     }
     Secret again(io.ask_secret("Repeat recovery passphrase: "));
@@ -232,6 +236,8 @@ bool change_passphrase(Memory& memory, Prompts& io, int attempts, const Remember
       return false;
     }
     io.tell(pin ? "PIN set. Your memory is unchanged." : "Passphrase changed. Your memory is unchanged.");
+    // A remembered copy of the OLD secret must not outlive it: it is replaced below, or removed when remembering is off.
+    if (!remember.enabled && !remember.data_dir.empty()) forget_passphrase(remember.data_dir);
     remember_after_unlock(fresh.v, io, remember);
     offer_recovery(memory, io, fresh.v);
     return true;

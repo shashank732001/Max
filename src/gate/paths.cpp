@@ -291,7 +291,7 @@ const Regex& vault_suffix() {
 
 // C++ only (deny_data_reach): the data-folder files that are not vault names, wherever they are.
 const Regex& vault_suffix_more() {
-  static const Regex& r = Regex::get(R"(\\(?:ask\.token|unlock\.dpapi)(?:[.-][^\\]*)?$)");
+  static const Regex& r = Regex::get(R"(\\(?:ask\.token|unlock\.dpapi|recovery\.key)(?:[.-][^\\]*)?$)");
   return r;
 }
 
@@ -391,7 +391,7 @@ const std::vector<std::string>& wild_reps(const Roots& r) {
   for (const std::string& sr : r.self_roots)  // C++ only
     for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", ".lock"}) v.push_back(sr + "\\data\\" + nm);
   if (r.deny_data_reach) {  // C++ only: the other files of the data folder a wildcard could name
-    for (const char* nm : {"audit.log", "ask.token", "unlock.dpapi"}) {
+    for (const char* nm : {"audit.log", "ask.token", "unlock.dpapi", "recovery.key"}) {
       v.push_back(d + "\\" + nm);
       for (const std::string& sr : r.self_roots) v.push_back(sr + "\\data\\" + nm);
     }
@@ -411,7 +411,7 @@ std::vector<std::string> data_file_reps(const Roots& r) {
   std::vector<std::string> dirs = {r.data};
   for (const std::string& sr : r.self_roots) dirs.push_back(sr + "\\data");
   for (const std::string& d : dirs)
-    for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", "audit.log", "ask.token", "unlock.dpapi"})
+    for (const char* nm : {"vault.key", "core.mem", "week.mem", "secrets.mem", "unlock.fail", "max.log", "audit.log", "ask.token", "unlock.dpapi", "recovery.key"})
       out.push_back(d + "\\" + nm);
   return out;
 }

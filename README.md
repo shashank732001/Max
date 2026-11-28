@@ -287,12 +287,14 @@ without both your Windows login and the PIN, and wrong PINs are slowed down on d
 and Max gives up for the session after six). Trade-off: a PIN vault is tied to this Windows account. After a Windows reinstall,
 a new account or a PC move the memory cannot be opened, unless you also set the optional recovery passphrase that setup
 offers (stored as `recovery.key`, a second wrapping of the same data key without the Windows binding; keep it somewhere safe).
+With a recovery passphrase a copied `data\` folder is only as strong as that passphrase (it can be guessed offline), so Max
+requires at least 16 characters: use four or more random words.
 Type the recovery passphrase at the PIN prompt on the new account, then run `max.exe --set-pin` to bind a new PIN there.
 Passphrase vaults keep working unchanged, and a Python Max can still open the vault files.
 
 **What Max remembers.** The model saves facts about you with its `remember` tool, and as a safety net Max also keeps clear
 personal statements ("my name is ...", "I like ...", "I live in ...", "remember that ...") that the model did not save
-itself. Say "forget <fact>" to drop one, or "forget everything about me" (Max asks you to confirm first). Facts and the
+itself; it never keeps a sentence that mentions a password, PIN, code or card/account number, or holds a long number. Say "forget <fact>" to drop one, or "forget everything about me" (Max asks you to confirm first). Facts and the
 recent-days notes are deflated before they are encrypted, so the vault stays a few kilobytes.
 
 **Clearing caches.** `max.exe --clear-cache` (or "clear your cache", which asks first) deletes the cached stock voice phrases in

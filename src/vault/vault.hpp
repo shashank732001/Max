@@ -82,6 +82,8 @@ std::vector<std::string> check_passphrase(std::string_view passphrase_utf8, bool
 /// Policy for what create()/change_passphrase() accept: a 4-8 digit PIN (only with the Windows binding) or a passphrase.
 bool is_pin(std::string_view s);
 std::vector<std::string> check_credential(std::string_view secret_utf8, bool dpapi);
+/// Policy for the recovery passphrase (recovery.key, no Windows binding): the passphrase rules plus 16+ characters, not digits only.
+std::vector<std::string> check_recovery_passphrase(std::string_view secret_utf8);
 
 /// Atomic file write: temp file + flush + replace (old file survives any failure).
 void atomic_write(const std::filesystem::path& path, const Bytes& data,

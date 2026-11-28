@@ -378,6 +378,7 @@ TEST_CASE("gate: hook_callback is answered through the Authorizer; DenyAll denie
   CHECK(r2.contains("permissionDecisionReason") == false);
   CHECK(r3["permissionDecision"] == "deny");
   CHECK(f.response_for("cli_1")["subtype"] == "success");
+  CHECK_FALSE(AllowList().authorize("mcp__max__forget_all", nlohmann::ordered_json::object()).allow);  // nobody to confirm with: never
 
   // DenyAll
   Fake g;

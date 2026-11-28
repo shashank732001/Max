@@ -187,6 +187,18 @@ std::vector<std::string> check_credential(std::string_view pw, bool dpapi) {
   return reasons;
 }
 
+// recovery.key has no Windows binding: a copy of the data folder can be attacked offline, so only a long passphrase will do.
+std::vector<std::string> check_recovery_passphrase(std::string_view pw) {
+  std::vector<std::string> reasons = check_passphrase(pw, false);
+  std::u32string s = to_u32(text::nfc(widen(pw)));
+  bool all_digits = !s.empty();
+  for (char32_t c : s) all_digits = all_digits && c >= U'0' && c <= U'9';
+  if (s.size() < 16 || all_digits || std::set<char32_t>(s.begin(), s.end()).size() < 8)
+    reasons.emplace_back("a recovery passphrase can be guessed offline from a copy of the data folder: use at least 16 characters, "
+                         "for example four or more random words");
+  return reasons;
+}
+
 // ------------------------------------------------------------------------------------------ files
 
 void atomic_write(const fs::path& path, const Bytes& data, const std::function<void(double)>& sleep) {
@@ -551,7 +563,7 @@ bool Vault::has_recovery() const {
 
 void Vault::set_recovery(std::string_view secret, std::string_view recovery) {
   if (!exists()) throw VaultMissing(narrow(key_path().wstring()));
-  auto reasons = check_passphrase(recovery, false);
+  auto reasons = check_recovery_passphrase(recovery);
   if (!reasons.empty()) throw WeakPassphrase(reasons);
   bool held_before = instance_->held();
   instance_->acquire();

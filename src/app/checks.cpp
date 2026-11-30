@@ -14,6 +14,7 @@
 
 #include "app/build_flags.hpp"
 #include "app/gate_authorizer.hpp"
+#include "app/screen_share.hpp"
 #include "app/watch.hpp"
 #include "app/runner.hpp"
 #include "audio/duck.hpp"
@@ -231,6 +232,12 @@ CheckRow check_watch(const Json& cfg, const fs::path& root) {
     return {"watch mode", false, brief(e)};
   }
 }
+
+CheckRow check_screen_share(const Json& cfg) {
+  const ScreenShareOpts o = screen_share_opts(cfg);
+  if (screen_share_pipe_exists(o)) return {"screen share", true, "Triton pipe found"};
+  return {"screen share", true, std::string("Triton pipe not running") + (o.exe.empty() ? " (no exe: set [triton] screen_share_exe)" : " (Max starts it when asked)")};
+}
 }  // namespace
 
 std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>& over) {
@@ -284,6 +291,7 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   }
   rows.push_back(check_gate(cfg, root));
   rows.push_back(check_watch(cfg, root));
+  rows.push_back(check_screen_share(cfg));
   {
     const Json g = section(cfg, "gate");
     gate::PolicyContext c = make_policy_context(cfg, narrow(root.wstring()), {});

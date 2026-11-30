@@ -218,6 +218,11 @@ lan_allow = []                     # IPv4 addresses / CIDRs allowed to connect, 
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs
 
+[triton]
+# screen_share_exe = "C:\\Users\\you\\playground\\TritonBundle\\Triton Screen Share\\dist\\TritonScreenShare\\TritonScreenShare.exe"   # default: that path under your user folder, if it exists.
+#                              # The screen_share tool ("share my screen to the TV", "stop sharing") talks to this app through its control pipe; if the pipe isn't there Max starts
+#                              # the exe with --background and waits up to 10 s for it.  Defaults live in code, not in config_defaults()
+
 [ui]
 orb_position = "bottom"   # window app (MaxApp.exe): where the conversation orb slides in, "bottom" (above the taskbar) or "top".
                            # The orb is click-through; the main window opens only from the tray icon

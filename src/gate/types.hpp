@@ -59,6 +59,10 @@ struct PolicyContext {
   /// owner's follow-up; they are ALLOW with no spoken confirmation (the follow-up itself goes through the gate when it runs).  The app
   /// sets this; false = identical to the Python gate (parity corpus: every unknown mcp__max__ tool still asks, MCP-MAX).
   bool allow_watch_tools = false;
+  /// C++-ONLY: the app's own screen_share tool (mcp__max__screen_share) talks to the Triton Screen Share app on this PC, which only shares to
+  /// already-paired devices on the LAN, and the owner asks for it by voice; ALLOW with no spoken confirmation.  The app sets this;
+  /// false = identical to the Python gate (parity corpus).
+  bool allow_screen_share = false;
 
   /// ctx.env.get(key) (exact-case lookup)
   const std::string* env_get(const std::string& key) const;

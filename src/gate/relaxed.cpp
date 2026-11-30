@@ -790,6 +790,7 @@ std::vector<Hit> desktop_hits(const std::string& name, const Json& inp, const Po
   std::string low = py::lower(name);
   if (in(kSafeDesktop, low)) return {};
   if (ctx.allow_watch_tools && (low == "watch_until" || low == "watch_list" || low == "watch_cancel")) return {};
+  if (ctx.allow_screen_share && low == "screen_share") return {};
   if (low == "forget") return {mk(CONFIRM, "MCP-MAX", "forget one remembered fact")};
   if (low == "forget_all") return {mk(CONFIRM, "MCP-MAX", "erase everything Max remembers about you")};
   if (!py::starts_with(low, "desktop_")) return {};

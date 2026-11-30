@@ -10,6 +10,7 @@
 #include "app/adapters.hpp"
 #include "app/computer_control.hpp"
 #include "app/gate_authorizer.hpp"
+#include "app/screen_share.hpp"
 #include "app/setup.hpp"
 #include "app/watch.hpp"
 #include "app/wiring.hpp"
@@ -293,6 +294,7 @@ int AppRunner::run() {
       if (MaxApp* a = app_ref.load()) a->post_announcement(f.line, f.then);
     });
     register_watch_tools(*registry, watcher);
+    register_screen_share_tool(*registry, screen_share_opts(cfg_));
   }
   if (!wiring.computer_control) io.tell(kComputerControlDisabledLine);
   log_info("app", "computer control: {}", wiring.computer_control ? "enabled (gate approved)" : "disabled in this build");

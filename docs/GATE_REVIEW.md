@@ -210,3 +210,8 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
     runs with the flag off, 0 mismatches). When a watch ends, the stored follow-up runs as an ordinary model turn: every tool call in it goes through
     the same authorizer, grants and confirmations as if the owner had just spoken it. Text read from the watched window is only compared with the
     owner's `text_appears` / `text_gone` string; it is never put in a prompt or in `then`. Divergence: the Python gate asks for these tools.
+14. **Screen share tool** (`PolicyContext::allow_screen_share`, default false in the library; `make_policy_context` sets it). `mcp__max__screen_share`
+    only writes one line to the Triton Screen Share app's control pipe (`\\.\pipe\TritonScreenShare`, this user only) on this laptop and, if the
+    app is not running, starts it with `--background`. The app shares only to devices already paired on the LAN and the owner asks for it by voice, so
+    it is ALLOW with no spoken confirmation in both profiles (strict used to ask `MCP-MAX`; the parity corpus has no such row and runs with the flag
+    off, 0 mismatches). Divergence: the Python gate asks for this tool.

@@ -232,6 +232,8 @@ class Ears final : public IEars {
   // diagnostics (listening thread only)
   uint64_t seen_discards_ = 0, suppressed_lines_ = 0;
   double last_discard_log_ = 0, last_unopened_check_ = 0, win_start_ = 0, win_decode_s_ = 0, last_near_miss_ = 0;
+  double last_near_miss_score_ = 0, repeat_media_min_score_ = wake::kDefaultRepeatMediaMinScore;  // [wake] repeat_media_min_score
+  bool last_near_miss_kws_ = false;
   std::atomic<bool> listen_requested_{false};
   size_t win_decodes_ = 0;
   double complete_silence_ms_ = 300.0;                   // [wake] complete_silence_ms; 0 = off

@@ -45,7 +45,8 @@ struct KwsPolicy {
   bool corroborate = true;                  // [wake] kws_mode = "corroborated" (default) | "direct" (a hit alone wakes)
   double short_ms = kDefaultKwsShortMs;     // a bare "MAX" in a burst up to this long ...
   int short_words = kDefaultKwsShortWords;  // ... of at most this many words is the owner calling
-  double near_miss_score = 40.0;            // transcript wake score that counts as a near miss
+  bool media_relax = true;                  // [wake] kws_media_relax: while speakers play, an empty / non-sentence transcript lets the hit alone wake (kill switch)
+  double near_miss_score = 55.0;            // [wake] kws_near_miss_score: transcript wake score that counts as a near miss (a plain word scores 50-60)
   double bare_max_offset_s = 1.5;           // a bare "MAX" later than this into the burst is left to the transcript matcher
   std::vector<std::string> confusion = kDefaultKwsConfusion;  // what the transcriber writes for a spoken "Max" (and is no real word on its own)
   std::vector<std::string> real_words = kDefaultKwsRealWords;  // words the spotter confuses with "Max" but that are real: no wake on a near miss
@@ -59,8 +60,17 @@ struct KwsDecision {
 };
 
 /// hit: the best hit of the burst.  transcript: what Moonshine wrote for it; speech_s: seconds of speech in the burst;
-/// best_score: the transcript matcher's best wake score (0-100).
-KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string& transcript, double speech_s, double best_score);
+/// best_score: the transcript matcher's best wake score (0-100).  media: speakers are playing (the burst is an arbitrary 3-4 s chunk).
+KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string& transcript, double speech_s, double best_score, bool media = false);
+
+/// "Max, Max": may the second near-miss clip wake him?  While speakers play it needs the spotter to have heard MAX on one of the two clips
+/// and a closer transcript, because a TV says "Thank you." / "Oh, okay." all evening.
+inline constexpr double kDefaultRepeatMediaMinScore = 55.0;  // [wake] repeat_media_min_score
+struct RepeatCall {
+  bool media, kws_now, kws_prev;
+  double score_now, score_prev;
+};
+bool repeat_call_allowed(const RepeatCall& r, double media_min_score);
 
 /// True if the transcript puts "max" inside a phrase that is not a call ("at max volume", "Max Payne", "a max of 5").
 bool kws_rejected_phrase(const std::string& transcript);

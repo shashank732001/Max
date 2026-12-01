@@ -202,7 +202,7 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
         h.ktag = hit->keyword;
         ++s.kws_hits[hit->keyword];
         if (!m.matched) {
-          const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score);
+          const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score, s.chunk_s > 0);
           if (dec.wake) {
             h.kmatched = true;
             h.command = wake::strip_leading_words(h.text, dec.strip_words);

@@ -97,6 +97,59 @@ TEST_CASE("kws decision: a bare MAX is never a call inside a rejected phrase, or
   CHECK(wake::kws_decide(kPolicy, hit("HEY MAX"), "at max volume", 1.0, 0).wake);
 }
 
+TEST_CASE("kws decision (media): a chunk with an empty transcript is the spotter's call; a real sentence stays rejected") {
+  auto d = wake::kws_decide(kPolicy, hit("MAX", 2.6), "", 3.6, 0, true);  // 19:29:37, 4 s chunk, hit late
+  CHECK(d.wake);
+  CHECK(d.why == "media chunk, empty transcript");
+  CHECK(d.strip_words == 0);
+  d = wake::kws_decide(kPolicy, hit("MAX", 2.6), "", 3.6, 0, false);
+  CHECK_FALSE(d.wake);
+  CHECK(d.why == "bare name late in the burst");
+  CHECK(wake::kws_decide(kPolicy, hit("MAX", 0.9), "", 3.4, 0, true).wake);  // 19:35:17, was "no corroboration"
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 0.9), "", 3.4, 0, false).wake);
+  CHECK(wake::kws_decide(kPolicy, hit("MAX", 2.6), "months", 3.0, 0, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.6), "Mac", 3.0, 60, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.6), "Maximum", 3.0, 70, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 3.5), "I really think we should go now", 3.5, 10, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.0), "at max volume", 3.0, 80, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.0), "Max is a good dog", 3.0, 100, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.0), "the match was great today", 3.0, 55, true).wake);
+  wake::KwsPolicy off;
+  off.media_relax = false;  // the kill switch restores the old result
+  CHECK_FALSE(wake::kws_decide(off, hit("MAX", 2.6), "", 3.6, 0, true).wake);
+  CHECK_FALSE(wake::kws_decide(off, hit("MAX", 0.9), "", 3.4, 0, true).wake);
+}
+
+TEST_CASE("kws decision: the near-miss clause needs a closer score and no TV word") {
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX"), "Femat", 0.5, 50).wake);
+  const auto d = wake::kws_decide(kPolicy, hit("MAX"), "Thanks", 0.5, 60);
+  CHECK_FALSE(d.wake);
+  CHECK(d.why == "real word");
+  CHECK(wake::kws_decide(kPolicy, hit("MAX"), "Mecs", 0.5, 60).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX"), "Mecs", 0.5, 54).wake);
+}
+
+TEST_CASE("repeat call: speakers playing needs the spotter on one clip and a close transcript") {
+  CHECK_FALSE(wake::repeat_call_allowed({true, false, false, 44, 62}, 55.0));  // 19:37 "Thank you." / "Oh, okay."
+  CHECK(wake::repeat_call_allowed({true, true, false, 80, 57}, 55.0));         // 11-26
+  CHECK(wake::repeat_call_allowed({true, false, true, 50, 89}, 55.0));         // 11-28
+  CHECK_FALSE(wake::repeat_call_allowed({true, true, false, 44, 46}, 55.0));
+  CHECK(wake::repeat_call_allowed({false, false, false, 46, 71}, 55.0));       // 11-30 13:15, no media: unchanged
+}
+
+TEST_CASE("kws config: the media and near-miss keys") {
+  Json cfg = config_defaults();
+  auto p = wake::KwsPolicy::from_config(cfg);
+  CHECK(p.media_relax);
+  CHECK(p.near_miss_score == 55.0);
+  cfg["wake"]["kws_media_relax"] = false;
+  cfg["wake"]["kws_near_miss_score"] = 48.0;
+  cfg["wake"]["repeat_min_score"] = 30.0;  // the repeated call's own knob, no longer the spotter's
+  p = wake::KwsPolicy::from_config(cfg);
+  CHECK_FALSE(p.media_relax);
+  CHECK(p.near_miss_score == 48.0);
+}
+
 TEST_CASE("kws decision: direct mode lets a bare MAX wake without corroboration") {
   wake::KwsPolicy p;
   p.corroborate = false;
@@ -296,6 +349,58 @@ TEST_CASE("ears + kws: a short 'Months' that the spotter heard as MAX wakes him;
   CHECK(a.error.empty());
   CHECK(*a.value == "");
   CHECK(h.kws->feeds.load() > 0);
+}
+
+TEST_CASE("ears + kws: 'Thank you.' then 'Oh, okay.' with speakers playing do not wake; without speakers a repeated call still does") {
+  {
+    Harness h;
+    wake::WakeMatcher m = wake::WakeMatcher::from_config(h.cfg);
+    // the transcripts must be near misses at all, else this test proves nothing
+    REQUIRE(m.is_short_near_miss(m.match("Thank you.", 0.2), "Thank you.", 0.2));
+    REQUIRE(m.is_short_near_miss(m.match("Oh, okay.", 0.2), "Oh, okay.", 0.2));
+    h.mic->set_media_db_for_test(-30.0);
+    h.stt->texts = {"Thank you.", "Oh, okay."};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.utterance(10, 40);
+    h.utterance(10, 40);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(a.done.load());
+    h.ears->close();
+  }
+  {
+    Harness h;
+    h.stt->texts = {"Months.", "Match."};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.utterance(10, 40);
+    h.utterance(10, 40);
+    const bool woke = wait_until([&] { return a.done.load(); });
+    h.ears->close();
+    CHECK(woke);
+    CHECK(a.error.empty());
+  }
+}
+
+TEST_CASE("ears + kws: a 4 s media chunk with a MAX hit and an empty transcript wakes; the same burst in a quiet room does not") {
+  {
+    Harness h;
+    h.mic->set_media_db_for_test(-30.0);
+    h.stt->texts = {""};
+    h.kws->arm("MAX");
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.frames(0.5f, 130);
+    REQUIRE(wait_until([&] { return a.done.load(); }));
+    CHECK(a.error.empty());
+  }
+  {
+    Harness h;
+    h.stt->texts = {""};
+    h.kws->arm("MAX");
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    h.utterance(130, 40);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(a.done.load());
+    h.ears->close();
+  }
 }
 
 TEST_CASE("ears + kws: a bare MAX hit inside 'at max volume' does not wake") {

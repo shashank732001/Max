@@ -44,6 +44,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
   }
   media_chunk_s_ = wake.value("media_chunk_s", media_chunk_s_);
   media_carry_ms_ = wake.value("media_carry_ms", media_carry_ms_);
+  repeat_media_min_score_ = wake.value("repeat_media_min_score", repeat_media_min_score_);
   {
     IdleWatchdogConfig wc;
     wc.enabled = wake.value("watchdog", wc.enabled);
@@ -137,21 +138,8 @@ std::string Ears::wait_for_wake() {
     const std::string text = transcribe_wake(*audio, st, clip);
     log_debug("ears", "wake pass heard {} characters", text.size());
     wake::WakeMatch match = matcher_.match(text, clip.speech_ms / 1000.0);
-    // "Max, Max, Max": a short clip the transcriber could not read as the name ("Match", "Months") but that sounds close to it, followed within
-    // a few seconds by another one, is a repeated call: the owner is shouting at Max.  A single near-miss never wakes him.
-    if (matcher_.is_short_near_miss(match, text, clip.speech_ms / 1000.0)) {
-      const double t = now_s();
-      if (last_near_miss_ > 0 && t - last_near_miss_ <= matcher_.repeat_window_s) {
-        match.matched = true;
-        match.remainder.clear();
-        match.words = 1;
-        match.via = "repeated call";
-        last_near_miss_ = 0;
-      } else {
-        last_near_miss_ = t;
-      }
-    }
     std::string kws_tag = "none";
+    bool kws_now = false;
     if (d_.kws) {
       // The spotter runs behind the microphone on its own thread: let it catch up, then take the hits that fall inside this burst.
       d_.kws->sync(0.3);
@@ -162,8 +150,9 @@ std::string Ears::wait_for_wake() {
       for (auto& h : hits) h.offset_s = static_cast<double>(h.end_sample - (fed - burst)) / 16000.0;
       if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
         kws_tag = hit->keyword;
+        kws_now = true;
         if (!match.matched) {
-          const wake::KwsDecision dec = wake::kws_decide(kws_policy_, *hit, text, clip.speech_ms / 1000.0, match.best_score);
+          const wake::KwsDecision dec = wake::kws_decide(kws_policy_, *hit, text, clip.speech_ms / 1000.0, match.best_score, media_mode_);
           kws_tag += dec.wake ? " (" + dec.why + ")" : " (rejected: " + dec.why + ")";
           if (dec.wake) {
             match.matched = true;
@@ -175,6 +164,24 @@ std::string Ears::wait_for_wake() {
             last_near_miss_ = 0;
           }
         }
+      }
+    }
+    // "Max, Max, Max": a short clip the transcriber could not read as the name ("Match", "Months") but that sounds close to it, followed within
+    // a few seconds by another one, is a repeated call: the owner is shouting at Max.  A single near-miss never wakes him.  While speakers play
+    // it also needs the spotter to have heard the name on one of the clips (wake::repeat_call_allowed).
+    if (!match.matched && matcher_.is_short_near_miss(match, text, clip.speech_ms / 1000.0)) {
+      const double t = now_s();
+      if (last_near_miss_ > 0 && t - last_near_miss_ <= matcher_.repeat_window_s &&
+          wake::repeat_call_allowed({media_mode_, kws_now, last_near_miss_kws_, match.best_score, last_near_miss_score_}, repeat_media_min_score_)) {
+        match.matched = true;
+        match.remainder.clear();
+        match.words = 1;
+        match.via = media_mode_ ? "repeated call, spotter-grounded" : "repeated call";
+        last_near_miss_ = 0;
+      } else {
+        last_near_miss_ = t;
+        last_near_miss_kws_ = kws_now;
+        last_near_miss_score_ = match.best_score;
       }
     }
     log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake", kws_tag);

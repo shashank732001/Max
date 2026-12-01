@@ -15,7 +15,9 @@ namespace max::wake {
 const std::vector<std::string> kDefaultKwsConfusion = {"months", "month", "match", "mats", "mets", "mass", "macs", "amex", "amx", "mex", "maths", "mags"};
 // Real words that sound near enough to "Max" for the spotter to fire: a hit on them never counts as a call on its own.
 const std::vector<std::string> kDefaultKwsRealWords = {"mac", "mark", "marks", "marked", "maximum", "maxine", "maxwell", "maxim", "matt", "mask", "mix", "makes", "facts",
-                                                       "taxes", "tax", "wax", "back", "backs", "next", "relax", "mike", "mack"};
+                                                       "taxes", "tax", "wax", "back", "backs", "next", "relax", "mike", "mack",
+                                                       // what a TV says all evening: never a one-word call
+                                                       "thanks", "thank", "you", "okay", "oh", "yeah", "yes", "well", "so", "now"};
 
 namespace {
 std::vector<std::string> words_of(const std::string& text) {
@@ -72,7 +74,8 @@ KwsPolicy KwsPolicy::from_config(const nlohmann::json& cfg) {
   auto num = [&](const char* k, double d) { return wake.contains(k) && wake[k].is_number() ? wake[k].get<double>() : d; };
   p.short_ms = num("kws_short_ms", p.short_ms);
   p.short_words = static_cast<int>(num("kws_short_words", p.short_words));
-  p.near_miss_score = num("repeat_min_score", p.near_miss_score);
+  p.near_miss_score = num("kws_near_miss_score", p.near_miss_score);
+  if (wake.contains("kws_media_relax") && wake["kws_media_relax"].is_boolean()) p.media_relax = wake["kws_media_relax"].get<bool>();
   p.bare_max_offset_s = num("kws_bare_offset_s", p.bare_max_offset_s);
   if (wake.contains("kws_real_words") && wake["kws_real_words"].is_array()) {
     p.real_words.clear();
@@ -96,7 +99,12 @@ const KwsHit* kws_best_hit(const std::vector<KwsHit>& hits) {
   return best;
 }
 
-KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string& transcript, double speech_s, double best_score) {
+bool repeat_call_allowed(const RepeatCall& r, double media_min_score) {
+  if (!r.media) return true;
+  return (r.kws_now || r.kws_prev) && std::max(r.score_now, r.score_prev) >= media_min_score;
+}
+
+KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string& transcript, double speech_s, double best_score, bool media) {
   KwsDecision d;
   const bool greeting = hit.keyword != "MAX";
   const int kw_words = greeting ? 2 : 1;
@@ -117,10 +125,8 @@ KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string&
     d.why = "rejected phrase";
     return d;
   }
-  if (hit.offset_s > p.bare_max_offset_s) {
-    d.why = "bare name late in the burst";
-    return d;
-  }
+  const bool relax = media && p.media_relax;
+  const bool late = hit.offset_s > p.bare_max_offset_s;
   const bool is_short = speech_s * 1000.0 <= p.short_ms && static_cast<int>(w.size()) <= p.short_words;
   // A transcript that says "Max" inside a sentence is the matcher's to judge ("Max is a good dog", "Max Payne"): a rejection there stands.
   bool named = false, real = false, all_confusion = !w.empty();
@@ -133,7 +139,15 @@ KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string&
     d.why = "transcript names Max in a sentence";
     return d;
   }
-  if (w.empty() && speech_s * 1000.0 <= p.short_ms) d.why = "short burst, empty transcript";
+  if (late && !relax) {
+    d.why = "bare name late in the burst";
+    return d;
+  }
+  // A media chunk (3-4 s) is never "short" and the cut is arbitrary: an empty or non-sentence transcript leaves the spotter as the evidence.
+  if (relax && w.empty()) d.why = "media chunk, empty transcript";
+  else if (relax && all_confusion) d.why = "media chunk, confusion word";
+  else if (relax && static_cast<int>(w.size()) <= p.short_words && !real && best_score >= p.near_miss_score) d.why = "media chunk, near miss";
+  else if (w.empty() && speech_s * 1000.0 <= p.short_ms) d.why = "short burst, empty transcript";
   else if (is_short && all_confusion) d.why = "short burst, confusion word";
   else if (is_short && !real && best_score >= p.near_miss_score) d.why = "short burst, near miss";
   else if (!is_short && !w.empty() && in_list(p.confusion, w.front())) d.why = "confusion word first";
@@ -143,7 +157,7 @@ KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string&
   }
   d.wake = true;
   // The keyword is the first thing said: its words lead the transcript (as "Max" or as a mishearing).
-  d.strip_words = std::min<int>(kw_words, static_cast<int>(w.size()));
+  d.strip_words = late ? 0 : std::min<int>(kw_words, static_cast<int>(w.size()));
   return d;
 }
 

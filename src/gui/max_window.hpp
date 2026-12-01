@@ -81,6 +81,7 @@ class MaxWindow {
   void paint_now();
   void update_timer();
   void apply_theme();
+  void apply_prefs();
   bool system_dark() const;
   float to_logical(int px) const { return static_cast<float>(px) * 96.0f / static_cast<float>(dpi_); }
 
@@ -100,7 +101,8 @@ class MaxWindow {
   UINT dpi_ = 96;
   bool visible_ = false;
   bool dark_ = true;
-  bool mica_ = false;
+  RenderPrefs prefs_;
+  int timer_ms_ = 0;  // the running animation timer period; 0 none
   bool tray_added_ = false;
   bool mouse_tracking_ = false;
   bool running_ = false;

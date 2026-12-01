@@ -1,5 +1,7 @@
 #include "gui/view.hpp"
 
+#include <dwrite_1.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -9,91 +11,47 @@ namespace max::gui {
 
 namespace {
 
-constexpr Rgba rgba(int r, int g, int b, float a = 1.0f) {
-  return Rgba{static_cast<float>(r) / 255.0f, static_cast<float>(g) / 255.0f, static_cast<float>(b) / 255.0f, a};
-}
-
-constexpr float kBubbleMaxW = 234.0f;   // a bubble's text wraps inside this width (card 352 - paddings)
+constexpr float kBubbleMaxW = 232.0f;   // a bubble's text wraps inside this width (card 352 - paddings, room left on the far side)
 constexpr float kSystemW = 312.0f;      // a system line's width
-constexpr float kBubblePadX = 14.0f;
-constexpr float kBubblePadY = 9.0f;
 constexpr float kGapBubble = 10.0f;
 constexpr float kGapSystem = 8.0f;
 constexpr float kTypingH = 30.0f;
 constexpr std::size_t kMaxItems = 200;
 
+Palette build_palette(bool dark, const RenderPrefs& prefs) {
+  if (prefs.high_contrast) return palette_high_contrast();
+  const Palette p = palette_for(dark, prefs);
+  return prefs.glass ? p : flatten(p);
+}
+
 }  // namespace
 
-Palette palette_for(bool dark) {
-  Palette p{};
-  if (dark) {
-    p.bg = rgba(11, 13, 23);
-    p.fg = rgba(236, 238, 244);
-    p.muted = rgba(141, 147, 163);
-    p.accent = rgba(125, 147, 255);
-    p.accent_deep = rgba(77, 98, 224);
-    p.accent_hover = rgba(99, 120, 240);
-    p.accent_press = rgba(63, 82, 200);
-    p.on_accent = rgba(255, 255, 255);
-    p.btn = rgba(42, 46, 62);
-    p.btn_hover = rgba(54, 59, 78);
-    p.btn_press = rgba(31, 34, 48);
-    p.card = rgba(255, 255, 255, 0.06f);
-    p.card_edge = rgba(255, 255, 255, 0.12f);
-    p.bubble = rgba(35, 38, 58, 0.80f);
-    p.bubble_edge = rgba(255, 255, 255, 0.16f);
-    p.user = rgba(77, 98, 224, 0.92f);
-    p.user_edge = rgba(255, 255, 255, 0.10f);
-    p.amber = rgba(255, 184, 61);
-    p.banner_bg = rgba(43, 34, 16, 0.82f);
-    p.banner_fg = rgba(255, 227, 163);
-    p.danger = rgba(255, 116, 130);
-    p.divider = rgba(255, 255, 255, 0.10f);
-    p.glow_a = rgba(59, 79, 214, 0.35f);
-    p.glow_b = rgba(122, 63, 191, 0.25f);
-    p.pop = rgba(37, 40, 56);
-    p.pop_edge = rgba(255, 255, 255, 0.14f);
-    p.track_off = rgba(70, 75, 95);
-    p.knob = rgba(255, 255, 255);
-    p.orb_rim = rgba(255, 255, 255, 0.25f);
-    p.tone[0][0] = rgba(125, 147, 255);  // accent
-    p.tone[1][0] = rgba(255, 184, 61);   // amber
-    p.tone[2][0] = rgba(118, 124, 140);  // grey
-    p.tone[3][0] = rgba(245, 92, 104);   // red
-  } else {
-    p.bg = rgba(238, 240, 247);
-    p.fg = rgba(23, 25, 35);
-    p.muted = rgba(79, 86, 105);
-    p.accent = rgba(74, 99, 240);
-    p.accent_deep = rgba(74, 99, 240);
-    p.accent_hover = rgba(91, 115, 242);
-    p.accent_press = rgba(58, 80, 214);
-    p.on_accent = rgba(255, 255, 255);
-    p.btn = rgba(220, 225, 238);
-    p.btn_hover = rgba(238, 241, 249);
-    p.btn_press = rgba(205, 212, 229);
-    p.card = rgba(255, 255, 255, 0.55f);
-    p.card_edge = rgba(255, 255, 255, 0.90f);
-    p.bubble = rgba(255, 255, 255, 0.78f);
-    p.bubble_edge = rgba(211, 216, 230, 0.90f);
-    p.user = rgba(74, 99, 240, 0.92f);
-    p.user_edge = rgba(255, 255, 255, 0.20f);
-    p.amber = rgba(138, 87, 0);
-    p.banner_bg = rgba(255, 243, 209, 0.92f);
-    p.banner_fg = rgba(90, 66, 0);
-    p.danger = rgba(211, 51, 68);
-    p.divider = rgba(0, 0, 0, 0.08f);
-    p.glow_a = rgba(183, 198, 255, 0.60f);
-    p.glow_b = rgba(255, 199, 228, 0.45f);
-    p.pop = rgba(247, 248, 252, 0.96f);
-    p.pop_edge = rgba(0, 0, 0, 0.10f);
-    p.track_off = rgba(190, 196, 212);
-    p.knob = rgba(255, 255, 255);
-    p.orb_rim = rgba(255, 255, 255, 0.70f);
-    p.tone[0][1] = rgba(74, 99, 240);
-    p.tone[1][1] = rgba(236, 152, 12);
-    p.tone[2][1] = rgba(150, 156, 170);
-    p.tone[3][1] = rgba(224, 60, 72);
+Palette palette_high_contrast() {
+  auto sys = [](int index) {
+    const DWORD c = GetSysColor(index);
+    return Rgba{static_cast<float>(GetRValue(c)) / 255.0f, static_cast<float>(GetGValue(c)) / 255.0f,
+                static_cast<float>(GetBValue(c)) / 255.0f, 1.0f};
+  };
+  Palette p = palette_for(true);
+  const Rgba bg = sys(COLOR_WINDOW), fg = sys(COLOR_WINDOWTEXT), link = sys(COLOR_HOTLIGHT), face = sys(COLOR_BTNFACE);
+  const Rgba hi = sys(COLOR_HIGHLIGHT), hi_text = sys(COLOR_HIGHLIGHTTEXT), grey = sys(COLOR_GRAYTEXT);
+  p.bg = p.scrim = p.card = p.bubble = p.pop = p.banner_bg = p.amber_fill = bg;
+  p.fg = p.muted = p.banner_fg = p.amber = p.card_edge = p.bubble_edge = p.pop_edge = p.edge_top = p.edge_bot = p.divider = fg;
+  p.danger = p.danger_fill = fg;
+  p.accent = p.focus = link;
+  p.accent_deep = p.accent_b = p.accent_hover = p.accent_press = p.user = p.user_b = hi;
+  p.on_accent = hi_text;
+  p.user_edge = fg;
+  p.btn = p.btn_hover = p.btn_press = face;
+  p.track_off = face;
+  p.knob = fg;
+  p.glow_a = p.glow_b = p.sheen = p.shadow = Rgba{0, 0, 0, 0};
+  p.orb_rim = fg;
+  for (int m = 0; m < 2; ++m) {
+    p.tone[0][m] = link;
+    p.tone[1][m] = hi;
+    p.tone[2][m] = grey;
+    p.tone[3][m] = fg;
   }
   return p;
 }
@@ -102,50 +60,76 @@ bool View::create() {
   if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                  reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()))))
     return false;
-  // Segoe UI Variable is the look; fall back to Segoe UI when this Windows does not have it.
-  std::wstring family = L"Segoe UI";
+  // Segoe UI Variable (Display / Text / Small optical sizes) is the look; fall back to Segoe UI when this Windows lacks it.
   ComPtr<IDWriteFontCollection> fonts_all;
-  if (SUCCEEDED(dwrite->GetSystemFontCollection(&fonts_all))) {
-    for (const wchar_t* candidate : {L"Segoe UI Variable", L"Segoe UI Variable Text", L"Segoe UI"}) {
-      UINT32 index = 0;
-      BOOL exists = FALSE;
-      if (SUCCEEDED(fonts_all->FindFamilyName(candidate, &index, &exists)) && exists) {
-        family = candidate;
-        break;
+  const bool have_fonts = SUCCEEDED(dwrite->GetSystemFontCollection(&fonts_all));
+  auto pick = [&](std::initializer_list<const wchar_t*> candidates) -> std::wstring {
+    if (have_fonts) {
+      for (const wchar_t* candidate : candidates) {
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(fonts_all->FindFamilyName(candidate, &index, &exists)) && exists) return candidate;
       }
     }
-  }
-  auto make = [&](float size, DWRITE_FONT_WEIGHT weight) {
+    return L"";
+  };
+  std::wstring f_text = pick({L"Segoe UI Variable Text", L"Segoe UI Variable", L"Segoe UI"});
+  if (f_text.empty()) f_text = L"Segoe UI";
+  std::wstring f_display = pick({L"Segoe UI Variable Display"});
+  if (f_display.empty()) f_display = f_text;
+  std::wstring f_small = pick({L"Segoe UI Variable Small"});
+  if (f_small.empty()) f_small = f_text;
+  const std::wstring f_icons = pick({L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
+  icon_font = !f_icons.empty();
+
+  auto make = [&](const std::wstring& family, float size, DWRITE_FONT_WEIGHT weight, bool wrap = true) {
     ComPtr<IDWriteTextFormat> f;
     if (SUCCEEDED(dwrite->CreateTextFormat(family.c_str(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                            size, L"en-us", &f)))
-      f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+      f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
     return f;
   };
-  fonts.body = make(14.0f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.small_text = make(12.5f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.hint = make(12.0f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.caption = make(11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.banner = make(14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.title = make(17.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.button = make(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+  fonts.body = make(f_text, 14.5f, DWRITE_FONT_WEIGHT_NORMAL);
+  if (fonts.body) fonts.body->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 20.0f, 16.0f);  // uniform 20 DIP lines
+  fonts.small_text = make(f_small, 12.5f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.hint = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.caption = make(f_small, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+  fonts.banner = make(f_text, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+  fonts.title = make(f_display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+  fonts.button = make(f_text, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
+  if (icon_font) fonts.icons = make(f_icons, 18.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
+  if (fonts.icons) {
+    fonts.icons->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    fonts.icons->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  } else {
+    icon_font = false;
+  }
   if (!fonts.body || !fonts.small_text || !fonts.hint || !fonts.caption || !fonts.banner || !fonts.title || !fonts.button)
     return false;
+
   // Fixed geometry (logical pixels).  The bar sits at the bottom, the orb at the top.
   start_btn = {16.0f, 488.0f, 240.0f, 46.0f};
   settings_btn = {264.0f, 488.0f, 46.0f, 46.0f};
   quit_btn = {318.0f, 488.0f, 46.0f, 46.0f};
-  popover_box = {20.0f, 278.0f, 340.0f, 188.0f};
-  toggle_btn = {292.0f, 300.0f, 44.0f, 24.0f};
-  wake_btn = {36.0f, 352.0f, 308.0f, 44.0f};
-  open_btn = {36.0f, 404.0f, 308.0f, 44.0f};
+  // The settings slide-over (at rest): 40 DIP of scrim peek on the left, everything above the bar covered.
+  popover_box = {40.0f, 0.0f, 364.0f, kPanelBottom};
+  panel_close = {324.0f, 16.0f, 36.0f, 36.0f};
+  group_a = {56.0f, 92.0f, 308.0f, 64.0f};
+  group_b = {56.0f, 196.0f, 308.0f, 112.0f};
+  toggle_btn = {300.0f, 106.0f, 48.0f, 28.0f};
+  wake_btn = {56.0f, 196.0f, 308.0f, 56.0f};
+  open_btn = {56.0f, 252.0f, 308.0f, 56.0f};
+  float w = 0, h = 0;
+  panel_title = make_layout("Settings", fonts.title.Get(), 240.0f, w, h, false);
+  panel_cap_general = make_layout("GENERAL", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
+  panel_cap_diag = make_layout("DIAGNOSTICS", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
   set_label();
   relayout();
   return true;
 }
 
 ComPtr<IDWriteTextLayout> View::make_layout(const std::string& text, IDWriteTextFormat* fmt, float max_w, float& w, float& h,
-                                            bool centred) const {
+                                            bool centred, float tracking) const {
   w = 0;
   h = 0;
   ComPtr<IDWriteTextLayout> lay;
@@ -153,6 +137,10 @@ ComPtr<IDWriteTextLayout> View::make_layout(const std::string& text, IDWriteText
   if (!fmt || FAILED(dwrite->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, max_w, 4096.0f, &lay)))
     return nullptr;
   if (centred) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  if (tracking > 0.0f) {
+    ComPtr<IDWriteTextLayout1> l1;
+    if (SUCCEEDED(lay.As(&l1))) l1->SetCharacterSpacing(0.0f, tracking, 0.0f, DWRITE_TEXT_RANGE{0, static_cast<UINT32>(wide.size())});
+  }
   DWRITE_TEXT_METRICS m{};
   if (SUCCEEDED(lay->GetMetrics(&m))) {
     w = m.width;
@@ -192,9 +180,9 @@ void View::set_banner_prompt(const std::string& prompt) {
 void View::layout_banner(const std::string& prompt) {
   constexpr float kInner = 316.0f;  // 352 - 2 * 18
   float cw = 0, ch = 0, pw = 0, ph = 0, hw = 0, hh = 0;
-  banner_caption = make_layout("MAX IS ASKING", fonts.caption.Get(), kInner, cw, ch, false);
+  banner_caption = make_layout("MAX IS ASKING", fonts.caption.Get(), kInner, cw, ch, false, 0.8f);
   banner_prompt = make_layout(prompt, fonts.banner.Get(), kInner, pw, ph, false);
-  banner_hint = make_layout("Answer out loud — there is no button for this.", fonts.hint.Get(), kInner, hw, hh, false);
+  banner_hint = make_layout("Answer out loud, there is no button for this.", fonts.hint.Get(), kInner, hw, hh, false);
   const float top = kCardTop;
   banner = Box{14.0f, top, 352.0f, 14.0f + ch + 6.0f + ph + 6.0f + hh + 14.0f};
   banner_caption_box = Box{banner.x + 18.0f, top + 14.0f, kInner, ch};
@@ -263,7 +251,12 @@ void View::set_autostart(bool on) { autostart = on; }
 
 void View::set_dark(bool d) {
   dark = d;
-  pal = palette_for(d);
+  pal = build_palette(dark, prefs);
+}
+
+void View::set_prefs(const RenderPrefs& p) {
+  prefs = p;
+  pal = build_palette(dark, prefs);
 }
 
 void View::set_hover(Hit h) { hover = h; }
@@ -275,11 +268,15 @@ Hit View::hit_test(float x, float y) const {
     if (toggle_btn.contains(x, y)) return Hit::Toggle;
     if (open_btn.contains(x, y)) return Hit::OpenSettings;
     if (wake_btn.contains(x, y)) return Hit::WakeLog;
+    if (panel_close.contains(x, y)) return Hit::Settings;
   }
   if (start_btn.contains(x, y)) return Hit::Start;
   if (settings_btn.contains(x, y)) return Hit::Settings;
   if (quit_btn.contains(x, y)) return Hit::Quit;
-  if (popover && popover_box.contains(x, y)) return Hit::Popover;
+  if (popover) {
+    if (popover_box.contains(x, y)) return Hit::Popover;
+    if (y < kPanelBottom) return Hit::None;  // the scrim peeking at the left edge: a click closes the panel
+  }
   if (card.contains(x, y)) return Hit::Card;
   return Hit::None;
 }

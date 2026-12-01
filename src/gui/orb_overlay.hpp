@@ -44,6 +44,8 @@ class OrbOverlay {
   /// A state report from Max (UI thread).
   void on_state(const std::string& state, const std::string& detail);
   void set_dark(bool dark);
+  /// OS "Animation effects" off / high-contrast theme on (the overlay is restyled at once).
+  void set_prefs(bool reduced_motion, bool high_contrast);
   /// Slide away now (Max stopped).
   void dismiss();
   bool visible() const { return shown_; }
@@ -65,11 +67,16 @@ class OrbOverlay {
   void fill_circle(float cx, float cy, float r, Rgba c);
   void stroke_circle(float cx, float cy, float r, Rgba c, float width);
   void glow(float cx, float cy, float r, Rgba c);
+  void make_glow_mask();
+  bool settled() const;
+  ComPtr<ID2D1RadialGradientBrush> radial(float cx, float cy, float r, const D2D1_GRADIENT_STOP* stops, UINT32 n);
+  ComPtr<ID2D1LinearGradientBrush> linear(float x0, float y0, float x1, float y1, Rgba from, Rgba to);
 
   HINSTANCE hinst_ = nullptr;
   HWND hwnd_ = nullptr;
   OrbEdge edge_ = OrbEdge::Bottom;
   bool dark_ = true;
+  bool reduced_ = false, hc_ = false;
   UINT dpi_ = 96;
   POINT pos_{0, 0};
   SIZE size_{0, 0};          // pixels
@@ -100,7 +107,8 @@ class OrbOverlay {
   ComPtr<ID2D1Factory> d2d_;
   ComPtr<ID2D1DCRenderTarget> rt_;
   ComPtr<ID2D1SolidColorBrush> brush_;
-  ComPtr<ID2D1StrokeStyle> round_;
+  ComPtr<ID2D1StrokeStyle> round_, dash_;
+  ComPtr<ID2D1Bitmap> glow_mask_;
   ComPtr<IDWriteFactory> dwrite_;
   ComPtr<IDWriteTextFormat> font_;
   ComPtr<IDWriteTextLayout> sub_layout_;

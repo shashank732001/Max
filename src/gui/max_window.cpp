@@ -4,6 +4,7 @@
 #include <winreg.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cwchar>
 #include <deque>
 #include <future>
@@ -27,6 +28,24 @@
 #ifndef DWMSBT_MAINWINDOW
 #define DWMSBT_MAINWINDOW 2
 #endif
+#ifndef DWMSBT_NONE
+#define DWMSBT_NONE 1
+#endif
+#ifndef DWMSBT_TRANSIENTWINDOW
+#define DWMSBT_TRANSIENTWINDOW 3
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+#ifndef DWMWA_COLOR_DEFAULT
+#define DWMWA_COLOR_DEFAULT 0xFFFFFFFF
+#endif
 #ifndef DWMWCP_ROUND
 #define DWMWCP_ROUND 2
 #endif
@@ -41,7 +60,7 @@ namespace {
 constexpr UINT kWmEvents = WM_APP + 1;   // the worker queued events
 constexpr UINT kWmQuitNow = WM_APP + 2;  // finish Quit (the worker has been told to stop)
 constexpr UINT kWmTray = WM_APP + 3;     // notification-area callback
-constexpr UINT_PTR kTimerAnim = 1;       // ~30 fps, only while the window is visible
+constexpr UINT_PTR kTimerAnim = 1;       // 16 / 33 ms from Renderer::next_frame_ms, only while something moves
 constexpr UINT kTrayId = 1;
 constexpr int kHotkeyId = 0x4D58;  // push-to-talk (RegisterHotKey id)
 constexpr UINT kCmdOpen = 1001;
@@ -76,20 +95,59 @@ bool read_system_dark() {
   return light == 0;
 }
 
-/// Mica behind the whole window (DWM system backdrop) with rounded corners and dark caption.  False when Windows does
-/// not offer it (then the window paints a solid background instead).
-bool apply_backdrop(HWND h, bool dark) {
+enum class Backdrop { None, Mica, Acrylic };
+
+/// What the user asked Windows for: animation effects, high contrast, transparency effects.
+RenderPrefs read_prefs() {
+  RenderPrefs p;
+  HIGHCONTRASTW hc{};
+  hc.cbSize = sizeof hc;
+  p.high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+  BOOL anim = TRUE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0)) p.reduced_motion = anim == FALSE;
+  DWORD transparency = 1;
+  DWORD size = sizeof transparency;
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency", RRF_RT_REG_DWORD,
+               nullptr, &transparency, &size);
+  p.glass = transparency != 0 && !p.high_contrast;  // refined by apply_backdrop when Windows refuses a backdrop
+  return p;
+}
+
+/// Acrylic (default) or Mica behind the whole window, rounded corners, dark caption, DWM caption / border colours.  Without a
+/// backdrop (high contrast, transparency off, or Windows refuses both) it returns None and the window paints solid.
+Backdrop apply_backdrop(HWND h, bool dark, const RenderPrefs& prefs, const std::string& want) {
   const BOOL d = dark ? TRUE : FALSE;
   DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof d);
   const int corner = DWMWCP_ROUND;
   DwmSetWindowAttribute(h, static_cast<DWMWINDOWATTRIBUTE>(DWMWA_WINDOW_CORNER_PREFERENCE), &corner, sizeof corner);
-  const int backdrop = DWMSBT_MAINWINDOW;
   const auto attr = static_cast<DWMWINDOWATTRIBUTE>(DWMWA_SYSTEMBACKDROP_TYPE);
-  if (FAILED(DwmSetWindowAttribute(h, attr, &backdrop, sizeof backdrop))) return false;
-  int now = 0;
-  if (FAILED(DwmGetWindowAttribute(h, attr, &now, sizeof now)) || now != DWMSBT_MAINWINDOW) return false;
-  const MARGINS all{-1, -1, -1, -1};
-  return SUCCEEDED(DwmExtendFrameIntoClientArea(h, &all));
+  auto try_type = [&](int type) {
+    if (FAILED(DwmSetWindowAttribute(h, attr, &type, sizeof type))) return false;
+    int now = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(h, attr, &now, sizeof now)) && now == type;
+  };
+  Backdrop got = Backdrop::None;
+  if (!prefs.high_contrast && prefs.glass) {
+    if (want != "mica" && try_type(DWMSBT_TRANSIENTWINDOW)) got = Backdrop::Acrylic;
+    else if (try_type(DWMSBT_MAINWINDOW)) got = Backdrop::Mica;
+  }
+  if (got != Backdrop::None) {
+    const MARGINS all{-1, -1, -1, -1};
+    if (FAILED(DwmExtendFrameIntoClientArea(h, &all))) got = Backdrop::None;
+  }
+  if (got == Backdrop::None) {
+    const int none = DWMSBT_NONE;
+    DwmSetWindowAttribute(h, attr, &none, sizeof none);
+  }
+  // Glass: the default caption shows the same backdrop.  Otherwise the caption is the opaque window colour.
+  const COLORREF def = DWMWA_COLOR_DEFAULT;
+  const COLORREF caption = got != Backdrop::None ? def : (dark ? RGB(11, 13, 23) : RGB(238, 240, 247));
+  const COLORREF text = prefs.high_contrast ? def : (dark ? RGB(242, 244, 250) : RGB(23, 25, 35));
+  const COLORREF border = prefs.high_contrast ? def : (dark ? RGB(44, 48, 71) : RGB(205, 210, 227));
+  DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
+  DwmSetWindowAttribute(h, DWMWA_TEXT_COLOR, &text, sizeof text);
+  DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &border, sizeof border);
+  return got;
 }
 
 }  // namespace
@@ -186,8 +244,6 @@ bool MaxWindow::create(bool show_window_now) {
 
   RECT client{};
   GetClientRect(hwnd_, &client);
-  mica_ = apply_backdrop(hwnd_, dark_);
-  renderer_.set_opaque_background(!mica_);
   if (!renderer_.create(hwnd_, dpi_, client.right, client.bottom)) {
     log_error("gui", "Direct2D / DirectComposition could not be set up");
     message_box("Max could not draw its window on this PC (Direct2D and DirectComposition are needed).");
@@ -199,19 +255,21 @@ bool MaxWindow::create(bool show_window_now) {
     return false;
   }
   view_.set_dark(dark_);
+  apply_prefs();
   view_.set_state(state_);
   view_.set_running(false, false);
   view_.set_autostart(!opts_.startup_dir.empty() && startup_enabled(opts_.startup_dir));
   prompts_ = std::make_unique<GuiPrompts>(queue_, hwnd_, shutting_down_);
   add_tray();
   register_hotkey();
-  log_info("gui", "window ready ({} backdrop, {} dpi, {} theme)", mica_ ? "Mica" : "solid", dpi_, dark_ ? "dark" : "light");
+  log_info("gui", "window ready ({} dpi, {} theme)", dpi_, dark_ ? "dark" : "light");
 
   // [ui] orb_position = "bottom" | "top": where the conversation orb slides in.  Without the overlay Max still runs (tray only).
   std::string edge = "bottom";
   if (opts_.cfg.is_object() && opts_.cfg.contains("ui") && opts_.cfg["ui"].is_object() && opts_.cfg["ui"].contains("orb_position") &&
       opts_.cfg["ui"]["orb_position"].is_string())
     edge = opts_.cfg["ui"]["orb_position"].get<std::string>();
+  overlay_.set_prefs(prefs_.reduced_motion, prefs_.high_contrast);
   if (!overlay_.create(opts_.hinst, parse_orb_edge(edge), dark_)) log_warn("gui", "the orb overlay is not available; Max runs in the tray only");
 
   // The window never opens by itself: Max starts at once and lives in the tray (click the icon to open the window).
@@ -321,7 +379,17 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
       return 1;
     case WM_TIMER:
-      if (wp == kTimerAnim) paint_now();
+      if (wp == kTimerAnim) {
+        paint_now();
+        update_timer();
+      }
+      return 0;
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE && view_.popover) {
+        view_.set_popover(false);
+        paint_now();
+        update_timer();
+      }
       return 0;
     case WM_SIZE:
       refresh_visible();
@@ -384,6 +452,11 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETTINGCHANGE:
       if (lp != 0 && std::wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) apply_theme();
+      else if (wp == SPI_SETHIGHCONTRAST || wp == SPI_SETCLIENTAREAANIMATION) apply_prefs();
+      return 0;
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+      apply_prefs();
       return 0;
     case WM_POWERBROADCAST:
       // The PC went to sleep / woke up: the capture device may be gone or silent afterwards.  The microphone is reopened at once (its own
@@ -487,6 +560,7 @@ void MaxWindow::on_state(const std::string& state, const std::string& detail) {
   update_tray();
   overlay_.on_state(state, detail);  // the orb (and the subtitle while Max speaks); it slides away when the conversation ends
   paint_now();
+  update_timer();
 }
 
 void MaxWindow::on_finished(int code) {
@@ -552,6 +626,7 @@ void MaxWindow::action(Hit h) {
       break;
     case Hit::Settings:
       view_.set_popover(!view_.popover);
+      update_timer();
       break;
     case Hit::Quit:
       quit();
@@ -570,6 +645,7 @@ void MaxWindow::action(Hit h) {
     case Hit::Card:
     case Hit::None:
       if (view_.popover) view_.set_popover(false);
+      update_timer();
       break;
   }
 }
@@ -749,6 +825,7 @@ void MaxWindow::refresh_view() {
   view_.set_running(running_, stopping_);
   update_tray();
   paint_now();
+  update_timer();
 }
 
 void MaxWindow::notify(const std::string& text) {
@@ -777,7 +854,10 @@ void MaxWindow::paint_now() {
 
 void MaxWindow::update_timer() {
   if (!hwnd_) return;
-  if (visible_) SetTimer(hwnd_, kTimerAnim, 33, nullptr);
+  const int ms = visible_ && renderer_.ready() ? renderer_.next_frame_ms(view_) : 0;
+  if (ms == timer_ms_) return;
+  timer_ms_ = ms;
+  if (ms > 0) SetTimer(hwnd_, kTimerAnim, static_cast<UINT>(ms), nullptr);
   else KillTimer(hwnd_, kTimerAnim);
 }
 
@@ -785,9 +865,28 @@ void MaxWindow::apply_theme() {
   dark_ = read_system_dark();
   view_.set_dark(dark_);
   overlay_.set_dark(dark_);
-  const BOOL d = dark_ ? TRUE : FALSE;
-  DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &d, sizeof d);
+  apply_prefs();
+}
+
+// Re-reads what Windows says (animation, high contrast, transparency) and applies backdrop, caption and render preferences together.
+void MaxWindow::apply_prefs() {
+  if (!hwnd_) return;
+  prefs_ = read_prefs();
+  std::string want = "acrylic";
+  if (opts_.cfg.is_object() && opts_.cfg.contains("ui") && opts_.cfg["ui"].is_object() && opts_.cfg["ui"].contains("backdrop") &&
+      opts_.cfg["ui"]["backdrop"].is_string())
+    want = opts_.cfg["ui"]["backdrop"].get<std::string>();
+  for (char& c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const Backdrop b = apply_backdrop(hwnd_, dark_, prefs_, want);
+  prefs_.glass = b != Backdrop::None;
+  prefs_.acrylic = b == Backdrop::Acrylic;
+  view_.set_prefs(prefs_);
+  overlay_.set_prefs(prefs_.reduced_motion, prefs_.high_contrast);
+  renderer_.set_opaque_background(!prefs_.glass);
+  log_info("gui", "backdrop {}, reduced motion {}, high contrast {}", b == Backdrop::Acrylic ? "Acrylic" : b == Backdrop::Mica ? "Mica" : "solid",
+           prefs_.reduced_motion ? "on" : "off", prefs_.high_contrast ? "on" : "off");
   paint_now();
+  update_timer();
 }
 
 // ---------------------------------------------------------------- tray

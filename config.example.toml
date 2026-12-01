@@ -46,7 +46,8 @@
 # name_anywhere = true         # the name counts anywhere in a sentence: "Thanks, Max. Open Chrome", "so hey Max what time is it", "..., Max?" at any length.
 #                              # Mid-sentence it needs a comma or ! ? . next to it, a greeting before it, or to be the last word ("set a max of 5" never wakes him)
 # repeat_wake = true           # "Max, Max, Max": two short clips within repeat_window_s whose transcript is close to the name ("Match", "Months")
-# repeat_window_s = 10.0       # wake him, so a transcriber that cannot read a lone "Max" does not make you shout; repeat_min_score = 40 sets "close"
+# repeat_window_s = 10.0       # wake him, so a transcriber that cannot read a lone "Max" does not make you shout; repeat_min_score = 40 sets "close".
+# repeat_media_min_score = 55.0  # While speakers play, the repeat also needs the keyword spotter to have heard "Max" on one clip and a score this close on one (a TV says "Thank you.")
 # trailing_max_words = 8       # "..., Max?" at the end only counts in utterances up to this many words
 # dangling_wait_ms = 1500.0    # a sentence that stops on "open", "to", "and", "the", "my"... is held open this long for the rest (0 = off)
 # threshold = 88.0             # fuzzy match score on a 0-100 scale (higher = stricter)
@@ -100,8 +101,10 @@
 #                              # "Max is a good dog" (a transcript that names Max in a sentence is the matcher's call).  "direct" = a hit alone wakes
 # kws_short_ms = 1500.0
 # kws_short_words = 3
+# kws_near_miss_score = 55.0   # a short burst of one unknown word wakes only if the transcript scores this close to "Max" (was repeat_min_score)
+# kws_media_relax = true       # speakers playing: a 3-4 s chunk with an empty transcript (or only confusion words) wakes on the hit alone, even late in the chunk.  false = off
 # kws_confusion = ["months", "month", "match", "mats", "mets", "mass", "macs", "amex", "amx", "mex", "maths", "mags"]   # what Moonshine writes for a spoken "Max"
-# kws_real_words = ["mac", "mark", "marks", "maximum", "mask", "mix", ...]   # real words the spotter also fires on: no wake on a near miss
+# kws_real_words = ["mac", "mark", "marks", "maximum", "mask", "mix", "thanks", "okay", "you", ...]   # real words (and TV words) the spotter also fires on: no wake on a near miss
 # kws_threshold = 0.25         # trigger threshold of "Hey/Okay/Hi Max" (larger = stricter)
 # kws_boost = 2.0
 # kws_bare_threshold = 0.10    # of a bare "Max"
@@ -221,7 +224,8 @@ data_dir = "data"          # encrypted memory, secrets vault, logs
 [triton]
 # screen_share_exe = "C:\\Users\\you\\playground\\TritonBundle\\Triton Screen Share\\dist\\TritonScreenShare\\TritonScreenShare.exe"   # default: that path under your user folder, if it exists.
 #                              # The screen_share tool ("share my screen to the TV", "stop sharing") talks to this app through its control pipe; if the pipe isn't there Max starts
-#                              # the exe with --background and waits up to 10 s for it.  Defaults live in code, not in config_defaults()
+#                              # the exe with --background and waits up to 8 s for it.  A share waits up to 6 s for the paired TV to show up (it must be in Show here), then up to 8 s
+#                              # for the connection; the whole call is capped at 20 s.  Defaults live in code, not in config_defaults()
 
 [ui]
 orb_position = "bottom"   # window app (MaxApp.exe): where the conversation orb slides in, "bottom" (above the taskbar) or "top".

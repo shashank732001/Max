@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "gui/gui_logic.hpp"
+#include "gui/palette.hpp"
 
 namespace max::gui {
 
@@ -19,20 +20,6 @@ struct Box {
   bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
 };
 
-struct Rgba {
-  float r, g, b, a;
-};
-
-struct Palette {
-  Rgba bg, fg, muted, accent, accent_deep, accent_hover, accent_press, on_accent, btn, btn_hover, btn_press;
-  Rgba card, card_edge, bubble, bubble_edge, user, user_edge, amber, banner_bg, banner_fg, danger, divider;
-  Rgba glow_a, glow_b, pop, pop_edge, track_off, knob, orb_rim;
-  Rgba tone[4][2];  // [Tone][0 = dark, 1 = light] orb colour: accent, amber, grey, red
-};
-
-/// Dark and light palettes (the values of gui_theme.py, one accent colour).
-Palette palette_for(bool dark);
-
 enum class Hit { None, Start, Settings, Quit, Toggle, OpenSettings, WakeLog, Popover, Card };
 
 /// One conversation entry, laid out.  `box` is in content coordinates (the scroll offset is not applied).
@@ -42,10 +29,11 @@ struct Item {
   ComPtr<IDWriteTextLayout> layout;
   float text_w = 0, text_h = 0;
   Box box;
+  mutable double born = -1.0;  // renderer: paint time of the first frame (entrance animation)
 };
 
 struct Fonts {
-  ComPtr<IDWriteTextFormat> body, small_text, hint, caption, banner, title, button;
+  ComPtr<IDWriteTextFormat> body, small_text, hint, caption, banner, title, button, icons;
 };
 
 class View {
@@ -55,6 +43,9 @@ class View {
   static constexpr float kCardBottom = 468.0f;   // the conversation card ends here
   static constexpr float kCardTop = 208.0f;      // ... and starts here when there is no banner
   static constexpr float kCardPad = 12.0f;       // inside the card, above and below the bubbles
+  static constexpr float kBubblePadX = 14.0f;
+  static constexpr float kBubblePadY = 10.0f;
+  static constexpr float kPanelBottom = 472.0f;  // the settings panel ends here (the bar stays usable)
 
   /// DirectWrite factory and text formats.  False when DirectWrite cannot be used.
   bool create();
@@ -68,6 +59,8 @@ class View {
   void set_popover(bool open);
   void set_autostart(bool on);
   void set_dark(bool dark);
+  /// OS preferences (glass, reduced motion, high contrast): rebuilds `pal`.  Does not paint.
+  void set_prefs(const RenderPrefs& p);
   void set_hover(Hit h);
   void set_pressed(Hit h);
   /// Mouse wheel / keyboard scrolling of the conversation.  Returns true when the position changed.
@@ -81,6 +74,7 @@ class View {
 
   // ---- state shown (the renderer reads these)
   bool dark = true;
+  RenderPrefs prefs;
   Palette pal = palette_for(true);
   std::string state = "starting";
   Presence presence{Orb::Sleep, Tone::Accent};
@@ -97,14 +91,18 @@ class View {
   float scroll = 0;
   bool follow_tail = true;
   Box typing_box, start_btn, settings_btn, quit_btn, toggle_btn, open_btn, wake_btn, popover_box;
+  // settings panel (window coordinates, at rest)
+  Box panel_close, group_a, group_b;
+  ComPtr<IDWriteTextLayout> panel_title, panel_cap_general, panel_cap_diag;
   Hit hover = Hit::None, pressed = Hit::None;
   Fonts fonts;
   ComPtr<IDWriteFactory> dwrite;
+  bool icon_font = false;  // Segoe Fluent Icons / Segoe MDL2 Assets is installed (else the renderer draws the old glyphs)
 
  private:
   void relayout();
   ComPtr<IDWriteTextLayout> make_layout(const std::string& text, IDWriteTextFormat* fmt, float max_w, float& w, float& h,
-                                        bool centred) const;
+                                        bool centred, float tracking = 0.0f) const;
   void layout_banner(const std::string& prompt);
   void set_label();
   std::string banner_text_;

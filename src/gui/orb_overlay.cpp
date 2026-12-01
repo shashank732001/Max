@@ -24,7 +24,7 @@ constexpr float kSlideDip = 120.0f;      // how far the orb travels from beyond 
 constexpr float kGap = 24.0f;            // orb edge to subtitle pill
 constexpr float kPadX = 16.0f, kPadY = 10.0f;
 constexpr float kSubMaxW = 520.0f;
-constexpr float kSubMaxH = 4 * 20.5f;    // four lines, then an ellipsis
+constexpr float kSubMaxH = 2 * 22.0f;    // two lines, then an ellipsis
 constexpr double kInS = 0.38, kOutS = 0.26, kReducedFadeS = 0.12;
 constexpr double kFading = -2.0;         // sub_clear_at_: the subtitle is fading out
 
@@ -111,18 +111,17 @@ bool OrbOverlay::create(HINSTANCE hinst, OrbEdge edge, bool dark) {
   sp.dashStyle = D2D1_DASH_STYLE_CUSTOM;
   sp.startCap = sp.endCap = D2D1_CAP_STYLE_FLAT;
   d2d_->CreateStrokeStyle(sp, dashes, 2, &dash_);
-  make_glow_mask();
 
   if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf()))))
     return false;
   for (const wchar_t* family : {L"Segoe UI Variable Text", L"Segoe UI"}) {
     if (SUCCEEDED(dwrite_->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                            15.5f, L"en-us", &font_)))
+                                            16.0f, L"en-us", &font_)))
       break;
   }
   if (!font_) return false;
   font_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-  font_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 20.5f, 16.0f);
+  font_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 22.0f, 17.0f);
   ComPtr<IDWriteInlineObject> ellipsis;
   if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(font_.Get(), &ellipsis))) {
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_WORD, 0, 0};
@@ -248,23 +247,6 @@ void OrbOverlay::set_prefs(bool reduced_motion, bool high_contrast) {
   reduced_ = reduced_motion;
   hc_ = high_contrast;
   if (shown_) start_anim();  // repaint (and keep ticking) in the new mode
-}
-
-// One 256 x 256 A8 mask, alpha (1 - smoothstep(r))^1.5; every glow is this mask tinted by the brush.  Missing: the old gradient glow.
-void OrbOverlay::make_glow_mask() {
-  glow_mask_.Reset();
-  if (!rt_) return;
-  constexpr int n = 256;
-  std::vector<unsigned char> px(static_cast<std::size_t>(n) * n);
-  for (int y = 0; y < n; ++y) {
-    for (int x = 0; x < n; ++x) {
-      const float d = std::min(1.0f, std::hypot(static_cast<float>(x) + 0.5f - n / 2.0f, static_cast<float>(y) + 0.5f - n / 2.0f) / (n / 2.0f));
-      const float sm = d * d * (3.0f - 2.0f * d);
-      px[static_cast<std::size_t>(y) * n + x] = static_cast<unsigned char>(255.0f * std::pow(1.0f - sm, 1.5f) + 0.5f);
-    }
-  }
-  const D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-  rt_->CreateBitmap(D2D1::SizeU(n, n), px.data(), n, bp, &glow_mask_);
 }
 
 void OrbOverlay::set_dark(bool dark) {
@@ -396,12 +378,6 @@ void OrbOverlay::stroke_circle(float cx, float cy, float r, Rgba c, float width)
 }
 
 void OrbOverlay::glow(float cx, float cy, float r, Rgba c) {
-  if (glow_mask_) {
-    set_color(c);
-    const D2D1_RECT_F dest = D2D1::RectF(cx - r, cy - r, cx + r, cy + r);
-    rt_->FillOpacityMask(glow_mask_.Get(), brush_.Get(), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &dest, nullptr);
-    return;
-  }
   const D2D1_GRADIENT_STOP stops[2] = {{0.0f, col(c)}, {1.0f, col(c, 0.0f)}};
   if (ComPtr<ID2D1RadialGradientBrush> radial_brush = radial(cx, cy, r, stops, 2)) rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), radial_brush.Get());
 }
@@ -577,7 +553,8 @@ void OrbOverlay::paint(double t, double dt) {
     const float x = cx + kOrbR + kGap;
     const float ph = sub_h_ + 2 * kPadY;
     const float rad = std::min(20.0f, ph / 2);
-    const D2D1_RECT_F box = D2D1::RectF(x, cy - ph / 2, x + pill_w, cy + ph / 2);
+    const float rise = reduced_ ? 0.0f : (1.0f - ease_out_quint(sa)) * 8.0f;  // the pill rises 8 dip as it fades in (~200 ms)
+    const D2D1_RECT_F box = D2D1::RectF(x, cy - ph / 2 + rise, x + pill_w, cy + ph / 2 + rise);
     const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(box, rad, rad);
     Rgba ink = sub_amber_ ? pal_.amber : pal_.fg;
     if (hc_) {  // opaque, system colours, 2 px edge, no glass
@@ -606,14 +583,14 @@ void OrbOverlay::paint(double t, double dt) {
         rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), rad, rad), b.Get(), 1.0f);
     }
     set_color(ink, sa);
-    rt_->DrawTextLayout(D2D1::Point2F(x + kPadX, cy - sub_h_ / 2), sub_layout_.Get(), brush_.Get());
+    rt_->DrawTextLayout(D2D1::Point2F(x + kPadX, cy - sub_h_ / 2 + rise), sub_layout_.Get(), brush_.Get());
   }
   const HRESULT hr = rt_->EndDraw();
-  if (hr == D2DERR_RECREATE_TARGET) {  // the device went away: bind again for the next frame; the mask is rebuilt
+  if (FAILED(hr) && hr != D2DERR_RECREATE_TARGET) log_warn("gui", "orb overlay: draw failed (0x{:08x})", static_cast<unsigned>(hr));
+  if (hr == D2DERR_RECREATE_TARGET) {  // the device went away: bind again for the next frame
     const RECT rc{0, 0, size_.cx, size_.cy};
     rt_->BindDC(mem_dc_, &rc);
-    make_glow_mask();
-  }
+    }
   present();
 }
 

@@ -19,7 +19,7 @@ struct Step {
 constexpr Step kScript[] = {
     {300, "listening", "what's the weather like today"},
     {2300, "thinking", ""},
-    {3600, "speaking", "It's sunny, around twenty-two degrees, with a light breeze this afternoon."},
+    {3600, "speaking", "It's sunny, around twenty-two degrees, with a light breeze this afternoon, so it should be a lovely evening for a long walk by the river."},
     {6400, "thinking", ""},
     {6700, "speaking", "Perfect weather for a walk."},
     {8600, "listening", ""},

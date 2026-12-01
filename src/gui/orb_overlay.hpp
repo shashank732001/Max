@@ -67,7 +67,6 @@ class OrbOverlay {
   void fill_circle(float cx, float cy, float r, Rgba c);
   void stroke_circle(float cx, float cy, float r, Rgba c, float width);
   void glow(float cx, float cy, float r, Rgba c);
-  void make_glow_mask();
   bool settled() const;
   ComPtr<ID2D1RadialGradientBrush> radial(float cx, float cy, float r, const D2D1_GRADIENT_STOP* stops, UINT32 n);
   ComPtr<ID2D1LinearGradientBrush> linear(float x0, float y0, float x1, float y1, Rgba from, Rgba to);
@@ -108,7 +107,6 @@ class OrbOverlay {
   ComPtr<ID2D1DCRenderTarget> rt_;
   ComPtr<ID2D1SolidColorBrush> brush_;
   ComPtr<ID2D1StrokeStyle> round_, dash_;
-  ComPtr<ID2D1Bitmap> glow_mask_;
   ComPtr<IDWriteFactory> dwrite_;
   ComPtr<IDWriteTextFormat> font_;
   ComPtr<IDWriteTextLayout> sub_layout_;

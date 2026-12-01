@@ -68,11 +68,11 @@ target_link_libraries(maxwake PUBLIC maxcore)
 
 add_library(maxaudio STATIC
   src/audio/resampler.cpp src/audio/wav.cpp src/audio/wasapi.cpp src/audio/capture.cpp src/audio/playback.cpp
-  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/clip.cpp src/audio/stt.cpp src/audio/kws.cpp src/audio/duck.cpp)
+  src/audio/vad.cpp src/audio/segmenter.cpp src/audio/clip.cpp src/audio/stt.cpp src/audio/kws.cpp src/audio/duck.cpp src/audio/media_session.cpp)
 max_target(maxaudio)
 target_include_directories(maxaudio SYSTEM PUBLIC ${ORT_DIR}/include ${SHERPA_DIR}/include)
 target_link_libraries(maxaudio PUBLIC maxcore maxwake ${ORT_DIR}/lib/onnxruntime.lib
-  ${SHERPA_DIR}/lib/sherpa-onnx-c-api.lib ole32 oleaut32 uuid avrt psapi)
+  ${SHERPA_DIR}/lib/sherpa-onnx-c-api.lib ole32 oleaut32 uuid avrt psapi windowsapp)
 
 # ---------------------------------------------------------------- programs
 add_executable(max_listen src/apps/max_listen.cpp)

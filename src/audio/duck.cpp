@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "audio/media_session.hpp"
 #include "audio/wasapi.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -383,6 +384,7 @@ void MediaDucker::restore_now() {
 
 void MediaDucker::restore_all_registered() {
   if (MediaDucker* d = g_active.load()) d->restore_now();
+  MediaPauser::restore_all_registered();  // on_wake = "pause": resume what Max paused, too
 }
 
 void MediaDucker::run() {

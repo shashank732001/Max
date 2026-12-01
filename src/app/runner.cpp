@@ -16,6 +16,7 @@
 #include "app/wiring.hpp"
 #include "ask/endpoint.hpp"
 #include "audio/duck.hpp"
+#include "audio/media_session.hpp"
 #include "brain/brain.hpp"
 #include "core/log.hpp"
 #include "core/wake_log.hpp"
@@ -347,6 +348,9 @@ int AppRunner::run() {
       ducker = std::make_shared<audio::MediaDucker>(ds, ddir / L"duck_state.tsv");
       ao.duck = ducker;
     }
+    // on_wake = "pause": Playing sessions are paused (and resumed after); the ducker above still covers what cannot be paused.
+    if (audio::parse_on_wake(cfg_) == audio::OnWake::Pause)
+      ao.duck = std::make_shared<audio::CombinedDucker>(std::make_shared<audio::MediaPauser>(audio::PauseSettings{}, ddir / L"media_pause.tsv"), ducker);
   }
   MaxApp app(cfg_, ears, voice, brain_adapter, std::make_shared<MemoryAdapter>(*memory, [b = brain_obj](const std::string& t) { return b->summarize(t); }), ao);
   app_ref = &app;

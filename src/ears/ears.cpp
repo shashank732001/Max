@@ -14,6 +14,12 @@ namespace max::ears {
 
 namespace {
 double now_s() { return monotonic_seconds(); }
+// After the DSP the owner is ~6 dB quieter and echo remnants sit in the lift's band: cap the lift at 12 dB in dsp_aec mode (unless set explicitly).
+audio::LiftConfig lift_config(const Json& cfg) {
+  audio::LiftConfig c = audio::LiftConfig::from_config(cfg);
+  if (CaptureModeConfig::from_config(cfg).mode == CaptureMode::DspAec && !section(cfg, "audio").contains("mic_lift_max_db")) c.max_gain_db = std::min(c.max_gain_db, 12.0);
+  return c;
+}
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 }  // namespace
 
@@ -24,7 +30,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
       segmenter_(d_.vad, segcfg_, d_.vad_reset),
       matcher_(wake::WakeMatcher::from_config(cfg)),
       kws_policy_(wake::KwsPolicy::from_config(cfg)),
-      lift_(audio::LiftConfig::from_config(cfg)),
+      lift_(lift_config(cfg)),
       barge_cfg_(bargein::BargeInConfig::from_config(cfg)),
       near_cfg_(NearEndConfig::from_config(cfg)),
       barge_off_(!barge_cfg_.enabled) {

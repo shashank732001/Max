@@ -20,6 +20,7 @@
 
 #include "audio/capture.hpp"
 #include "core/config.hpp"
+#include "ears/dsp_aec.hpp"
 #include "ears/echo.hpp"
 
 namespace max::ears {
@@ -46,6 +47,10 @@ class IFrameSource {
   virtual bool system_aec_active() const { return false; }
   /// Ask the device layer to close and open the capture device again (stall, wake from sleep, default device changed).  False = not supported.
   virtual bool reopen(const std::string& why) { (void)why; return false; }
+  /// Change how the device is opened (only before start(); used to fall back from dsp_aec to the max mode's options).
+  virtual void use_options(const audio::CaptureOptions&) {}
+  /// One line on what the system echo cancellation did (empty when not requested).
+  virtual std::string aec_note() const { return {}; }
 };
 
 /// The real microphone (WASAPI shared mode through maxaudio).
@@ -62,7 +67,8 @@ class WasapiSource final : public IFrameSource {
     cap_.request_restart(why);
     return true;
   }
-  std::string aec_note() const { return cap_.aec_note(); }
+  std::string aec_note() const override { return cap_.aec_note(); }
+  void use_options(const audio::CaptureOptions& o) override { cap_.set_options(o); }
 
  private:
   std::string device_;
@@ -126,6 +132,15 @@ class MicStream {
   /// Echo handling for this microphone (call before start()).  Auto / System: Windows' AEC is requested on the capture
   /// stream (from_config); the gate runs when Gate or Auto, or when System is not confirmed active.
   void configure_echo(EchoMode mode, EchoGateConfig cfg = {});
+  /// [audio] capture_mode / dsp_aes (call before start()).  `fallback`: the capture options of the max mode, used when dsp_aec cannot start.
+  void configure_capture(CaptureModeConfig cfg, audio::CaptureOptions fallback);
+  /// Test seam: how the DSP is created (default: the Voice Capture DSP).  Returns null with `err` on failure.
+  using DspFactory = std::function<std::unique_ptr<IDspBackend>(int aes, std::string& err)>;
+  void set_dsp_factory(DspFactory f) { dsp_factory_ = std::move(f); }
+  /// The capture mode in effect after start(): "max", "communications" or "dsp_aec" (what actually runs, after any fallback).
+  const char* capture_mode_active() const { return capture_name_; }
+  /// "capture_mode dsp_aec" or "capture_mode dsp_aec -> max (why)".
+  std::string capture_status() const;
   /// One line on the echo state: which layers run.
   std::string echo_status() const;
 
@@ -157,7 +172,7 @@ class MicStream {
   }
   bool gate_bypass() const { return gate_bypass_.load(); }
   /// True when Windows' echo cancellation is confirmed active on the capture stream.
-  bool system_aec_active() const { return source_ && source_->system_aec_active(); }
+  bool system_aec_active() const { return (dsp_ && dsp_->active()) || (source_ && source_->system_aec_active()); }
   /// Drop mic frames for the next `seconds` (never longer than kMaxMuteS: a mute is for an acknowledgement tick, not for ever).
   void mute_for(double seconds);
 
@@ -227,6 +242,14 @@ class MicStream {
   EchoGateConfig echo_cfg_;
   std::unique_ptr<EchoGate> gate_;
   std::string echo_note_;
+  CaptureModeConfig cap_cfg_;
+  audio::CaptureOptions fallback_opts_;
+  DspFactory dsp_factory_;
+  std::unique_ptr<DspAec> dsp_;
+  std::vector<float> dsp_buf_;
+  const char* capture_name_ = "max";
+  std::string capture_note_;
+  bool start_dsp();
   // watchdog
   std::atomic<bool> watching_{false};
   std::atomic<double> last_data_{0.0};     // when the source last delivered samples

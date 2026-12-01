@@ -17,6 +17,12 @@
 # echo_cancel = "auto"         # keeps the laptop's own sound (Max's voice) out of the mic.  auto = Windows' echo canceller only
 #                              # when Windows accepts the speakers as its reference, otherwise the plain mic + the loopback gate;
 #                              # system = Windows' communications stream (may colour your voice) ; gate = loopback gate only; off = nothing
+# capture_mode = "max"         # how the mic signal the wake word, listening and talk-over see is cleaned.  max = as above (echo_cancel);
+#                              # communications = Windows' echo canceller with the speakers as reference (plain mic when Windows refuses);
+#                              # dsp_aec = the Windows Voice Capture DSP (echo cancellation + noise suppression, speaker loopback as reference).
+#                              # A mode that cannot start falls back to max.  `max.exe --check` shows what runs.  When a real canceller runs the
+#                              # old loopback gate is relaxed (tail 500 ms, never "always").  Measured: dsp_aec removes ~17-25 dB of speaker echo
+# dsp_aes = 0                  # dsp_aec only: residual echo suppression 0 (off) / 1 / 2.  2 removes more echo but also ~13 dB of your own voice
 # echo_margin_db = 6.0         # gate: your voice must be this far above the predicted echo to pass
 # echo_gate_tail_ms = 2000     # the loopback gate (silences what looks like the speakers' sound) is applied only this long after Max last spoke:
 #                              # his own voice and its tail.  Music or a video playing on the PC no longer hides your voice from the wake word
@@ -35,6 +41,9 @@
 #                              # a session you or the app moved meanwhile is left alone.  Only per-app mixer volumes change, never the master volume.  false = off
 # duck_level = 0.15            # fraction of the program's current volume while ducked (0.15 = about -16 dB)
 # duck_min_level = 0.02        # only a program playing louder than this (meter peak 0..1) is ducked, so nothing is touched when nothing is loud
+# on_wake = "duck"             # "duck" (default) = as above.  "pause" = when Max wakes, media that is Playing (browser, Spotify, video player; Windows media
+#                              # controls) is paused and, after the conversation, resumed - only what Max paused, and only if you did not touch it meanwhile.
+#                              # Programs that cannot be paused are still ducked.  A crash is repaired at the next start (data\media_pause.tsv)
 
 [wake]
 # aliases = ["hey max", "hay max", "hey macs", "hey mac's", "hey marks", "hey maxx", "hi max", "ok max", "okay max", "yo max", "hello max", "hey mac",

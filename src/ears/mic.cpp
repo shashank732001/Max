@@ -6,6 +6,7 @@
 #include <format>
 
 #include "audio/resampler.hpp"
+#include "audio/wasapi.hpp"
 #include "audio/wav.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -87,13 +88,49 @@ std::unique_ptr<MicStream> MicStream::from_config(const Json& cfg, std::unique_p
   const EchoMode mode = parse_echo_mode(a.value("echo_cancel", std::string("auto")), &bad);
   if (bad) log_warn("ears", "[audio] echo_cancel is not auto, system, gate or off; using auto");
   if (source_override) return std::make_unique<MicStream>(std::move(source_override), frames, guard);
-  audio::CaptureOptions opts;
-  opts.communications = mode == EchoMode::Auto || mode == EchoMode::System;
-  opts.system_echo_reference = opts.communications;
-  opts.require_reference = mode == EchoMode::Auto;  // auto only keeps the system canceller when it has a reference
+  const CaptureModeConfig cap = CaptureModeConfig::from_config(cfg);
+  if (cap.bad) log_warn("ears", "[audio] capture_mode is not max, communications or dsp_aec; using max");
+  const audio::CaptureOptions opts = capture_options_for(cap.mode, mode);
   auto mic = std::make_unique<MicStream>(std::make_unique<WasapiSource>(device, opts), frames, guard);
   mic->configure_echo(mode, EchoGateConfig::from_config(cfg));
+  mic->configure_capture(cap, capture_options_for(CaptureMode::Max, mode));
   return mic;
+}
+
+void MicStream::configure_capture(CaptureModeConfig cfg, audio::CaptureOptions fallback) {
+  cap_cfg_ = cfg;
+  fallback_opts_ = fallback;
+  capture_name_ = capture_mode_name(cfg.mode);
+}
+
+std::string MicStream::capture_status() const {
+  std::string s = std::string("capture_mode ") + capture_mode_name(cap_cfg_.mode);
+  if (cap_cfg_.mode == CaptureMode::DspAec && dsp_ && dsp_->active()) s += std::format(" (AES {}; {})", cap_cfg_.aes, dsp_->status());
+  if (cap_cfg_.mode != CaptureMode::Max && std::string(capture_name_) != capture_mode_name(cap_cfg_.mode)) s += std::string(" -> ") + capture_name_;
+  if (!capture_note_.empty()) s += " (" + capture_note_ + ")";
+  return s;
+}
+
+// Creates the DSP and the loopback that feeds it its reference.  False (with the reason in capture_note_) = use the max mode instead.
+bool MicStream::start_dsp() {
+  std::string err;
+  auto backend = dsp_factory_ ? dsp_factory_(cap_cfg_.aes, err) : make_voice_capture_backend(cap_cfg_.aes, err);
+  if (!backend) {
+    capture_note_ = err.empty() ? "the Voice Capture DSP is unavailable" : err;
+    return false;
+  }
+  gate_.reset();
+  dsp_ = std::make_unique<DspAec>(std::move(backend));
+  gate_ = std::make_unique<EchoGate>(echo_cfg_.relaxed_for_cleaned_stream(echo_mode_));
+  gate_->set_reference_sink([d = dsp_.get()](const float* x, size_t n, double t) { d->push_reference(x, n, t); });
+  std::string gerr;
+  if (!gate_->start(gerr)) {
+    gate_.reset();
+    dsp_.reset();
+    capture_note_ = "no speaker loopback for the reference: " + gerr;
+    return false;
+  }
+  return true;
 }
 
 void MicStream::configure_echo(EchoMode mode, EchoGateConfig cfg) {
@@ -102,7 +139,7 @@ void MicStream::configure_echo(EchoMode mode, EchoGateConfig cfg) {
 }
 
 std::string MicStream::echo_status() const {
-  std::string s = std::string("echo_cancel ") + echo_mode_name(echo_mode_);
+  std::string s = capture_status() + "; echo_cancel " + echo_mode_name(echo_mode_);
   if (source_ && (echo_mode_ == EchoMode::Auto || echo_mode_ == EchoMode::System))
     s += source_->system_aec_active() ? "; system AEC active" : "; system AEC not active";
   if (gate_) s += std::string(gate_->active() ? "; gate on (" : "; gate stopped (") + gate_->status() + ")";  // stays readable after stop()
@@ -121,12 +158,40 @@ std::string MicStream::aec_status() const {
 void MicStream::start() {
   if (started_.load()) return;
   if (source_) {
+    // dsp_aec first (its loopback is the reference): when it cannot start the microphone opens the way the max mode would.
+    capture_name_ = capture_mode_name(cap_cfg_.mode);
+    capture_note_.clear();
+    dsp_.reset();
+    gate_.reset();
+    bool dsp_ok = false;
+    if (cap_cfg_.mode == CaptureMode::DspAec) {
+      dsp_ok = start_dsp();
+      if (!dsp_ok) {
+        log_warn("ears", "capture_mode dsp_aec unavailable ({}); falling back to max", capture_note_);
+        wake_log("mic", "capture_mode dsp_aec unavailable ({}); falling back to max", capture_note_);
+        source_->use_options(fallback_opts_);
+        capture_name_ = "max";
+      }
+    }
     std::string err;
     if (!source_->start(err)) throw MicError("cannot open microphone: " + err);
     // Layer 2: the loopback gate.  Plain microphone when it is off, or when it cannot start (one line, never an error).
     const bool system_ok = source_->system_aec_active();
-    const bool want_gate = echo_mode_ == EchoMode::Gate || echo_mode_ == EchoMode::Auto || (echo_mode_ == EchoMode::System && !system_ok);
+    if (cap_cfg_.mode == CaptureMode::Communications) {
+      if (system_ok) {
+        capture_name_ = "communications";
+      } else {
+        capture_name_ = "max";
+        capture_note_ = "Windows' echo cancellation is not active: " + (source_->aec_note().empty() ? std::string("plain microphone") : source_->aec_note());
+        log_warn("ears", "capture_mode communications not active ({}); falling back to max", capture_note_);
+      }
+    }
+    // A real canceller cleans the stream: the old gate must not also mute it (never "always", short tail).
+    if (dsp_ok || system_ok) echo_cfg_ = echo_cfg_.relaxed_for_cleaned_stream(echo_mode_);
+    const bool want_gate = !gate_ && want_echo_gate(echo_mode_, system_ok, false);
     if (echo_mode_ == EchoMode::System && !system_ok) echo_note_ = "system AEC not active, gate used instead";
+    log_info("ears", "capture mode {}", capture_status());
+    wake_log("mic", "capture mode {}", capture_status());
     if (want_gate) {
       gate_ = std::make_unique<EchoGate>(echo_cfg_);
       std::string gerr;
@@ -159,6 +224,7 @@ void MicStream::stop() {
 }
 
 void MicStream::run() {
+  audio::ComScope com;  // the DSP is a COM object used from this thread
   std::vector<float> buf(kFrame);
   size_t filled = 0;
   while (!stop_.load()) {
@@ -188,6 +254,16 @@ void MicStream::feed(const float* frame, double ts) {
       zero_since_ = 0.0;
     }
   }
+  // dsp_aec: the canceller sees every frame, also while paused or muted (Max speaking: the echo is strongest then and it keeps adapting).
+  const float* src = frame;
+  bool dsp_cleaned = false;
+  if (dsp_ && dsp_->active()) {
+    dsp_buf_.assign(frame, frame + kFrame);
+    if (dsp_->process(dsp_buf_.data(), kFrame, ts)) {
+      src = dsp_buf_.data();
+      dsp_cleaned = true;
+    }
+  }
   if (paused_.load()) return;
   if (now < ignore_until_.load()) {
     // A word spoken inside a mute window is lost: say so once the window is over (loud = above -30 dBFS).
@@ -207,7 +283,7 @@ void MicStream::feed(const float* frame, double ts) {
     muted_peak_ = 0;
   }
   Frame f;
-  f.samples.assign(frame, frame + kFrame);
+  f.samples.assign(src, src + kFrame);
   // The speaker's own sound is silenced here, except while the barge-in monitor listens (gate_bypass_): then the adaptive echo
   // canceller subtracts it (the owner's voice, however quiet next to the echo, stays), or the raw microphone passes.
   if (gate_ && !gate_bypass_.load()) {
@@ -227,7 +303,7 @@ void MicStream::feed(const float* frame, double ts) {
         }
       }
     }
-  } else if (gate_) {
+  } else if (gate_ && !dsp_cleaned) {  // (the NLMS canceller would only re-process what the DSP already cleaned)
     auto out = std::make_unique<EchoCanceller::Out>();
     if (gate_->cancel(f.samples.data(), ts, *out)) {
       f.samples.assign(out->residual, out->residual + kFrame);

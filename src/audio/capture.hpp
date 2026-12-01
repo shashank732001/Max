@@ -86,6 +86,7 @@ class CaptureStream {
   CaptureOptions options_;
   std::atomic<bool> aec_active_{false};
   std::string aec_note_;
+  bool ref_logged_ = false;  // the reference-binding outcome is logged once per run (session thread only)
   std::atomic<int> start_state_{0};  // 0 starting, 1 ok, 2 failed
   std::atomic<bool> restart_{false};
   std::mutex restart_mu_;

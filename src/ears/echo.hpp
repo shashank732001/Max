@@ -14,12 +14,14 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
+#include "audio/capture.hpp"
 #include "core/config.hpp"
 #include "ears/aec.hpp"
 
@@ -29,6 +31,30 @@ enum class EchoMode { Auto, System, Gate, Off };
 const char* echo_mode_name(EchoMode m);
 /// "auto" | "system" | "gate" | "off" (case-insensitive).  Anything else gives Auto and sets *bad.
 EchoMode parse_echo_mode(std::string_view s, bool* bad = nullptr);
+
+/// "[audio] capture_mode": how the microphone signal that every consumer (VAD, KWS, STT segmenter, barge-in, near-end detector) sees is made.
+///  * max (default): today's behaviour, set by echo_cancel (auto = Windows' AEC when it accepts the speakers as reference, else plain + gate).
+///  * communications: communications-category capture with the render endpoint as Windows' echo reference; plain stream when refused.
+///  * dsp_aec: plain capture cleaned by the Voice Capture DSP (AEC + noise suppression) with the speaker loopback as reference.
+/// Any mode that cannot start falls back to max (never deaf).
+enum class CaptureMode { Max, Communications, DspAec };
+const char* capture_mode_name(CaptureMode m);
+/// "max" | "communications" | "dsp_aec" (case-insensitive).  Anything else gives Max and sets *bad.
+CaptureMode parse_capture_mode(std::string_view s, bool* bad = nullptr);
+
+struct CaptureModeConfig {
+  CaptureMode mode = CaptureMode::Max;
+  int aes = 0;       // [audio] dsp_aes: residual echo suppression of the DSP, 0 = off, 1, 2 (2 costs ~13 dB of the owner's voice); out of range -> 0
+  bool bad = false;  // capture_mode was not a valid name
+  static CaptureModeConfig from_config(const Json& cfg);
+};
+
+/// Windows capture options for `mode` given [audio] echo_cancel.  dsp_aec captures plain (the DSP is the canceller).
+audio::CaptureOptions capture_options_for(CaptureMode mode, EchoMode echo);
+
+/// The gate once a real canceller cleans the stream (dsp_aec, or Windows' AEC confirmed active): it must not also mute the cleaned microphone,
+/// so it is never "always" and its tail after Max's voice is cut to `kCleanedTailMs` (0 with echo_cancel off: the loopback only feeds the DSP).
+inline constexpr double kCleanedTailMs = 500.0;
 
 struct EchoGateConfig {
   double margin_db = 6.0;        // the owner must be this far above the predicted echo to pass
@@ -44,6 +70,12 @@ struct EchoGateConfig {
   double tail_ms = 2000.0;       // [audio] echo_gate_tail_ms
   bool always = false;           // [audio] echo_gate_always
   static EchoGateConfig from_config(const Json& cfg);  // [audio] echo_margin_db, echo_aec
+  EchoGateConfig relaxed_for_cleaned_stream(EchoMode mode) const {
+    EchoGateConfig c = *this;
+    c.always = false;
+    c.tail_ms = mode == EchoMode::Off ? 0.0 : (c.tail_ms < kCleanedTailMs ? c.tail_ms : kCleanedTailMs);
+    return c;
+  }
 };
 
 /// The gate's DSP, without devices: reference and microphone energy on an 8 ms grid, the delay search, the echo gain and
@@ -90,6 +122,11 @@ class EchoGateModel {
   uint64_t frames_ = 0, muted_ = 0;
 };
 
+/// Whether the loopback gate is wanted next to the capture stream.  Pure: `system_ok` = Windows' AEC confirmed active, `dsp_ok` = the DSP runs.
+inline bool want_echo_gate(EchoMode m, bool system_ok, bool dsp_ok) {
+  return dsp_ok || m == EchoMode::Gate || m == EchoMode::Auto || (m == EchoMode::System && !system_ok);
+}
+
 /// The gate as the microphone uses it: a loopback thread on the default render endpoint feeds the model; apply() decides
 /// microphone frames in place (silences the echo).
 class EchoGate {
@@ -117,6 +154,10 @@ class EchoGate {
   const EchoCanceller& canceller() const { return aec_; }
   EchoCanceller& canceller() { return aec_; }
 
+  /// Called by the loopback thread (and feed_reference) with every reference packet; set before start().  The DSP canceller takes its reference here.
+  using ReferenceSink = std::function<void(const float*, size_t, double)>;
+  void set_reference_sink(ReferenceSink s) { sink_ = std::move(s); }
+
   /// Test seam: reference samples without a device (what the loopback thread does).
   void feed_reference(const float* x, size_t n, double end_ts);
   std::string status() const;
@@ -131,6 +172,7 @@ class EchoGate {
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> active_{false};
+  ReferenceSink sink_;
   void note_level(const float* x, size_t n, double end_ts);
   std::atomic<double> level_ms_{0.0};     // smoothed mean square of the loopback
   std::atomic<double> level_ts_{-1e9};    // when it was last updated (monotonic seconds)

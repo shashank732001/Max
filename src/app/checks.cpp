@@ -114,6 +114,21 @@ CheckRow check_mic(const Json& cfg) {
   }
 }
 
+// [audio] capture_mode: what actually runs (a mode that cannot start falls back to max, and says why).
+CheckRow check_capture_mode(const Json& cfg) {
+  try {
+    auto mic = ears::MicStream::from_config(cfg);
+    mic->start();
+    const std::string st = mic->capture_status();
+    const std::string active = mic->capture_mode_active();
+    const bool fell_back = st.find("->") != std::string::npos;
+    mic->stop();
+    return {"capture mode", true, active + (fell_back ? " (fallback)" : "") + ": " + st};
+  } catch (const std::exception& e) {
+    return {"capture mode", false, brief(e)};
+  }
+}
+
 CheckRow check_speakers(const Json& cfg) {
   try {
     const Json t = section(cfg, "tts"), a = section(cfg, "audio");
@@ -254,6 +269,7 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
   rows.push_back(check_vad(cfg));
   rows.push_back(check_kws(cfg));
   rows.push_back(check_mic(cfg));
+  rows.push_back(check_capture_mode(cfg));
   rows.push_back(check_speakers(cfg));
   {
     // The wake log (what the wake path did, for "why did Max not wake?"): where it is and whether it is on.  Never created by --check.

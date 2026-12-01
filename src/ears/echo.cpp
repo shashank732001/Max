@@ -55,6 +55,57 @@ EchoMode parse_echo_mode(std::string_view s, bool* bad) {
   return EchoMode::Auto;
 }
 
+const char* capture_mode_name(CaptureMode m) {
+  switch (m) {
+    case CaptureMode::Max: return "max";
+    case CaptureMode::Communications: return "communications";
+    case CaptureMode::DspAec: return "dsp_aec";
+  }
+  return "max";
+}
+
+CaptureMode parse_capture_mode(std::string_view s, bool* bad) {
+  std::string v(s);
+  std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (bad) *bad = false;
+  if (v == "max") return CaptureMode::Max;
+  if (v == "communications") return CaptureMode::Communications;
+  if (v == "dsp_aec") return CaptureMode::DspAec;
+  if (bad) *bad = true;
+  return CaptureMode::Max;
+}
+
+CaptureModeConfig CaptureModeConfig::from_config(const Json& cfg) {
+  CaptureModeConfig c;
+  const Json a = section(cfg, "audio");
+  if (a.contains("capture_mode")) {
+    if (a["capture_mode"].is_string()) c.mode = parse_capture_mode(a["capture_mode"].get<std::string>(), &c.bad);
+    else c.bad = true;
+  }
+  if (a.contains("dsp_aes") && a["dsp_aes"].is_number_integer()) {
+    const int v = a["dsp_aes"].get<int>();
+    c.aes = v >= 0 && v <= 2 ? v : 0;
+  }
+  return c;
+}
+
+audio::CaptureOptions capture_options_for(CaptureMode mode, EchoMode echo) {
+  audio::CaptureOptions o;
+  switch (mode) {
+    case CaptureMode::Max:
+      o.communications = echo == EchoMode::Auto || echo == EchoMode::System;
+      o.system_echo_reference = o.communications;
+      o.require_reference = echo == EchoMode::Auto;  // auto only keeps the system canceller when it has a reference
+      break;
+    case CaptureMode::Communications:
+      o.communications = o.system_echo_reference = o.require_reference = true;
+      break;
+    case CaptureMode::DspAec:
+      break;
+  }
+  return o;
+}
+
 EchoGateConfig EchoGateConfig::from_config(const Json& cfg) {
   EchoGateConfig c;
   const Json a = section(cfg, "audio");
@@ -321,6 +372,7 @@ void EchoGate::session(bool first, std::string& lost) {
       const double now = monotonic_seconds();
       note_level(resampled.data(), resampled.size(), now);
       if (cfg_.aec) aec_.push_reference(resampled.data(), resampled.size(), now);
+      if (sink_) sink_(resampled.data(), resampled.size(), now);
       std::lock_guard lk(mu_);
       model_.push_reference(resampled.data(), resampled.size(), now);
     }
@@ -374,6 +426,7 @@ double EchoGate::media_db() const {
 void EchoGate::feed_reference(const float* x, size_t n, double end_ts) {
   note_level(x, n, end_ts);
   if (cfg_.aec) aec_.push_reference(x, n, end_ts);
+  if (sink_) sink_(x, n, end_ts);
   std::lock_guard lk(mu_);
   model_.push_reference(x, n, end_ts);
 }

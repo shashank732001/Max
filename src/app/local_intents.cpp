@@ -210,6 +210,80 @@ const std::set<std::string> kNext = {"next song", "next track", "skip this song"
 const std::set<std::string> kPrevious = {"previous song", "previous track", "play the previous song", "play the previous track", "last song",
                                          "last track", "go back a song", "play previous song"};
 
+bool any_of_words(const std::vector<std::string>& w, std::initializer_list<const char*> set) {
+  for (const auto& x : w)
+    for (const char* c : set)
+      if (x == c) return true;
+  return false;
+}
+
+// "share my screen to the TV", "stop sharing", "mute the TV".  Conjunctive: every word must be one of the known ones (so "share my screen
+// on zoom" and "share this link" go to the model) and the verb, noun and destination must all be there.
+LocalIntent screen_share_intent(const char* action, const char* summary, bool ack) {
+  LocalIntent i;
+  i.kind = IntentKind::ScreenShare;
+  i.tool = "screen_share";
+  i.input = {{"action", action}};
+  i.spoken = "Done.";
+  i.summary = summary;
+  i.speak_tool_text = true;
+  i.speak_failure = true;
+  if (ack) i.ack = "Connecting to the TV.";
+  return i;
+}
+
+LocalIntent match_screen_share(std::vector<std::string> w) {
+  // Whisper spellings: "screenshare" / "screen-share", "n 95".
+  std::vector<std::string> n;
+  for (size_t k = 0; k < w.size(); ++k) {
+    if (w[k] == "screenshare" || w[k] == "screensharing") {
+      n.push_back("screen");
+      n.push_back(w[k] == "screenshare" ? "share" : "sharing");
+    } else if (w[k] == "n" && k + 1 < w.size() && w[k + 1] == "95") {
+      n.push_back("n95");
+      ++k;
+    } else {
+      n.push_back(w[k]);
+    }
+  }
+  w = std::move(n);
+  if (w.empty() || w.size() > 10) return {};
+  const std::string phrase = join(w);
+
+  static const std::set<std::string> vocab = {
+      "the", "my", "a", "an", "to", "on", "onto", "it", "this", "now", "as", "second", "again", "big", "screen", "laptop", "desktop", "display",
+      "monitor", "tv", "television", "triton", "tritan", "n95", "box", "share", "sharing", "mirror", "mirroring", "cast", "casting", "show",
+      "put", "send", "project", "throw", "extend", "extending", "extended", "stop", "end", "quit", "cancel", "disconnect", "make", "use", "turn",
+      "off", "sound", "audio", "volume", "mute", "unmute"};
+  static const std::set<std::string> bare = {"share my screen", "share the screen", "share my screen please", "screen share", "screen sharing",
+                                             "mirror my screen", "mirror my laptop", "cast my screen", "cast my laptop"};
+  static const std::set<std::string> status = {"am i sharing", "am i sharing my screen", "is my screen shared", "is my screen on the tv",
+                                               "is the tv showing my screen"};
+  if (status.count(phrase)) return screen_share_intent("status", "checked whether the screen is shared", false);
+  if (bare.count(phrase)) return screen_share_intent("share_mirror", "shared the screen to the TV", true);
+  for (const auto& x : w)
+    if (!vocab.count(x)) return {};
+
+  const bool dest = any_of_words(w, {"tv", "television", "triton", "tritan", "n95"}) || phrase.find("big screen") != std::string::npos;
+  const bool noun = any_of_words(w, {"screen", "laptop", "desktop", "display"});
+  if (any_of_words({w[0]}, {"stop", "end", "quit", "cancel", "disconnect"})) {
+    const std::vector<std::string> rest(w.begin() + 1, w.end());
+    const bool ok = w[0] == "disconnect" ? any_of_words(rest, {"tv", "television", "triton", "laptop"})
+                                         : any_of_words(rest, {"sharing", "mirroring", "casting", "extending", "share", "mirror", "cast"});
+    return ok ? screen_share_intent("stop", "stopped sharing the screen", false) : LocalIntent{};
+  }
+  if (dest && !noun && any_of_words(w, {"mute", "unmute", "sound", "audio", "volume"})) {
+    const bool on = any_of_words(w, {"unmute"}) || (!any_of_words(w, {"mute"}) && !any_of_words(w, {"off"}));
+    return screen_share_intent(on ? "sound_on" : "sound_off", on ? "turned the TV sound on" : "turned the TV sound off", false);
+  }
+  if ((any_of_words(w, {"extend", "extending", "extended"}) && noun) ||
+      (any_of_words(w, {"second"}) && any_of_words(w, {"screen", "monitor", "display"}) && dest))
+    return screen_share_intent("share_extend", "extended the screen to the TV", true);
+  if (any_of_words(w, {"share", "mirror", "cast", "show", "put", "send", "display", "project", "throw"}) && noun && dest)
+    return screen_share_intent("share_mirror", "shared the screen to the TV", true);
+  return {};
+}
+
 }  // namespace
 
 LocalClock local_clock_now() {
@@ -227,7 +301,7 @@ LocalClock local_clock_now() {
 
 LocalIntent match_local_intent(std::string_view heard) {
   std::vector<std::string> w = strip_padding(split_words(ears::normalise_heard(heard)));
-  if (w.empty() || w.size() > 8) return {};
+  if (w.empty() || w.size() > 10) return {};
   const std::string phrase = join(w);
 
   if (kTime.count(phrase)) return answer(IntentKind::Time);
@@ -240,6 +314,9 @@ LocalIntent match_local_intent(std::string_view heard) {
   if (kPlayPause.count(phrase)) return key_intent(IntentKind::Media, "playpause", "pressed play/pause");
   if (kNext.count(phrase)) return key_intent(IntentKind::Media, "nexttrack", "skipped to the next track");
   if (kPrevious.count(phrase)) return key_intent(IntentKind::Media, "prevtrack", "went back to the previous track");
+
+  if (auto sh = match_screen_share(w)) return sh;
+  if (w.size() > 8) return {};
 
   // "open the calculator", "launch chrome", "go to youtube dot com", "open the reddit website" ...
   bool open_verb = false, go_verb = false;

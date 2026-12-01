@@ -10,7 +10,7 @@
 
 namespace max::app {
 
-enum class IntentKind { None, Time, Date, Day, OpenApp, OpenSite, Volume, Mute, Media };
+enum class IntentKind { None, Time, Date, Day, OpenApp, OpenSite, Volume, Mute, Media, ScreenShare };
 
 /// A wall-clock reading, split up (injectable for tests).
 struct LocalClock {
@@ -26,6 +26,9 @@ struct LocalIntent {
   nlohmann::json input;       // the tool's arguments
   std::string spoken;         // a fixed confirmation for actions ("Opened.", "Done.")
   std::string summary;        // what happened, for the conversation note ("opened Calculator")
+  bool speak_tool_text = false;  // speak the tool's own sentence instead of `spoken` (screen_share)
+  bool speak_failure = false;    // a failed tool run is spoken here (its text) instead of being handed to the model
+  std::string ack;               // said before the tool runs, when it takes a while ("Connecting to the TV.")
   int volume_step = 0;        // volume intents: percentage points to add to the current volume (read first, then set); the tool is desktop_set_volume
   explicit operator bool() const { return kind != IntentKind::None; }
   bool is_action() const { return !tool.empty(); }

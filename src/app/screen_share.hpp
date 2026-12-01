@@ -13,10 +13,15 @@ struct ScreenShareOpts {
   std::wstring pipe = L"\\\\.\\pipe\\TritonScreenShare";
   std::wstring exe;           // TritonScreenShare.exe, started with --background when the pipe is missing (empty = never start it)
   int busy_ms = 6000;         // retry a busy pipe this long
+  int denied_ms = 2000;       // an access-denied pipe (the app runs elevated) is retried this long, then reported as such
   int read_ms = 6000;         // wait this long for the reply line
-  int start_wait_ms = 10000;  // after starting the exe, wait this long for the pipe
-  int share_wait_ms = 3000;   // after share_*, watch `status` this long to see whether it took
-  int poll_ms = 500;
+  int total_ms = 20000;       // hard budget for one share (every wait below is cut to what is left)
+  int start_wait_ms = 8000;   // after starting the exe, wait this long for the pipe
+  int find_ms = 6000;         // wait for the paired TV to be discoverable (paired_nearby) after a cold start
+  int find_warm_ms = 2500;    // the same when the app was already running
+  int connect_ms = 8000;      // after share_*, wait this long for status connected:true
+  int legacy_stable_ms = 4000;  // an app without the `connected` field: sharing this long without falling back to idle counts as "sent"
+  int poll_ms = 400;
 };
 
 /// `[triton] screen_share_exe` (defaults here, not in config_defaults()); default: the dist build under %USERPROFILE%\playground\TritonBundle when it exists.

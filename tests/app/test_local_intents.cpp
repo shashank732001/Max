@@ -71,6 +71,62 @@ TEST_CASE("local intents: the known phrasings match, with the wake words, polite
   }
 }
 
+TEST_CASE("local intents: screen share phrasings") {
+  struct C {
+    const char* said;
+    const char* action;
+  };
+  const C table[] = {
+      {"share my screen", "share_mirror"},
+      {"Max, share my screen to the TV", "share_mirror"},
+      {"share my screen to Triton", "share_mirror"},
+      {"mirror my laptop on the TV", "share_mirror"},
+      {"cast my screen to the tv please", "share_mirror"},
+      {"put my laptop on the tv", "share_mirror"},
+      {"show my screen on the television", "share_mirror"},
+      {"can you share my screen to the N95", "share_mirror"},
+      {"share my screen to the n 95", "share_mirror"},
+      {"screen share", "share_mirror"},
+      {"screenshare", "share_mirror"},
+      {"extend my screen to the TV", "share_extend"},
+      {"extend my display", "share_extend"},
+      {"use the TV as a second screen", "share_extend"},
+      {"make the tv a second monitor", "share_extend"},
+      {"stop sharing", "stop"},
+      {"stop sharing my screen", "stop"},
+      {"stop mirroring", "stop"},
+      {"stop casting to the tv", "stop"},
+      {"disconnect the tv", "stop"},
+      {"end the screen share", "stop"},
+      {"mute the TV", "sound_off"},
+      {"mute the tv sound", "sound_off"},
+      {"turn the tv sound off", "sound_off"},
+      {"unmute the tv", "sound_on"},
+      {"turn the tv sound on", "sound_on"},
+      {"am I sharing my screen", "status"},
+      {"is my screen on the tv", "status"},
+  };
+  for (const auto& c : table) {
+    CAPTURE(c.said);
+    const LocalIntent in = match_local_intent(c.said);
+    REQUIRE(in.kind == IntentKind::ScreenShare);
+    CHECK(in.tool == "screen_share");
+    CHECK(in.input["action"] == c.action);
+    CHECK(in.speak_tool_text);
+    CHECK(in.speak_failure);
+    CHECK(in.ack.empty() == !std::string(c.action).starts_with("share_"));
+  }
+  const char* none[] = {"share this link with Anna", "share my screen on zoom", "cast of the movie", "mirror image", "show me the tv guide",
+                        "extend the deadline", "stop the music", "stop", "put the tv on", "what is screen sharing", "share my screen with Anna and Bob",
+                        "stop sharing this link"};
+  for (const char* s : none) {
+    CAPTURE(s);
+    CHECK(match_local_intent(s).kind != IntentKind::ScreenShare);
+  }
+  CHECK(match_local_intent("mute").kind == IntentKind::Mute);
+  CHECK(match_local_intent("unmute").kind == IntentKind::Mute);
+}
+
 TEST_CASE("local intents: volume up and down are a step from the current volume, never a key press") {
   const LocalIntent up = match_local_intent("Hey Max, turn the volume up");
   const LocalIntent down = match_local_intent("quieter");
@@ -350,4 +406,29 @@ TEST_CASE("local intents (app): if the volume cannot be read the model takes the
   REQUIRE(wait_until([&] { return r.voice->texts().size() == 1; }));
   CHECK(r.voice->texts() == std::vector<std::string>{"I couldn't change it."});
   CHECK(calls->list.size() == 1);  // only the read happened
+}
+
+TEST_CASE("local intents (app): a screen share is acknowledged, the tool's sentence is spoken verbatim, the model is not asked") {
+  Rig r;
+  auto calls = std::make_shared<Calls>();
+  use_intents(r, calls, LocalToolResult{true, true, "Sharing your screen to the TV."});
+  r.ears->wakes = {"share my screen to the TV"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  REQUIRE(calls->list.size() == 1);
+  CHECK(calls->list[0] == std::make_pair(std::string("screen_share"), std::string(R"({"action":"share_mirror"})")));
+  CHECK(r.voice->texts() == std::vector<std::string>{"Connecting to the TV.", "Sharing your screen to the TV."});
+  CHECK(r.brain->asked_copy().empty());
+}
+
+TEST_CASE("local intents (app): a failed screen share is spoken here and never reaches the model") {
+  Rig r;
+  auto calls = std::make_shared<Calls>();
+  use_intents(r, calls, LocalToolResult{true, false, "I can't see the TV. It needs to be in Show here."});
+  r.ears->wakes = {"share my screen to the TV"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  CHECK(r.voice->texts() == std::vector<std::string>{"Connecting to the TV.", "I can't see the TV. It needs to be in Show here."});
+  CHECK(r.brain->asked_copy().empty());
+  CHECK(calls->list.size() == 1);
 }

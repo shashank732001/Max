@@ -605,6 +605,7 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
         log_warn("app", "gate begin_turn failed: {}", e.what());
       }
     }
+    if (!in.ack.empty()) say(in.ack);
     LocalToolResult r;
     r.allowed = true;
     try {
@@ -629,10 +630,14 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
       reply = strip(r.text).empty() ? std::string("That was blocked.") : strip(r.text);
       did = "tried it but the safety system blocked it";
     } else if (!r.ok) {
-      log_info("app", "a local action did not work; the model takes the request");
-      return false;
+      if (!in.speak_failure || strip(r.text).empty()) {
+        log_info("app", "a local action did not work; the model takes the request");
+        return false;
+      }
+      reply = strip(r.text);  // a failed share is told here and never handed to the model (it would retry and drift to clicking)
+      did = "tried it: " + reply;
     } else {
-      reply = in.spoken;
+      reply = in.speak_tool_text && !strip(r.text).empty() ? strip(r.text) : in.spoken;
       did = in.summary;
     }
   } else {

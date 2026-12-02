@@ -371,6 +371,7 @@ void EchoGate::session(bool first, std::string& lost) {
       if (resampled.empty()) continue;
       const double now = monotonic_seconds();
       note_level(resampled.data(), resampled.size(), now);
+      loopback_.push(resampled.data(), resampled.size(), now);
       if (cfg_.aec) aec_.push_reference(resampled.data(), resampled.size(), now);
       if (sink_) sink_(resampled.data(), resampled.size(), now);
       std::lock_guard lk(mu_);
@@ -425,6 +426,7 @@ double EchoGate::media_db() const {
 
 void EchoGate::feed_reference(const float* x, size_t n, double end_ts) {
   note_level(x, n, end_ts);
+  loopback_.push(x, n, end_ts);
   if (cfg_.aec) aec_.push_reference(x, n, end_ts);
   if (sink_) sink_(x, n, end_ts);
   std::lock_guard lk(mu_);

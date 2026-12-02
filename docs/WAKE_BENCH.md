@@ -79,3 +79,66 @@ wake hits 8/8, 8/8, 8/8 (was 6/8), 7/9.  Louder room (`--room-db -60`): -48 dBFS
 Not met: media hits at 0 / -6 dB did not rise (22 / 18 -> 21 / 18).  Those misses are the film's speech winning the transcript and the spotter hearing nothing (`--verbose`); the
 only lever that is left is the spotter (M5 changed nothing).  The +6 dB loss from 26 to 25 is the price of F1: three of the old hits were empty-transcript wakes, the class that woke him under the film.
 Quiet-room false wakes stayed 0 in every run.  Caveats: SAPI voices, one noise recording, 23 clips per cell (+-10 points); the -54 dBFS cells need `lift` (the lift engages at -58 now).
+
+## Raw capture AEC (2026-12-02): does a linear microphone path let the canceller work?
+
+Hypothesis: the shared-mode mic is vendor-processed (NS / AGC / beamforming), so mic vs loopback is nonlinear; open it RAW (`AUDCLNT_STREAMOPTIONS_RAW`) and the NLMS (or the Voice Capture DSP) can cancel.
+Result: **no.  Raw capture is accepted on this laptop but gives no echo reduction; nothing was made selectable and `capture_mode = "max"` is unchanged.**
+
+Tools (all opt-in, product path untouched): `CaptureOptions::raw` (src\audio\capture.*, nothing in the app sets it); `max_echo_rec --raw 1` (records the mic RAW; also prints whether RAW was accepted and the effect list);
+`max_wake_bench --front aec` (the product's NLMS `EchoCanceller` on every frame, i.e. what a "raw_aec" mode would run) and, for every front, the median per-32 ms block reduction next to the energy ratio ("echo reduction" line).
+
+Device: default mic "Microphone Array" (Intel Smart Sound, 48 kHz 2 ch float).  Plain stream effect list: AEC, NS, AGC, OEM 6f64adce, 6f64adc4 all ON.  With RAW requested `SetClientProperties` is accepted and the effect list comes back empty
+(so Windows did bypass its effects; the endpoint's registry property RawProcessingSupported reads 0, so the driver's own firmware path is not bypassed).
+
+Recordings (never committed; `build\echo_bench\raw\`): 25 s each, film narration (`media_m10`, -30 dBFS) and music (`media_moderate50`, -30 dBFS), system volume 81 %, plain vs raw mic, mic + loopback in one dump.
+Single-talk blocks = every loud block of the media-alone pass after 3 s (nobody talking).
+
+| recording | mic stream | stock NLMS (recorder) | `aec` front, energy / median block | `dsp` front, energy / median block |
+|---|---|---|---|---|
+| film | plain | -1.2 dB | -0.6 / -1.8 dB | +1.8 / +7.4 dB |
+| film | raw | -1.4 dB | -0.5 / -0.3 dB | +1.2 / +4.2 dB |
+| music | plain | -6.7 dB | -0.1 / -0.9 dB | -0.1 / -0.7 dB |
+| music | raw | -8.6 dB | -0.0 / -1.5 dB | +1.4 / +3.5 dB |
+
+Target was >= 15 dB: missed by about 14 dB in every row.  Why (offline, same dumps): waveform cross-correlation of mic against the best-lag loopback is 0.02 to 0.05 over 4 s windows (0.06 to 0.1 median, 0.37 max over 0.25 s windows, 150-600 Hz), coherence 0.01 in every band, in raw and plain alike;
+the 100 Hz envelopes do correlate (0.4 at about 100 ms), so the echo is there (mic about 13 dB under the loopback) but its waveform is not predictable from the loopback.  The mic-to-loopback band ratios of raw and plain differ by 1-2 dB only.
+The loopback itself is 12 dB louder than the file (a render-side effect), and the speaker-protection / hardware DSP after the loopback tap and the mic-array firmware are outside Windows' RAW switch.
+Alignment is not the problem: shifting the reference time stamps by -80 to +200 ms moves the `dsp` front only between +0.7 and +1.5 dB (energy; median block +0.8 to +6.8 dB), and the NLMS finds its own delay (-0.5 dB at every shift).
+
+Owner-clip wake hits (SAPI clips mixed at SNR +6 / 0 / -6 / -12 dB, 4 clips per cell, so +-25 points; media alone 0 false wakes in all 12 runs):
+
+| recording | front | hits +6 / 0 / -6 / -12 |
+|---|---|---|
+| film plain | max / aec / dsp | 2 3 1 1 of 4 / 2 2 1 0 / 1 1 1 0 |
+| film raw | max / aec / dsp | 4 2 2 0 / 4 2 0 0 / 3 1 1 0 |
+| music plain | max / aec / dsp | 3 3 3 2 / 3 3 1 0 / 3 3 2 0  (3 3 3 4 clips) |
+| music raw | max / aec / dsp | 4 4 2 1 / 4 4 1 0 / 4 3 0 0 |
+
+Raw capture itself does not change the plain-front rate beyond that noise; `aec` and `dsp` never beat `max` and lose at -6 / -12 dB, as in the 2026-11-25 baseline.
+Conclusion: on this laptop no linear canceller (NLMS, DSP) can remove the speaker sound, raw or not.  What remains is the suppressor route (spectral subtraction driven by the loopback, ECHO_NOISE_PLAN section 4), the speaker veto, or an external reference; raw capture is worth retrying on a USB / headset mic.
+Reproduce: `max_echo_rec --play X.wav --out D.dump --raw 1`, then `max_wake_bench --ref D.dump --owner build\echo_bench\owner --snr 6,0,-6,-12 --front max,aec,dsp --chunk 4` (rename the dump so it does not contain "music": those are skipped for owner clips).
+
+
+## Speaker-voice veto (2026-12-02)
+
+Max must never act on speech that came out of the laptop's own speakers.  `src/ears/speaker_veto.*` compares a wake / command utterance with the WASAPI loopback of the same time span
+(`EchoGate::loopback()`, a 10 s ring that is always filled while the loopback runs): log band-energy envelope correlation (20 mel-ish bands, 8 ms hop, lags -100..600 ms) and, from correlation 0.30, the loopback decoded with the wake
+model (veto when it holds the wake phrase, or 85 % of the microphone transcript words).  Veto = correlation >= 0.78 OR transcript match.  Only runs when the loopback RMS over the span is >= -50 dBFS (quiet room: no decode, no change).
+Points: A = wake match final in `Ears::wait_for_wake`; B = `listen` / `listen_reply` transcript, the dangling-sentence extensions and the continuation watch.  Barge-in (`listen_interrupt`) is not covered.
+Each decision is a `veto` line in wake.log (speakers dBFS, correlation, lag, transcript match, overlap).  Config: `[audio] speaker_veto`, `speaker_veto_corr`, `speaker_veto_assist`, `speaker_veto_text`, `speaker_veto_playing_db`.
+
+Bench (`max_wake_bench --ref ... --owner ... --snr 6,0,-6,-12 --front lift --chunk 4 --quiet-clips 1 [--veto 1] [--speaker 1] [--veto-corr X --veto-assist X --veto-text X]`; 5 recordings, 367 s of media, 48 owner clips, ~48 events per SNR).
+`--speaker 1` plays the owner clips through the speakers instead: into the loopback, and into the microphone 96 ms later (the recording's own echo delay), high-passed and soft-clipped, at the SNR relative to the echo, on top of the real media echo.
+
+| case | veto | +6 | 0 | -6 | -12 | media-alone false wakes |
+|---|---|---|---|---|---|---|
+| owner voice, hits | off | 30 | 29 | 26 | 16 | 1 |
+| owner voice, hits | on (corr 0.78, text 0.85) | 32 | 29 | 26 | 17 | 0 |
+| speakers say "Max ..." (clips played), acts | off | 20 | 17 | 8 | 0 | 1 |
+| speakers say "Max ..." (clips played), acts | on | 2 | 8 | 3 | 1 | 0 |
+
+(Hit counts differ in the denominators by 0-3 events because events a media-alone wake covers are excluded; the owner rate is unchanged within noise.  Earlier settings: text 0.6 cost the owner 1 / 3 / 4 / 1 hits; corr 0.62 cost 0 / 1 / 4 / 4.)
+Facts that set the thresholds: this laptop's real media echo correlates with its loopback only 0.51-0.78 (nonlinear vendor path), the owner's utterances over media reach 0.72 (median 0.36), speaker clips median 0.59 (max 0.79), the one media-alone false wake ("Max bean was released ...") 0.71.
+So the envelope alone cannot separate them; the 0.78 cut vetoes only near-copies and the transcript carries the rest.  **Not zero**: 12 of 48 speaker-clip wakes still got through at 0 dB (8) and -6 dB (3), when the keyword spotter woke on audio whose transcript did not match the loopback's.
+Cost: one extra Moonshine decode of the loopback span only when the loopback plays and the envelope correlation is >= 0.30; no decode in a quiet room.

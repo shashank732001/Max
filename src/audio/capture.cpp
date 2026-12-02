@@ -119,7 +119,27 @@ void CaptureStream::session(bool first, std::string& lost, bool& opened) {
     fmt = describe(mix);
     if (!((fmt.is_float && fmt.bits == 32) || (!fmt.is_float && (fmt.bits == 16 || fmt.bits == 24 || fmt.bits == 32))))
       return "unsupported device sample format";
-    if (comm) {
+    raw_active_ = false;
+    if (options_.raw) {
+      // Whether the driver honours RAW is not known beforehand (RawProcessingSupported reads 0 on the development laptop yet the effect list
+      // empties): the caller checks raw_active() and the measured result, not this call.
+      ComPtr<IAudioClient2> c2;
+      if (FAILED(client->QueryInterface(__uuidof(IAudioClient2), c2.put_void())) || !c2) {
+        note("IAudioClient2 is not available");
+      } else {
+        AudioClientProperties props{};
+        props.cbSize = sizeof(props);
+        props.eCategory = AudioCategory_Other;
+        props.Options = AUDCLNT_STREAMOPTIONS_RAW;
+        const HRESULT hr2 = c2->SetClientProperties(&props);
+        if (FAILED(hr2)) {
+          note("raw capture refused: " + hresult_text(hr2));
+        } else {
+          raw_active_ = true;
+          note("raw capture accepted");
+        }
+      }
+    } else if (comm) {
       ComPtr<IAudioClient2> c2;
       HRESULT h2 = client->QueryInterface(__uuidof(IAudioClient2), c2.put_void());
       if (FAILED(h2) || !c2) {

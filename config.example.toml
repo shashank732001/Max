@@ -21,7 +21,7 @@
 #                              # communications = Windows' echo canceller with the speakers as reference (plain mic when Windows refuses);
 #                              # dsp_aec = the Windows Voice Capture DSP (echo cancellation + noise suppression, speaker loopback as reference).
 #                              # A mode that cannot start falls back to max.  `max.exe --check` shows what runs.  When a real canceller runs the
-#                              # old loopback gate is relaxed (tail 500 ms, never "always").  Measured: dsp_aec removes ~17-25 dB of speaker echo
+#                              # old loopback gate is relaxed (tail 500 ms, never "always").  Measured: dsp_aec removes ~17-25 dB of speaker echo on a synthetic linear echo, but only 1-2 dB on real media through the development laptop (docs/WAKE_BENCH.md, "Raw capture AEC"); no capture_mode removes real speaker echo there yet
 # dsp_aes = 0                  # dsp_aec only: residual echo suppression 0 (off) / 1 / 2.  2 removes more echo but also ~13 dB of your own voice
 # echo_margin_db = 6.0         # gate: your voice must be this far above the predicted echo to pass
 # echo_gate_tail_ms = 2000     # the loopback gate (silences what looks like the speakers' sound) is applied only this long after Max last spoke:
@@ -38,6 +38,14 @@
 # mic_lift_engage_db = -32.0   # a peak above this is loud enough and never lifted
 # media_loud_db = -45.0        # the speaker loopback (what the laptop plays) above this RMS = a video or music is playing.  Then, while Max waits for his name,
 #                              # a voice that never pauses (the video's) is cut every [wake] media_chunk_s seconds instead of becoming one 20 s blob
+# speaker_veto = true          # Max never acts on what came out of the laptop's own speakers (a film saying "Max, open Chrome"), only on your live voice, also while media plays.
+#                              # Every wake and every command heard while the loopback is above speaker_veto_playing_db is compared with what the speakers played in
+#                              # the same stretch (envelope correlation, and the loopback decoded with the wake model); a match is dropped and logged in wake.log as "veto".
+#                              # A quiet room does nothing.  false = off
+# speaker_veto_corr = 0.78     # envelope correlation (0..1) of the microphone and the loopback that vetoes by itself (media echo on this laptop reaches only 0.5-0.8, your voice over media up to 0.72)
+# speaker_veto_assist = 0.30   # from this correlation the loopback is also decoded; the wake phrase in it (or the words of your command) vetoes
+# speaker_veto_text = 0.85     # share of the words of the microphone transcript that the loopback text must also hold
+# speaker_veto_playing_db = -50.0  # loopback RMS over the utterance below this = nothing was playing, no check
 # duck_media = true            # while Max listens, thinks and talks (from the wake word until the conversation ends, follow-up window included) every OTHER
 #                              # program's audio session (a YouTube tab, a music player) is turned down to duck_level of its own volume, then put back exactly;
 #                              # a session you or the app moved meanwhile is left alone.  Only per-app mixer volumes change, never the master volume.  false = off

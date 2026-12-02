@@ -26,6 +26,9 @@ struct CaptureOptions {
   /// reference the communications processing removed no echo on the development laptop but still applies noise
   /// suppression and AGC to the owner's voice.  "auto" sets this; an explicit `echo_cancel = system` does not.
   bool require_reference = false;
+  /// Open with AUDCLNT_STREAMOPTIONS_RAW (IAudioClient2): no vendor effects (NS, AGC, beamforming), so the path is linear and an adaptive
+  /// canceller can work.  Falls back to the plain stream (note in aec_note()) when the device does not support raw processing.
+  bool raw = false;
 };
 
 /// Whether a stream asked for in the communications category should stay there, given whether Windows accepted the render
@@ -69,6 +72,8 @@ class CaptureStream {
   bool system_aec_active() const { return aec_active_.load(); }
   /// One line on what the system echo cancellation did ("active", or why it is not); empty when not requested.
   std::string aec_note() const { return aec_note_; }
+  /// True when the stream was opened with AUDCLNT_STREAMOPTIONS_RAW and Windows accepted it (after start()).
+  bool raw_active() const { return raw_active_.load(); }
 
  private:
   void run();
@@ -85,6 +90,7 @@ class CaptureStream {
   std::string start_error_;
   CaptureOptions options_;
   std::atomic<bool> aec_active_{false};
+  std::atomic<bool> raw_active_{false};
   std::string aec_note_;
   bool ref_logged_ = false;  // the reference-binding outcome is logged once per run (session thread only)
   std::atomic<int> start_state_{0};  // 0 starting, 1 ok, 2 failed

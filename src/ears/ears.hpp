@@ -22,6 +22,7 @@
 #include "ears/idle_watchdog.hpp"
 #include "ears/mic.hpp"
 #include "ears/near_end.hpp"
+#include "ears/speaker_veto.hpp"
 #include "audio/lift.hpp"
 #include "wake/kws.hpp"
 #include "wake/kws_pending.hpp"
@@ -182,6 +183,9 @@ class Ears final : public IEars {
   /// Condition the wake-pass audio (short idle clips) and transcribe it; `clip` receives what was decoded.
   std::string transcribe_wake(const Audio& audio, const audio::UtteranceStats& st, audio::WakeClip& clip);
   void maybe_early();
+  /// The speaker-voice veto (ears/speaker_veto.hpp): true when the utterance `mic` (ending at `end_ts`, monotonic) is what the speakers played.
+  /// Logs every decision made while the speakers were playing.  `where` names the veto point for the log.
+  bool speaker_vetoed(const Audio& mic, double end_ts, bool wake_point, const std::string& mic_text, const char* where);
   void update_media_mode();
   /// The idle watchdog (see ears/idle_watchdog.hpp): called for every frame while waiting for the wake word, and at each utterance boundary.
   void idle_tick(bool boundary);
@@ -233,6 +237,8 @@ class Ears final : public IEars {
   double media_chunk_s_ = kMediaChunkS, media_carry_ms_ = kMediaCarryMs, media_on_db_ = kMediaLoudDb, media_quiet_since_ = 0;
   bool media_mode_ = false, chunk_applied_ = false;
   IdleWatchdog watchdog_;
+  SpeakerVetoConfig veto_cfg_;
+  double frame_ts_ = 0, utt_end_ts_ = 0;  // the end time of the last microphone frame read, and of the utterance next_utterance returned (listening thread only)
   double lvl_start_ = 0, lvl_sq_ = 0, lvl_peak_ = 0;  // the idle level line (listening thread only)
   size_t lvl_frames_ = 0, lvl_voice_ = 0, refreshes_ = 0;
   bool idle_had_utterance_ = false;

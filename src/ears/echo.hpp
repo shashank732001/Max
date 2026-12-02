@@ -24,6 +24,7 @@
 #include "audio/capture.hpp"
 #include "core/config.hpp"
 #include "ears/aec.hpp"
+#include "ears/speaker_veto.hpp"
 
 namespace max::ears {
 
@@ -151,6 +152,8 @@ class EchoGate {
   /// Adaptive echo cancellation of one microphone frame (kFrame samples ending at ts) with the loopback as reference:
   /// fills `out` and returns true.  False (nothing filled) when the canceller is off or the loopback is not running.
   bool cancel(const float* frame, double ts, EchoCanceller::Out& out);
+  /// The last ~10 s of the loopback (always filled while it runs, whatever the canceller does): the speaker-voice veto reads it.
+  const LoopbackRing& loopback() const { return loopback_; }
   const EchoCanceller& canceller() const { return aec_; }
   EchoCanceller& canceller() { return aec_; }
 
@@ -173,6 +176,7 @@ class EchoGate {
   std::atomic<bool> stop_{false};
   std::atomic<bool> active_{false};
   ReferenceSink sink_;
+  LoopbackRing loopback_;
   void note_level(const float* x, size_t n, double end_ts);
   std::atomic<double> level_ms_{0.0};     // smoothed mean square of the loopback
   std::atomic<double> level_ts_{-1e9};    // when it was last updated (monotonic seconds)

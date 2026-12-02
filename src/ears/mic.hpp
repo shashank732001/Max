@@ -204,6 +204,12 @@ class MicStream {
     if (media_override_on_.load()) return media_override_db_.load();
     return gate_ ? gate_->media_db() : -120.0;
   }
+  /// What the speakers played during [t0, t0 + n/16000) (monotonic seconds, 16 kHz); false without a running loopback.  The test seam replaces it.
+  bool loopback_span(double t0, size_t n, std::vector<float>& out) const {
+    if (loopback_test_) return loopback_test_(t0, n, out);
+    return gate_ && gate_->active() && gate_->loopback().copy(t0, n, out);
+  }
+  void set_loopback_for_test(std::function<bool(double, size_t, std::vector<float>&)> f) { loopback_test_ = std::move(f); }
   /// Test seam: report this loopback level instead of the real one.
   void set_media_db_for_test(double db) {
     media_override_db_ = db;
@@ -241,6 +247,7 @@ class MicStream {
   EchoMode echo_mode_ = EchoMode::Off;
   EchoGateConfig echo_cfg_;
   std::unique_ptr<EchoGate> gate_;
+  std::function<bool(double, size_t, std::vector<float>&)> loopback_test_;
   std::string echo_note_;
   CaptureModeConfig cap_cfg_;
   audio::CaptureOptions fallback_opts_;

@@ -48,6 +48,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
     ack_mute_short_s_ = std::max(0.0, a.value("ack_mute_short_ms", kAckMuteShortS * 1000.0)) / 1000.0;
     media_on_db_ = a.value("media_loud_db", media_on_db_);
   }
+  veto_cfg_ = SpeakerVetoConfig::from_config(cfg);
   kws_standalone_ = wake.value("kws_standalone", kws_standalone_);
   media_chunk_s_ = wake.value("media_chunk_s", media_chunk_s_);
   media_carry_ms_ = wake.value("media_carry_ms", media_carry_ms_);
@@ -226,6 +227,7 @@ std::string Ears::wait_for_wake() {
     log_wake_heard(st, clip, text, match, match.matched ? "WAKE" : "no wake", kws_tag);
     if (!match.matched) continue;
     last_near_miss_ = 0;
+    if (speaker_vetoed(*audio, utt_end_ts_, true, text, "wake")) continue;
     if (marginal) fire_capture();
     {
       std::lock_guard lk(timing_mu_);
@@ -275,6 +277,7 @@ std::optional<std::string> Ears::listen_impl(double timeout_s, bool reply) {
   note_capture(!reply);  // an answer to a question: no tick and no mute, the action follows at once
   wake_log("command", "{} captured ({:.1f} s)", reply ? "answer" : "command", static_cast<double>(audio->size()) / kRate);
   std::string text = transcribe_final(*d_.command_stt, *audio);
+  if (!text.empty() && speaker_vetoed(*audio, utt_end_ts_, false, text, reply ? "answer" : "command")) return std::nullopt;
   extend_dangling(*audio, text);
   {
     std::lock_guard lk(timing_mu_);
@@ -663,6 +666,10 @@ void Ears::continuation_loop(std::function<void()> on_speech) {
         const std::string text = transcribe(*d_.command_stt, *utterance);
         log_debug("ears", "continuation heard {} characters", text.size());
         announced = false;
+        if (!text.empty() && speaker_vetoed(*utterance, frame->ts, false, text, "continuation")) {
+          set_state(Cont::None);  // the speakers, not the owner
+          continue;
+        }
         if (text.empty()) {
           set_state(Cont::None);  // a noise: nothing to add
           continue;
@@ -874,7 +881,7 @@ std::vector<float> Ears::extend_dangling(Audio audio, std::string& text) {
   for (int i = 0; i < kDanglingMaxExtensions; ++i) {
     if (dangling_wait_s_ <= 0 || !wake::ends_with_dangling_word(text)) break;
     auto more = next_utterance(dangling_wait_s_);
-    if (!more) break;
+    if (!more || speaker_vetoed(*more, utt_end_ts_, false, {}, "continuation")) break;
     audio.insert(audio.end(), more->begin(), more->end());
     text = transcribe(*d_.command_stt, audio);
     log_debug("ears", "kept listening: the sentence was not finished");
@@ -886,7 +893,7 @@ wake::WakeMatch Ears::extend_wake(Audio audio, wake::WakeMatch match) {
   for (int i = 0; i < kDanglingMaxExtensions; ++i) {
     if (dangling_wait_s_ <= 0 || !wake::ends_with_dangling_word(match.remainder)) break;
     auto more = next_utterance(dangling_wait_s_);
-    if (!more) break;
+    if (!more || speaker_vetoed(*more, utt_end_ts_, false, {}, "continuation")) break;
     audio.insert(audio.end(), more->begin(), more->end());
     wake::WakeMatch again = matcher_.match(transcribe(*d_.wake_stt, audio));
     if (!again.matched) break;
@@ -919,6 +926,7 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
       continue;
     }
+    frame_ts_ = frame->ts;
     if (early_mode_ == 1) idle_account(*frame);  // the level before the lift
     if (frame->samples.size() == audio::kFrameSamples) lift_.process(frame->samples.data(), frame->samples.size());
     update_media_mode();
@@ -926,11 +934,16 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
       d_.kws->feed(frame->samples.data(), frame->samples.size());
       kp_.frame(frame->samples.data(), frame->samples.size(), d_.kws->fed_samples());
     }
-    if (auto u = segmenter_.feed(frame->samples.data())) return u;
+    if (auto u = segmenter_.feed(frame->samples.data())) {
+      utt_end_ts_ = frame_ts_;
+      return u;
+    }
     if (early_mode_ == 1 && d_.kws && kws_standalone_) {
       kp_.add(d_.kws->take_hits(0));  // hits are read as they come, not only when an utterance closes
       if (auto c = kp_.mature(d_.kws->fed_samples(), segmenter_.speaking() || media_mode_)) {
         synth_ = std::move(c);
+        // the clip ends wait_s after the hit (or now, if that is later than now)
+        utt_end_ts_ = frame_ts_ - static_cast<double>(std::max<int64_t>(0, d_.kws->fed_samples() - (synth_->hit.end_sample + static_cast<int64_t>(kp_.wait_s * 16000.0)))) / 16000.0;
         return synth_->samples;
       }
     }
@@ -945,6 +958,39 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
     maybe_early();
     if (deadline && !segmenter_.speaking() && now_s() > *deadline) return std::nullopt;
   }
+}
+
+bool Ears::speaker_vetoed(const Audio& mic, double end_ts, bool wake_point, const std::string& mic_text, const char* where) {
+  if (!veto_cfg_.enabled || end_ts <= 0 || mic.empty()) return false;
+  const double dur = static_cast<double>(mic.size()) / kRate;
+  std::vector<float> ref;
+  const size_t nr = static_cast<size_t>((kVetoLeadS + dur + kVetoTailS) * kRate);
+  if (!d_.mic->loopback_span(end_ts - dur - kVetoLeadS, nr, ref)) return false;
+  VetoQuery q;
+  q.mic = mic.data();
+  q.nm = mic.size();
+  q.ref = ref.data();
+  q.nr = ref.size();
+  q.wake_point = wake_point;
+  q.mic_text = mic_text;
+  VetoHooks h;
+  h.transcribe = [&](const float* p, size_t n) {
+    std::vector<float> seg(p, p + n);  // a quiet loopback is lifted to a normal level first (the wake transcriber returns nothing for very quiet speech)
+    float pk = 1e-6f;
+    for (float v : seg) pk = std::max(pk, std::fabs(v));
+    for (float& v : seg) v *= 0.3f / pk;
+    return d_.wake_stt->transcribe(seg.data(), seg.size());
+  };
+  h.is_wake = [&](const std::string& t) { return matcher_.match(t, dur).matched; };
+  const VetoResult r = speaker_veto(veto_cfg_, q, h);
+  if (r.checked) {
+    log_info("ears", "speaker veto ({}): {} - speakers {:.0f} dBFS, envelope correlation {:.2f} at {:.0f} ms{}", where, r.veto ? "VETOED, the speakers said it" : "passed", r.ref_db, r.corr,
+             r.lag_ms, r.text_tried ? std::format(", loopback transcript {}", r.text_match ? "matches" : "does not match") : std::string());
+    wake_log("veto", "{} ({}): speakers {:.0f} dBFS, envelope correlation {:.2f} at {:.0f} ms (veto at {:.2f}), loopback text {}{}{}", r.veto ? "VETOED" : "passed", where, r.ref_db, r.corr, r.lag_ms,
+             veto_cfg_.corr, r.text_tried ? (r.text_match ? "matches" : "does not match") : "not tried",
+             r.text_tried ? std::format(" (word overlap {:.2f})", r.overlap) : std::string(), r.veto ? std::format(", reason: {}", r.why) : std::string());
+  }
+  return r.veto;
 }
 
 // While the speakers play loudly (the loopback level) and Max waits for his name, utterances are cut every media_chunk_s_ seconds.

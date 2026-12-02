@@ -3,7 +3,7 @@
 //   * the microphone (plain WASAPI capture, 16 kHz, in the 32 ms frames Max uses), and
 //   * the WASAPI loopback of the default render device (what the speakers were given), time-stamped like Max does,
 // into one dump file (records [u8 1=reference 2=microphone][f64 end time][u32 n][n x f32]; max_aec_replay and max_wake_bench --ref read it).
-//   max_echo_rec --play MEDIA.wav --out DUMP [--lead 1.5] [--tail 2.0]
+//   max_echo_rec --play MEDIA.wav --out DUMP [--lead 1.5] [--tail 2.0] [--raw 1]
 // The sound is audible for the length of MEDIA.wav.
 #include <windows.h>
 #include <endpointvolume.h>
@@ -52,7 +52,7 @@ void print_volume() {
 }
 
 // Which Windows audio effects (echo cancellation, noise suppression, ...) the default microphone's plain shared stream has switched on.
-void print_effects() {
+void print_effects(bool raw) {
   audio::ComScope com;
   audio::ComPtr<IMMDevice> dev;
   audio::ComPtr<IAudioClient> client;
@@ -61,6 +61,16 @@ void print_effects() {
   WAVEFORMATEX* mix = nullptr;
   if (!audio::open_endpoint(true, "", dev, err) || FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void())) ||
       FAILED(client->GetMixFormat(&mix)) ||
+      (raw && [&] {  // --raw 1: ask for AUDCLNT_STREAMOPTIONS_RAW before Initialize, then list what Windows still applies
+        audio::ComPtr<IAudioClient2> c2;
+        AudioClientProperties pr{};
+        pr.cbSize = sizeof(pr);
+        pr.eCategory = AudioCategory_Other;
+        pr.Options = AUDCLNT_STREAMOPTIONS_RAW;
+        const bool failed = FAILED(client->QueryInterface(__uuidof(IAudioClient2), c2.put_void())) || FAILED(c2->SetClientProperties(&pr));
+        std::printf("raw client properties %s\n", failed ? "refused" : "accepted");
+        return failed;
+      }()) ||
       FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2'000'000, 0, mix, nullptr)) ||
       FAILED(client->GetService(__uuidof(IAudioEffectsManager), fx.put_void()))) {
     std::printf("effects: not available\n");
@@ -85,12 +95,14 @@ void print_effects() {
 int main(int argc, char** argv) {
   std::string play, out;
   double lead = 1.5, tail = 2.0;
+  bool raw = false;
   for (int i = 1; i + 1 < argc; i += 2) {
     const std::string a = argv[i], v = argv[i + 1];
     if (a == "--play") play = v;
     else if (a == "--out") out = v;
     else if (a == "--lead") lead = std::stod(v);
     else if (a == "--tail") tail = std::stod(v);
+    else if (a == "--raw") raw = v != "0";
   }
   if (play.empty() || out.empty()) {
     std::fprintf(stderr, "usage: max_echo_rec --play MEDIA.wav --out DUMP [--lead S] [--tail S]\n");
@@ -99,8 +111,9 @@ int main(int argc, char** argv) {
   const audio::WavData w = audio::read_wav(std::filesystem::path(widen(play)));
   const double dur = static_cast<double>(w.mono.size()) / w.sample_rate;
   print_volume();
-  print_effects();
+  print_effects(raw);
   audio::CaptureOptions copts;
+  copts.raw = raw;  // --raw 1: AUDCLNT_STREAMOPTIONS_RAW, no vendor effects
   WasapiSource mic("", copts);
   std::string err;
   if (!mic.start(err)) {
@@ -113,7 +126,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   gate.canceller().set_dump(true);
-  std::printf("mic: %s\nrecording %.1f s of media\n", mic.description().c_str(), dur);
+  std::printf("mic: %s\nraw requested %d, note: %s\nrecording %.1f s of media\n", mic.description().c_str(), raw ? 1 : 0,
+              mic.aec_note().empty() ? "none (not requested)" : mic.aec_note().c_str(), dur);
   const double t0 = monotonic_seconds();
   bool started = false, stopped = false;
   std::vector<float> buf(512);

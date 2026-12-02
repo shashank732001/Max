@@ -93,6 +93,9 @@ TEST_CASE("capture_mode: which Windows capture options each mode asks for") {
   const auto dsp = capture_options_for(CaptureMode::DspAec, EchoMode::Auto);
   CHECK_FALSE(dsp.communications);  // the DSP is the canceller: plain capture
   CHECK_FALSE(dsp.system_echo_reference);
+  // Raw capture (AUDCLNT_STREAMOPTIONS_RAW) is only an opt-in of the recorder tools: measured, it removed no echo on the development laptop.
+  for (auto m : {CaptureMode::Max, CaptureMode::Communications, CaptureMode::DspAec})
+    for (auto e : {EchoMode::Auto, EchoMode::System, EchoMode::Gate, EchoMode::Off}) CHECK_FALSE(capture_options_for(m, e).raw);
 }
 
 TEST_CASE("capture_mode: a cleaned stream relaxes the old gate and the DSP needs the loopback") {

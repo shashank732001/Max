@@ -53,7 +53,9 @@
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
 #include "audio/wav.hpp"
+#include "ears/aec.hpp"
 #include "ears/dsp_aec.hpp"
+#include "ears/speaker_veto.hpp"
 #include "core/util.hpp"
 #include "wake/kws.hpp"
 #include "wake/kws_pending.hpp"
@@ -152,6 +154,12 @@ struct Setup {
   double in_gain_db = 0;                // --ref mode: the whole microphone signal (echo and owner) is made this much quieter / louder
   std::map<std::string, int> kws_hits;     // keyword -> hits that were seen at all
   std::map<std::string, int> kws_reject;   // why a hit did not wake
+  // --veto 1: the speaker-voice veto (ears/speaker_veto.hpp) judges every wake the chain made; --speaker 1: the owner clips are "played by the speakers" instead
+  // (into the loopback, and into the microphone through a delayed, filtered, clipped path), so every hit left after the veto is an act on the speakers' voice.
+  bool veto = false, speaker_clips = false;
+  ears::SpeakerVetoConfig vcfg;
+  size_t veto_checked = 0, veto_vetoed = 0;
+  std::vector<double> corr_owner, corr_alone;  // envelope correlation of the candidates that sat on an owner (or speaker) utterance / on the media alone
 };
 
 struct Heard {
@@ -165,6 +173,8 @@ struct Heard {
   size_t end_sample = 0;  // --ref mode: where the utterance ended in the stream, and how long it was
   double dur_ms = 0;
   std::string command;    // what follows the wake phrase (the command), when it woke
+  bool vetoed = false;    // the speaker veto dropped it (kmatched was cleared)
+  double vcorr = -1;      // its envelope correlation when the loopback played
 };
 
 // What Ears::wait_for_wake does with one stream: feed frames, take utterances, condition, transcribe, match.
@@ -452,6 +462,7 @@ struct Event {
   double cmd_wer = 1.0;
   std::string heard_cmd;
   std::string why;  // verbose: the utterances that overlapped the event
+  bool vetoed = false;    // a wake candidate here was dropped by the speaker veto
   bool excluded = false;  // the media alone woke Max here: this event cannot be scored
   double latency_s = 0;   // from the end of the owner's utterance to the end of the audio the wake was decided on
 };
@@ -462,6 +473,7 @@ struct RunResult {
   std::vector<std::string> false_texts;
   std::vector<std::pair<size_t, size_t>> wake_spans;  // where (samples) the utterances that woke Max were
   double front_cpu_s = 0, audio_s = 0;
+  std::vector<double> blk_erle;  // per 32 ms block, dB, same span as e_in / e_out (the median is printed next to the energy ratio)
   double e_in = 0, e_out = 0;  // energy of the microphone and of the front end output while the media plays (echo reduction = 10 log10(e_in / e_out))
 };
 
@@ -515,18 +527,94 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
       ++k;
     }
   }
+  // --speaker 1: the clips are played by the speakers.  Loopback: the clip at the level the echo has relative to the loopback; microphone: the same, 80 ms
+  // later, high-passed and soft-clipped (the vendor path is nonlinear), at `snr_db` relative to the echo like an owner clip.
+  std::vector<DumpRec> modrecs;
+  if (s.speaker_clips && snr_db && !evs.empty()) {
+    modrecs = recs;
+    double t0 = 0, ref_ms = 0;
+    size_t ref_n = 0;
+    for (const auto& r : recs) {
+      if (!r.ref && t0 == 0) t0 = r.ts - 512.0 / kRate;
+      if (r.ref)
+        for (float v : r.x)
+          if (static_cast<double>(v) * v > 1e-5) {
+            ref_ms += static_cast<double>(v) * v;
+            ++ref_n;
+          }
+    }
+    ref_ms = ref_n ? ref_ms / static_cast<double>(ref_n) : 1e-6;
+    const double echo_gain = std::sqrt(echo_ms / std::max(ref_ms, 1e-9));
+    // the recording's own echo delay (envelope lag over its loudest 6 s), so the played clip reaches the microphone on the same path as the media does
+    double path_delay_s = 0.08;
+    {
+      std::vector<float> mflat;
+      double mend = 0;
+      size_t k = 0;
+      for (const auto& r : recs) {
+        if (r.ref) continue;
+        if (k >= first + 100 && mflat.size() < static_cast<size_t>(6 * kRate)) {
+          mflat.insert(mflat.end(), r.x.begin(), r.x.end());
+          mend = r.ts;
+        }
+        ++k;
+      }
+      ears::LoopbackRing ring(static_cast<double>(frame_ms.size()) * 512.0 / kRate + 5.0);
+      for (const auto& r : recs)
+        if (r.ref) ring.push(r.x.data(), r.x.size(), r.ts);
+      std::vector<float> rf;
+      const double dur = static_cast<double>(mflat.size()) / kRate;
+      if (!mflat.empty() && ring.copy(mend - dur - ears::kVetoLeadS, static_cast<size_t>((ears::kVetoLeadS + dur + ears::kVetoTailS) * kRate), rf)) {
+        const auto sc = ears::envelope_correlation(mflat.data(), mflat.size(), rf.data(), rf.size(), static_cast<size_t>(ears::kVetoLeadS * kRate));
+        if (sc.corr > 0.3 && sc.lag_ms > 0) path_delay_s = sc.lag_ms / 1000.0;
+        std::printf("  (speaker clips: echo path delay %.0f ms, envelope correlation of the media itself %.2f)\n", sc.lag_ms, sc.corr);
+      }
+    }
+    std::vector<std::pair<float, double>> ev_gain;  // per event: clip peak, microphone gain
+    for (const auto& e : evs) {
+      const float peak = *std::max_element(e.clip->x.begin(), e.clip->x.end());
+      ev_gain.push_back({peak, std::sqrt(echo_ms) * db_gain(*snr_db) / std::max(rms_active(e.clip->x, 0.1f * peak), 1e-6)});
+    }
+    for (auto& r : modrecs) {
+      const size_t n = r.x.size();
+      for (size_t j = 0; j < n; ++j) {
+        const double t = r.ts - static_cast<double>(n - 1 - j) / kRate;
+        for (size_t ei = 0; ei < evs.size(); ++ei) {
+          const auto& e = evs[ei];
+          const double T = t0 + static_cast<double>(e.start) / kRate;
+          if (t < T - 0.2 || t > T + static_cast<double>(e.clip->x.size()) / kRate + 0.2) continue;
+          const float peak = ev_gain[ei].first;
+          const double g_mic = ev_gain[ei].second;
+          const auto at = [&](double tt) { return static_cast<long>(std::lround((tt - T) * kRate)); };
+          const auto cl = [&](long i) { return i >= 0 && i < static_cast<long>(e.clip->x.size()) ? static_cast<double>(e.clip->x[static_cast<size_t>(i)]) : 0.0; };
+          if (r.ref) {
+            r.x[j] += static_cast<float>(g_mic / echo_gain * cl(at(t)));
+          } else {
+            const long i = at(t - path_delay_s);
+            const double hp = cl(i) - 0.9 * cl(i - 1);
+            const double A = std::max(1e-4, g_mic * peak);
+            r.x[j] += static_cast<float>(A * std::tanh(1.5 * g_mic * hp / A) / 1.5);
+          }
+        }
+      }
+    }
+  }
+  const std::vector<DumpRec>& use = modrecs.empty() ? recs : modrecs;
   auto front = make_front(front_name);
   std::vector<float> x;
   x.reserve(frame_ms.size() * 512);
   std::vector<float> mic(512), outf(512);
   size_t pos = 0;
-  for (const auto& r : recs) {
+  std::vector<double> frame_ts;
+  for (const auto& r : use) {
     if (r.ref) {
       front->push_reference(r.x.data(), r.x.size(), r.ts);
       continue;
     }
+    frame_ts.push_back(r.ts);
     std::copy(r.x.begin(), r.x.end(), mic.begin());
     for (const auto& e : evs) {
+      if (s.speaker_clips) break;
       if (pos + 512 <= e.start || pos >= e.end) continue;
       const float peak = *std::max_element(e.clip->x.begin(), e.clip->x.end());
       const double rms = rms_active(e.clip->x, 0.1f * peak);
@@ -543,16 +631,60 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
     front->process(mic.data(), r.ts, outf.data());
     res.front_cpu_s += std::chrono::duration<double>(Clock::now() - c0).count();
     if (pos >= play_start + 3 * 16000 && pos < play_end)  // skip the first 3 s: the canceller is still converging
+    {
+      double bi = 0, bo = 0;
       for (size_t i = 0; i < 512; ++i) {
-        res.e_in += static_cast<double>(mic[i]) * mic[i];
-        res.e_out += static_cast<double>(outf[i]) * outf[i];
+        bi += static_cast<double>(mic[i]) * mic[i];
+        bo += static_cast<double>(outf[i]) * outf[i];
       }
+      res.e_in += bi;
+      res.e_out += bo;
+      if (bi > 5e-4) res.blk_erle.push_back(10.0 * std::log10(bi / std::max(bo, 1e-12)));  // loud blocks only (mic above about -60 dBFS RMS)
+    }
     x.insert(x.end(), outf.begin(), outf.end());
     pos += 512;
   }
   res.audio_s = static_cast<double>(x.size()) / kRate;
   if (!save_wav.empty()) audio::write_wav16(save_wav, x, 16000);
-  const auto heard = run_stream(s, x, nullptr, nullptr);
+  auto heard = run_stream(s, x, nullptr, nullptr);
+  if (s.veto) {  // the product's veto point A: every wake the chain made, judged on its microphone span and the loopback of the same time
+    ears::LoopbackRing ring(res.audio_s + 5.0);
+    for (const auto& r : use)
+      if (r.ref) ring.push(r.x.data(), r.x.size(), r.ts);
+    for (auto& h : heard) {
+      if (!h.kmatched || h.end_sample < 512 || h.end_sample / 512 > frame_ts.size()) continue;
+      const size_t n = std::min(h.end_sample, static_cast<size_t>(h.dur_ms * 16.0));
+      const double end_ts = frame_ts[h.end_sample / 512 - 1], dur = static_cast<double>(n) / kRate;
+      std::vector<float> ref;
+      if (!ring.copy(end_ts - dur - ears::kVetoLeadS, static_cast<size_t>((ears::kVetoLeadS + dur + ears::kVetoTailS) * kRate), ref)) continue;
+      ears::VetoQuery q;
+      q.mic = x.data() + (h.end_sample - n);
+      q.nm = n;
+      q.ref = ref.data();
+      q.nr = ref.size();
+      q.wake_point = true;
+      q.mic_text = h.text;
+      ears::VetoHooks hooks;
+      hooks.transcribe = [&](const float* p, size_t m) {
+        std::vector<float> seg(p, p + m);
+        float pk = 1e-6f;
+        for (float v : seg) pk = std::max(pk, std::fabs(v));
+        for (float& v : seg) v *= 0.3f / pk;
+        ++s.decodes;
+        return s.stt->transcribe(seg.data(), seg.size());
+      };
+      hooks.is_wake = [&](const std::string& t) { return s.matcher.match(t, dur).matched; };
+      const auto vr = ears::speaker_veto(s.vcfg, q, hooks);
+      if (!vr.checked) continue;
+      ++s.veto_checked;
+      h.vcorr = vr.corr;
+      if (vr.veto) {
+        h.vetoed = true;
+        h.kmatched = false;
+        ++s.veto_vetoed;
+      }
+    }
+  }
   std::vector<bool> used(heard.size(), false);
   const size_t pre = static_cast<size_t>(0.4 * kRate), post = static_cast<size_t>(1.2 * kRate);
   for (const auto& h : heard)
@@ -567,6 +699,8 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
       const size_t hs = h.end_sample - std::min(h.end_sample, static_cast<size_t>(h.dur_ms * 16.0));
       if (h.end_sample + pre < e.start || hs > e.end + post) continue;
       used[i] = true;
+      if (h.vetoed) e.vetoed = true;
+      if (h.vcorr >= 0) s.corr_owner.push_back(h.vcorr);
       e.why += std::format(" <{:.0f}ms {}{} kws={} \"{}\">", h.dur_ms, h.matched ? "T" : "", h.kmatched ? "K" : "-", h.ktag, h.text.substr(0, 50));
       if (h.kmatched && !e.hit) {
         e.hit = true;
@@ -582,11 +716,13 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
       e.cmd_wer = std::min(1.0, e.cmd_wer);
     }
   }
-  for (size_t i = 0; i < heard.size(); ++i)
+  for (size_t i = 0; i < heard.size(); ++i) {
+    if (!used[i] && heard[i].vcorr >= 0) s.corr_alone.push_back(heard[i].vcorr);
     if (heard[i].kmatched && !used[i]) {
       ++res.false_wakes;
       res.false_texts.push_back(heard[i].text.substr(0, 60));
     }
+  }
   res.events = std::move(evs);
   return res;
 }
@@ -644,7 +780,18 @@ struct DspFront final : Front {  // the product's dsp_aec front end, fed the rec
   bool use_lift_;
 };
 
+struct AecFront final : Front {  // the product's NLMS EchoCanceller on every frame (what capture_mode raw_aec runs)
+  void push_reference(const float* x, size_t n, double end_ts) override { aec_.push_reference(x, n, end_ts); }
+  void process(const float* mic, double ts, float* out) override {
+    aec_.process(mic, ts, o_);
+    std::copy(o_.residual, o_.residual + 512, out);
+  }
+  ears::EchoCanceller aec_;
+  ears::EchoCanceller::Out o_;
+};
+
 std::unique_ptr<Front> make_front(const std::string& name) {
+  if (name == "aec") return std::make_unique<AecFront>();
   if (name == "max") return std::make_unique<PassFront>();
   if (name.rfind("dsp", 0) == 0) {
     const bool lift = name.find("+lift") != std::string::npos;
@@ -684,7 +831,8 @@ int main(int argc, char** argv) {
   bool verbose = false, crop_cmd = false, quiet_clips = true;
   double chunk_s = 0, carry_ms = 1000, in_gain_db = 0, clip_floor = 1e9;
   std::string cfg_over;
-  bool standalone = false, no_media = false, second_look_opt = true;
+  bool standalone = false, no_media = false, second_look_opt = true, veto_opt = false, speaker_opt = false;
+  ears::SpeakerVetoConfig vcfg_opt;  // the product defaults
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -708,6 +856,11 @@ int main(int argc, char** argv) {
     else if (a == "--lone") lone = true;
     else if (a == "--cfg") cfg_over = next();  // wake.key=number,... : config overrides for the segmenter / spotter policy (the product's config keys)
     else if (a == "--second-look") second_look_opt = next() != "0";
+    else if (a == "--veto") veto_opt = next() != "0";
+    else if (a == "--speaker") speaker_opt = next() != "0";
+    else if (a == "--veto-corr") vcfg_opt.corr = std::stod(next());
+    else if (a == "--veto-text") vcfg_opt.text = std::stod(next());
+    else if (a == "--veto-assist") vcfg_opt.assist = std::stod(next());
     else if (a == "--no-media") no_media = true;  // skip the media recordings (quiet-room cases only)
     else if (a == "--standalone") standalone = next() != "0";
     else if (a == "--lift-engage") g_lift.engage_db = std::stod(next());
@@ -773,6 +926,9 @@ int main(int argc, char** argv) {
   s.carry_ms = carry_ms;
   s.crop_cmd = crop_cmd;
   s.in_gain_db = in_gain_db;
+  s.veto = veto_opt;
+  s.speaker_clips = speaker_opt;
+  s.vcfg = vcfg_opt;
   std::unique_ptr<audio::KeywordSpotter> kws;
   const double ws_before_kws = working_set_mb();
   if (use_kws) {
@@ -989,7 +1145,9 @@ int main(int argc, char** argv) {
           front_cpu += r.front_cpu_s;
           audio_total += r.audio_s;
           for (const auto& t : r.false_texts) alone_texts.push_back(rname + ": " + t);
-          erle_lines.push_back(std::format("{} {:+.1f} dB", rname, 10.0 * std::log10(std::max(r.e_in, 1e-12) / std::max(r.e_out, 1e-12))));
+          std::sort(r.blk_erle.begin(), r.blk_erle.end());
+          erle_lines.push_back(std::format("{} {:+.1f} dB (median loud block {:+.1f} dB over {})", rname, 10.0 * std::log10(std::max(r.e_in, 1e-12) / std::max(r.e_out, 1e-12)),
+                                           r.blk_erle.empty() ? 0.0 : r.blk_erle[r.blk_erle.size() / 2], r.blk_erle.size()));
         }
         if (music_only) continue;
         for (size_t si = 0; si < snrs.size(); ++si) {
@@ -1069,6 +1227,13 @@ int main(int argc, char** argv) {
         std::printf("quiet room %-18s hits %3d/%-3d %5.1f%%  wakes outside owner utterances %zu\n", n.c_str(), c.hits, c.events, c.events ? 100.0 * c.hits / c.events : 0.0, c.false_wakes);
       std::printf("false wakes, media alone (%zu recordings, %.0f s): %zu\n", recordings.size(), alone_s, alone_wakes);
       for (const auto& t : alone_texts) std::printf("   false wake: %s\n", t.c_str());
+      if (s.veto || s.speaker_clips) {
+        auto pct = [](std::vector<double> v, double p) { std::sort(v.begin(), v.end()); return v.empty() ? -1.0 : v[static_cast<size_t>(p * static_cast<double>(v.size() - 1))]; };
+        std::printf("speaker veto %s (corr %.2f, assist %.2f), clips played by the %s: wake candidates judged %zu, vetoed %zu\n", s.veto ? "ON" : "off", s.vcfg.corr, s.vcfg.assist,
+                    s.speaker_clips ? "SPEAKERS" : "owner", s.veto_checked, s.veto_vetoed);
+        std::printf("  envelope correlation of candidates on utterances: n=%zu min %.2f p25 %.2f median %.2f p75 %.2f max %.2f; on the media alone: n=%zu max %.2f\n", s.corr_owner.size(),
+                    pct(s.corr_owner, 0), pct(s.corr_owner, 0.25), pct(s.corr_owner, 0.5), pct(s.corr_owner, 0.75), pct(s.corr_owner, 1), s.corr_alone.size(), pct(s.corr_alone, 1));
+      }
       std::printf("CPU: front end %.1f s over %.0f s of audio = %.2f%% of one core; whole bench %.1f s CPU, %.1f s wall\n", front_cpu, audio_total, 100.0 * front_cpu / std::max(1.0, audio_total), cpu, wall);
     }
     return 0;

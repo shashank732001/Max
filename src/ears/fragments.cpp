@@ -112,4 +112,10 @@ bool is_side_talk(std::string_view text) {
   return true;
 }
 
+bool is_short_affirmative(std::string_view text) {
+  static const std::set<std::string> lead = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "do", "go", "absolutely", "definitely"};
+  const auto words = split_words(normalise_heard(text));
+  return !words.empty() && words.size() <= 5 && lead.count(words[0]) > 0;
+}
+
 }  // namespace max::ears

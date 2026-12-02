@@ -17,5 +17,7 @@ bool is_side_talk(std::string_view text);
 bool is_filler_only(std::string_view text);
 /// Just the name ("Max", "Hey Max.", "ok max"): a call with no request in it.  `names` are the spellings that call him.
 bool is_bare_name(std::string_view text, const std::vector<std::string>& names);
+/// A short yes to Max's own offer ("yes", "yeah do that", "sure go ahead", "yes please", "do it"): at most 5 words, starting with an affirmative.
+bool is_short_affirmative(std::string_view text);
 
 }  // namespace max::ears

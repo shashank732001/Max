@@ -187,6 +187,7 @@ class MaxApp {
   bool chimes_;
   bool ack_active_ = false;
   double progress_after_s_;
+  bool followup_turn_ = false;  // the request being handled came from the follow-up window
   std::string last_ack_, last_progress_;
   bool speculative_ = false;    // [app] early_think_ms > 0
   bool superseded_ = false;     // a speculative prompt was thrown away: the next prompt says so

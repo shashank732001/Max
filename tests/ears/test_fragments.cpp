@@ -40,3 +40,10 @@ TEST_CASE("fragments: a bare name is the name with at most a greeting, nothing e
   CHECK_FALSE(is_bare_name("what time is it", names));
   CHECK_FALSE(is_bare_name("hey there max", names));
 }
+
+TEST_CASE("fragments: a short affirmative is a brief yes to Max's offer") {
+  for (const char* t : {"yes", "Yeah, do that.", "sure go ahead", "yes please", "do it", "Okay."})
+    CHECK_MESSAGE(is_short_affirmative(t), t);
+  for (const char* t : {"", "no", "yes and then open the browser and search", "what time is it", "thanks", "hmm"})
+    CHECK_MESSAGE(!is_short_affirmative(t), t);
+}

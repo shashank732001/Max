@@ -833,7 +833,7 @@ TEST_CASE("brain: auto_model starts on the standard model and the router switche
   CHECK(f.hellos().size() == 1);  // one process: no restart
 }
 
-TEST_CASE("brain: think_harder switches the running turn up, says One moment, and needs no confirmation from the authorizer") {
+TEST_CASE("brain: think_harder switches the running turn up silently, and needs no confirmation from the authorizer") {
   Fake f;
   BrainConfig cfg = f.config();
   cfg.auto_model = true;
@@ -853,9 +853,8 @@ TEST_CASE("brain: think_harder switches the running turn up, says One moment, an
   b.start();
   TurnResult r;
   auto s = ask_all(b, "what time is it", &r);
-  REQUIRE(s.size() == 2);
-  CHECK(s[0] == "One moment.");
-  CHECK(s[1] == "Here is the answer.");
+  REQUIRE(s.size() == 1);
+  CHECK(s[0] == "Here is the answer.");
   CHECK(r.escalations == 1);
   CHECK(r.tier == "deep");
   CHECK(b.current_model() == "claude-opus-5-5");

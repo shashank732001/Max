@@ -65,6 +65,37 @@ TEST_CASE("app: called by name alone, Max answers with a short phrase and listen
   CHECK(r.brain->asked_copy()[0] == "what is two plus two");
 }
 
+TEST_CASE("app: a very long turn gets exactly one progress line, never a second") {
+  Rig r;
+  r.cfg["app"]["progress_after_s"] = 0.1;
+  r.ears->wakes = {"do something very slow"};
+  r.brain->first_delay_ms = 1200;  // many times the progress delay
+  r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Done."}; };
+  r.start();
+  REQUIRE(wait_until([&] { return !r.voice->texts().empty() && r.voice->texts().back() == "Done."; }, 8.0));
+  size_t progress = 0;
+  for (const auto& s : r.voice->texts())
+    if (is_one_of(s, max::tts::progress_phrases())) ++progress;
+  CHECK(progress == 1);
+  r.stop();
+}
+
+TEST_CASE("app: a short yes to Max's own offer gets no progress line, only the answer") {
+  Rig r;
+  r.cfg["app"]["progress_after_s"] = 0.1;
+  r.cfg["app"]["followup_window_s"] = 2.0;
+  r.ears->wakes = {"find me a film"};
+  r.ears->listens = {std::string("yeah do that"), std::nullopt};
+  r.brain->reply = [](const std::string& t) {
+    if (t == "yeah do that") sleep_ms(600);  // slow enough that a progress line would be due
+    return std::vector<std::string>{t == "yeah do that" ? "Done." : "Want me to put one on?"};
+  };
+  r.start();
+  REQUIRE(wait_until([&] { return !r.voice->texts().empty() && r.voice->texts().back() == "Done."; }, 8.0));
+  for (const auto& s : r.voice->texts()) CHECK_FALSE(is_one_of(s, max::tts::progress_phrases()));
+  r.stop();
+}
+
 TEST_CASE("app: local commands never reach the model: stop, go to sleep, shut down max") {
   Rig r;
   r.ears->wakes = {"go to sleep", "never mind", "Shut down Max"};
@@ -104,7 +135,7 @@ TEST_CASE("app: a spoken sentence is prepared while the previous one plays, and 
   r.start();
   REQUIRE(wait_until([&] { return !r.voice->texts().empty() && r.voice->texts().back() == "Done."; }));
   const auto said = r.voice->texts();
-  CHECK(is_one_of(said[0], max::tts::progress_phrases()));  // (a slow turn may get a further progress line before the answer)
+  CHECK(is_one_of(said[0], max::tts::progress_phrases()));  // 
   CHECK(said.back() == "Done.");
   // the progress line is never recorded as what Max "said" in memory
   CHECK(wait_until([&] { return !r.memory->lines_copy().empty(); }));
@@ -466,9 +497,9 @@ TEST_CASE("app+gate: a gate prompt never overlaps model speech, and barge-in is 
 
 // The stall the owner reported (2026-11-17 10:37): a confirmation was answered "yes", the action then ran for minutes and Max said nothing.  The
 // 4-second progress line came due while the gate dialogue was talking and was thrown away for good, so nothing ever filled the wait after it.
-TEST_CASE("app+gate: a progress line that falls due during a confirmation is spoken right after it, and a long silent wait gets more") {
+TEST_CASE("app+gate: a progress line that falls due during a confirmation is spoken right after it, once, and a long silent wait gets no more") {
   Rig r;
-  r.cfg["app"]["progress_after_s"] = 0.12;  // due while the question is still being asked; repeats every 0.6 s
+  r.cfg["app"]["progress_after_s"] = 0.12;  // due while the question is still being asked; 
   r.voice->speak_ms = 150;
   r.ears->listens = {std::string("yes")};
   max::app::GateDeps deps;
@@ -501,7 +532,7 @@ TEST_CASE("app+gate: a progress line that falls due during a confirmation is spo
     if (s.rfind("Security check", 0) == 0) after_prompt = true;
     else if (after_prompt && is_one_of(s, max::tts::progress_phrases())) ++progress;
   }
-  CHECK(progress >= 1);  // at least one line came after the confirmation (before the fix: none)
+  CHECK(progress == 1);  // exactly one line, after the confirmation, never repeated
   r.stop();
 }
 

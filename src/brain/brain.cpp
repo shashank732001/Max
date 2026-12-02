@@ -833,7 +833,7 @@ void Brain::run_turn(const std::string& text, const std::string& want_model, Tur
     deliver(handle(ev, turn, splitter));
     if (turn.has_first_raw && timing.first_raw < 0)
       timing.first_raw = std::chrono::duration<double, std::milli>(turn.first_raw - t0).count();
-    if (cue_pending_.exchange(false)) speakable_and_speak("One moment.", turn, cb, timing);
+    cue_pending_ = false;  // no spoken cue: the app's single progress line covers a long wait
     if (ev.value("type", std::string()) == "result") break;
   }
   finished = true;

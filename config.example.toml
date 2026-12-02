@@ -34,6 +34,8 @@
 #                              # normal level before the wake word spotter and the voice detector see it.  Normal and loud sound is never touched; noise-level
 #                              # sound (peak under -50 dBFS) is left alone; the log line says "mic lifted +N dB".  false = off
 # mic_lift_max_db = 24.0       # the most it lifts
+# mic_lift_floor_db = -58.0    # a peak under this is room noise and never lifted (was -50: a soft call at a -54 dBFS peak then stayed unheard)
+# mic_lift_engage_db = -32.0   # a peak above this is loud enough and never lifted
 # media_loud_db = -45.0        # the speaker loopback (what the laptop plays) above this RMS = a video or music is playing.  Then, while Max waits for his name,
 #                              # a voice that never pauses (the video's) is cut every [wake] media_chunk_s seconds instead of becoming one 20 s blob
 # duck_media = true            # while Max listens, thinks and talks (from the wake word until the conversation ends, follow-up window included) every OTHER
@@ -77,7 +79,10 @@
 # idle_vad_threshold = 0.38    # while Max waits for his name (and only then) a gentler voice detector applies: a lone, normally spoken "Max" is
 # idle_vad_neg_threshold = 0.23  # 250-400 ms of voice and often peaks under vad_threshold.  Default: idle_vad_threshold - 0.15
 # idle_start_frames = 2        # frames (32 ms) that open an utterance while waiting for the wake word
-# idle_min_speech_ms = 140.0   # shorter bursts are dropped while waiting (such a short burst is only decoded when little audio is queued, and ticks only if it was the wake word)
+# idle_min_speech_ms = 96.0    # shorter bursts are dropped while waiting (such a short burst is only decoded when little audio is queued, and ticks only if it was the wake word)
+# idle_count_neg = true        # while waiting, every frame at or above the idle negative threshold counts toward idle_min_speech_ms (a quiet "Max" peaks 0.29-0.37)
+# idle_vad_threshold_quiet = 0.30  # while NO speakers play the idle threshold is this gentler one (a quiet call peaked 0.29-0.37 and never opened the 0.38 detector);
+# idle_vad_neg_threshold_quiet = 0.18  # while a film / music plays idle_vad_threshold applies (lowering it for everything cost wake hits next to a video).  neg default: threshold - 0.12
 #                              # Set the four idle_* values to the vad_threshold / vad_neg_threshold / start_frames / min_speech_ms values to get the old behaviour
 # condition_short_clips = true # a quiet short clip (speech <= 1 s) is lifted to a normal level before the wake decode
 # condition_quiet_clips = true # the same for a quiet clip of ANY length (Moonshine returns nothing for speech at -60 dBFS RMS): lifted to a peak of -9 dBFS, by at
@@ -93,6 +98,7 @@
 # stream_refresh_s = 30.0      # that reset: after this many seconds of quiet audio ...
 # stream_refresh_max_s = 120.0 # ... or at the next utterance boundary after this long even when music or a video never lets the audio go quiet
 # watchdog_dead_s = 600.0      # last resort: this long with sound on the microphone but nothing at all seen by the voice detector = the same full reset as Stop / Start (once per 15 min)
+# condition_floor_db = -50.0   # a wake clip whose peak is under this is noise: never amplified
 # condition_max_gain_db = 20.0 # ... by at most this much, and never when the clip is as quiet as room noise (peak below -50 dBFS)
 # short_aliases = ["amex", "amx", "mats", "mets"]   # what Moonshine says for a lone "Max" (measured with synthetic voices; add "mac" or "marks" here
 #                              # if your own log shows "wake: heard ... "Mac"" for a "Max" you said: they cost false wakes on the word itself).  Only counts when the whole utterance is a short clip (<= short_max_ms of speech) of at most short_max_words words,
@@ -111,7 +117,11 @@
 # kws_short_ms = 1500.0
 # kws_short_words = 3
 # kws_near_miss_score = 55.0   # a short burst of one unknown word wakes only if the transcript scores this close to "Max" (was repeat_min_score)
-# kws_media_relax = true       # speakers playing: a 3-4 s chunk with an empty transcript (or only confusion words) wakes on the hit alone, even late in the chunk.  false = off
+# kws_media_relax = true       # speakers playing: a 3-4 s chunk whose transcript is a confusion word or a near miss wakes with the hit, even late in the chunk.  The transcript
+#                              # must score at least kws_near_miss_score against "Max" and the hit must lie inside the burst: an EMPTY transcript no longer wakes under media
+#                              # (12-01 22:44 and 23:55 were the film).  false = off
+# kws_standalone = true        # a spotter hit that no voice-detector utterance covered (a quiet call the detector never opened on) is read as it comes; ~0.7 s later a ~2 s clip around
+#                              # it goes through the same wake check (transcript score, confusion word, empty transcript in a quiet room; under media the transcript must be near the name)
 # kws_confusion = ["months", "month", "match", "mats", "mets", "mass", "macs", "amex", "amx", "mex", "maths", "mags"]   # what Moonshine writes for a spoken "Max"
 # kws_real_words = ["mac", "mark", "marks", "maximum", "mask", "mix", "thanks", "okay", "you", ...]   # real words (and TV words) the spotter also fires on: no wake on a near miss
 # kws_threshold = 0.25         # trigger threshold of "Hey/Okay/Hi Max" (larger = stricter)

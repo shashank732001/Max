@@ -48,6 +48,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
     ack_mute_short_s_ = std::max(0.0, a.value("ack_mute_short_ms", kAckMuteShortS * 1000.0)) / 1000.0;
     media_on_db_ = a.value("media_loud_db", media_on_db_);
   }
+  kws_standalone_ = wake.value("kws_standalone", kws_standalone_);
   media_chunk_s_ = wake.value("media_chunk_s", media_chunk_s_);
   media_carry_ms_ = wake.value("media_carry_ms", media_carry_ms_);
   repeat_media_min_score_ = wake.value("repeat_media_min_score", repeat_media_min_score_);
@@ -107,8 +108,12 @@ std::string Ears::wait_for_wake() {
     // A utterance boundary: the keyword spotter starts the next stretch with a clean decoder (the voice detector was reset when the
     // utterance closed), unless a cut by length is still going on (loud media: its carry is the start of the next chunk).
     if (idle_had_utterance_ && d_.kws && !segmenter_.speaking()) {
-      d_.kws->reset();
-      watchdog_.streams_reset(now_s());
+      d_.kws->sync(0.3);
+      kp_.add(d_.kws->take_hits(0));  // a hit that came in while the last burst was decoded is not thrown away with the decoder state
+      if (!kp_.has_hits()) {
+        kws_reset();
+        watchdog_.streams_reset(now_s());
+      }
     }
     idle_tick(true);
     early_mode_ = 1;
@@ -131,11 +136,13 @@ std::string Ears::wait_for_wake() {
     if (!audio) continue;
     idle_had_utterance_ = true;
     watchdog_.on_utterance(now_s());
-    const audio::UtteranceStats st = segmenter_.last_stats;
+    const std::optional<wake::KwsPending::Clip> synth_clip = std::exchange(synth_, std::nullopt);  // the clip around a hit, if that is what came back
+    const bool synth = synth_clip.has_value();
+    const audio::UtteranceStats st = synth ? synth_stats(*synth_clip) : segmenter_.last_stats;
     // A burst that only the idle profile lets through (under min_speech_ms) gets no tick and no mute unless it turns out to be the wake word.
-    const bool marginal = st.speech_ms < segcfg_.min_speech_ms;
+    const bool marginal = synth || st.speech_ms < segcfg_.min_speech_ms;
     note_capture(!marginal);
-    if (marginal && d_.mic->queued_frames() > kWakeBacklogFrames) {
+    if (!synth && marginal && d_.mic->queued_frames() > kWakeBacklogFrames) {
       log_info("ears", "wake pass skipped a marginal {:.0f} ms burst: {} frames of audio are waiting", st.speech_ms, d_.mic->queued_frames());
       wake_log("heard", "ignored: a marginal {:.0f} ms burst was skipped ({} frames of audio were waiting to be heard)", st.speech_ms, d_.mic->queued_frames());
       continue;
@@ -148,12 +155,17 @@ std::string Ears::wait_for_wake() {
     bool kws_now = false;
     if (d_.kws) {
       // The spotter runs behind the microphone on its own thread: let it catch up, then take the hits that fall inside this burst.
-      d_.kws->sync(0.3);
-      const int64_t fed = d_.kws->fed_samples();
-      const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
-      const int64_t begin = std::max<int64_t>(0, fed - burst - 8000);
-      auto hits = d_.kws->take_hits(begin);
-      for (auto& h : hits) h.offset_s = static_cast<double>(h.end_sample - (fed - burst)) / 16000.0;
+      std::vector<wake::KwsHit> hits;
+      if (synth) {
+        hits.push_back(synth_clip->hit);  // judged on the clip around it: offsets are relative to the clip
+      } else {
+        d_.kws->sync(0.3);
+        kp_.add(d_.kws->take_hits(0));
+        const int64_t fed = d_.kws->fed_samples();
+        const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
+        hits = kp_.take_since(std::max<int64_t>(0, fed - burst - 8000));
+        for (auto& h : hits) h.offset_s = static_cast<double>(h.end_sample - (fed - burst)) / 16000.0;
+      }
       if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
         kws_tag = hit->keyword;
         kws_now = true;
@@ -168,6 +180,27 @@ std::string Ears::wait_for_wake() {
             match.via = std::format("keyword spotter: {}, threshold {:.2f}, at +{:.2f} s, {}", hit->keyword, static_cast<double>(hit->threshold),
                                     hit->offset_s, dec.why);
             last_near_miss_ = 0;
+          } else if (media_mode_ && kws_standalone_ && !synth) {
+            // Second look: a chunk of film voice buries a real "Max" in its own transcript.  The clip around the hit (what the spotter heard, with
+            // little else) gets its own wake check; the chunk's transcript alone stays too far from the name to wake.
+            if (const auto c = kp_.clip_at(*hit)) {
+              audio::WakeClip cc;
+              const std::string t2 = transcribe_wake(c->samples, synth_stats(*c), cc);
+              wake::WakeMatch m2 = matcher_.match(t2, cc.speech_ms / 1000.0);
+              const wake::KwsDecision d2 = wake::kws_decide(kws_policy_, c->hit, t2, cc.speech_ms / 1000.0, m2.best_score, true);
+              kws_tag += std::format(" [second look: {}]", m2.matched ? "transcript" : d2.wake ? d2.why : "rejected: " + d2.why);
+              if (m2.matched || d2.wake) {
+                if (!m2.matched) {
+                  m2.matched = true;
+                  m2.remainder = wake::strip_leading_words(t2, d2.strip_words);
+                  m2.words = d2.strip_words;
+                  m2.trailing = false;
+                }
+                match = m2;
+                match.via = std::format("keyword spotter: {}, at +{:.2f} s, second look on the clip around it", hit->keyword, hit->offset_s);
+                last_near_miss_ = 0;
+              }
+            }
           }
         }
       }
@@ -889,8 +922,18 @@ std::optional<std::vector<float>> Ears::next_utterance(std::optional<double> tim
     if (early_mode_ == 1) idle_account(*frame);  // the level before the lift
     if (frame->samples.size() == audio::kFrameSamples) lift_.process(frame->samples.data(), frame->samples.size());
     update_media_mode();
-    if (early_mode_ == 1 && d_.kws) d_.kws->feed(frame->samples.data(), frame->samples.size());  // idle only: not while Max speaks, not during a command
+    if (early_mode_ == 1 && d_.kws) {  // idle only: not while Max speaks, not during a command
+      d_.kws->feed(frame->samples.data(), frame->samples.size());
+      kp_.frame(frame->samples.data(), frame->samples.size(), d_.kws->fed_samples());
+    }
     if (auto u = segmenter_.feed(frame->samples.data())) return u;
+    if (early_mode_ == 1 && d_.kws && kws_standalone_) {
+      kp_.add(d_.kws->take_hits(0));  // hits are read as they come, not only when an utterance closes
+      if (auto c = kp_.mature(d_.kws->fed_samples(), segmenter_.speaking() || media_mode_)) {
+        synth_ = std::move(c);
+        return synth_->samples;
+      }
+    }
     if (early_mode_ == 1) {
       if (segmenter_.last_prob() >= 0.2f) {
         ++lvl_voice_;
@@ -923,6 +966,7 @@ void Ears::update_media_mode() {
              want ? std::format("idle utterances are cut every {:.0f} s", media_chunk_s_) : std::string("idle utterances are cut only at silence"));
     wake_log("speakers", "{} (loopback {:.0f} dBFS)", want ? "playing: idle utterances are cut every few seconds" : "quiet", db);
   }
+  segmenter_.set_media(media_mode_);
   const bool apply = media_mode_ && segmenter_.hold_short;
   if (apply != chunk_applied_) {
     segmenter_.set_chunking(apply ? media_chunk_s_ : 0.0, media_carry_ms_);
@@ -969,12 +1013,34 @@ void Ears::emit_level(double now) {
   lvl_frames_ = lvl_voice_ = 0;
 }
 
+void Ears::kws_reset() {
+  kp_.clear();
+  if (d_.kws) d_.kws->reset();
+}
+
+audio::UtteranceStats Ears::synth_stats(const wake::KwsPending::Clip& c) const {
+  audio::UtteranceStats st;
+  st.kept = true;
+  st.duration_ms = static_cast<double>(c.samples.size()) / 16.0;
+  st.speech_ms = static_cast<double>(c.span_end - c.span_begin) / 16.0;
+  st.span_begin = c.span_begin;
+  st.span_end = c.span_end;
+  double sq = 0, pk = 0;
+  for (float v : c.samples) {
+    sq += static_cast<double>(v) * v;
+    pk = std::max(pk, static_cast<double>(std::fabs(v)));
+  }
+  st.peak_db = 20.0 * std::log10(pk + 1e-9);
+  st.rms_db = 10.0 * std::log10(sq / static_cast<double>(std::max<size_t>(1, c.samples.size())) + 1e-12);
+  return st;
+}
+
 // The voice detector (a recurrent network) and the keyword spotter (a streaming decoder) keep state for as long as audio flows; only an utterance
 // ending (voice detector) or a pause / resume (both) used to clear it, so after hours of idle - or an evening of music - they could drift into not
 // hearing "Max" until a Stop / Start rebuilt them.  Clearing them while nothing is being said costs nothing.
 void Ears::refresh_streams(const char* why) {
   segmenter_.reset();  // also resets the voice detector
-  if (d_.kws) d_.kws->reset();
+  kws_reset();
   watchdog_.streams_reset(now_s());
   ++refreshes_;
   log_debug("ears", "wake: voice detector and keyword spotter refreshed ({})", why);
@@ -1022,7 +1088,7 @@ bool Ears::sync_epoch() {
     seen_epoch_ = epoch_;
   }
   segmenter_.reset();
-  if (d_.kws) d_.kws->reset();  // the microphone was paused / resumed: whatever the spotter holds is from before
+  kws_reset();  // the microphone was paused / resumed: whatever the spotter holds is from before
   return true;
 }
 

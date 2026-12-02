@@ -32,6 +32,9 @@ SegmenterConfig SegmenterConfig::from_config(const nlohmann::json& cfg) {
   c.idle_neg_threshold = wake.value("idle_vad_neg_threshold", std::max(0.01, c.idle_threshold - 0.15));
   c.idle_start_frames = wake.value("idle_start_frames", d.idle_start_frames);
   c.idle_min_speech_ms = wake.value("idle_min_speech_ms", d.idle_min_speech_ms);
+  c.idle_quiet_threshold = wake.value("idle_vad_threshold_quiet", d.idle_quiet_threshold);
+  c.idle_quiet_neg_threshold = wake.value("idle_vad_neg_threshold_quiet", d.idle_quiet_neg_threshold);
+  c.idle_count_neg = wake.value("idle_count_neg", d.idle_count_neg);
   return c;
 }
 
@@ -41,6 +44,10 @@ Segmenter::Segmenter(VadFn vad, SegmenterConfig cfg, ResetFn reset_vad)
   idle_start_frames_ = static_cast<size_t>(std::max(1, cfg_.idle_start_frames));
   idle_neg_ = cfg_.idle_neg_threshold > 0 ? cfg_.idle_neg_threshold : std::max(0.01, cfg_.idle_threshold - 0.15);
   idle_min_speech_frames_ = frames_for(cfg_.idle_min_speech_ms);
+  idle_quiet_thr_ = cfg_.idle_quiet_threshold > 0 ? cfg_.idle_quiet_threshold : cfg_.idle_threshold;
+  idle_quiet_neg_ = cfg_.idle_quiet_neg_threshold > 0 ? cfg_.idle_quiet_neg_threshold
+                    : cfg_.idle_quiet_threshold > 0   ? std::max(0.01, cfg_.idle_quiet_threshold - 0.12)
+                                                      : idle_neg_;
   preroll_max_ = frames_for(cfg_.preroll_ms) + std::max(start_frames_, idle_start_frames_);
   silence_frames_ = frames_for(cfg_.silence_ms);
   short_silence_frames_ = std::max(silence_frames_, frames_for(cfg_.short_silence_ms));
@@ -54,7 +61,7 @@ void Segmenter::reset_state() {
   preroll_.clear();
   buffer_.clear();
   speaking_ = false;
-  candidate_run_ = silence_run_ = speech_frames_ = 0;
+  candidate_run_ = silence_run_ = speech_frames_ = counted_ = 0;
   early_fired_ = false;
   close_override_ = 0;
   snap_speech_end_ = 0;
@@ -109,7 +116,7 @@ void Segmenter::set_early_ms(double ms) { early_frames_ = ms > 0 ? frames_for(ms
 bool Segmenter::early_due() {
   if (!speaking_ || early_frames_ == 0 || early_fired_) return false;
   if (silence_run_ < early_frames_ || silence_run_ >= frames_to_close()) return false;
-  if (speech_frames_ < min_speech_n()) return false;
+  if (speech_count() < min_speech_n()) return false;
   early_fired_ = true;
   return true;
 }
@@ -161,7 +168,7 @@ std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
       speaking_ = true;
       buffer_.assign(preroll_.begin(), preroll_.end());
       preroll_.clear();
-      speech_frames_ = candidate_run_;
+      speech_frames_ = counted_ = candidate_run_;
       silence_run_ = 0;
       unopened_ = {};  // this one opened
     }
@@ -172,6 +179,7 @@ std::optional<std::vector<float>> Segmenter::feed(const float* frame) {
   run_max_prob_ = std::max(run_max_prob_, prob);
   if (prob >= neg()) {
     silence_run_ = 0;
+    ++counted_;
     early_fired_ = false;
     close_override_ = 0;  // the owner went on: the next pause is judged again
     if (prob >= thr()) ++speech_frames_;
@@ -206,7 +214,7 @@ std::optional<std::vector<float>> Segmenter::finish(bool carry) {
     last_speech_db = 10.0 * std::log10(acc / static_cast<double>(energy.size() - from) + 1e-12);
   }
   last_unchanged_since_snapshot = snap_speech_end_ > 0 && buffer_.size() >= silence_run_ && buffer_.size() - silence_run_ == snap_speech_end_;
-  const bool enough = speech_frames_ >= min_speech_n();
+  const bool enough = speech_count() >= min_speech_n();
   last_stats = stats_now(enough);
   if (!enough) ++discarded_;
   if (carry && buffer_.size() > carry_frames_) {
@@ -217,8 +225,10 @@ std::optional<std::vector<float>> Segmenter::finish(bool carry) {
     buffer_ = std::move(tail);
     probs_ = std::move(tail_probs);
     speaking_ = true;
-    for (float p : probs_)
+    for (float p : probs_) {
       if (p >= thr()) ++speech_frames_;
+      if (p >= neg()) ++counted_;
+    }
     run_max_prob_ = probs_.empty() ? 0.0f : *std::max_element(probs_.begin(), probs_.end());
   } else {
     reset_state();

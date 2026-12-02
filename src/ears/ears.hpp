@@ -24,6 +24,7 @@
 #include "ears/near_end.hpp"
 #include "audio/lift.hpp"
 #include "wake/kws.hpp"
+#include "wake/kws_pending.hpp"
 #include "wake/wake.hpp"
 
 namespace max::ears {
@@ -206,6 +207,13 @@ class Ears final : public IEars {
   audio::Segmenter segmenter_;
   wake::WakeMatcher matcher_;
   wake::KwsPolicy kws_policy_;
+  // Spotter hits that no voice-detector utterance covered (a quiet call the idle detector never opened on): polled while idle, and after ~0.7 s
+  // judged on a ~2 s clip around the hit ([wake] kws_standalone).  synth_ holds that clip while wait_for_wake judges it.
+  wake::KwsPending kp_;
+  bool kws_standalone_ = true;
+  std::optional<wake::KwsPending::Clip> synth_;
+  void kws_reset();
+  audio::UtteranceStats synth_stats(const wake::KwsPending::Clip& c) const;
   bool single_pass_;
   double dangling_wait_s_;
   std::atomic<bool> closed_{false};

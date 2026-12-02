@@ -526,10 +526,10 @@ TEST_CASE("segmenter: the idle profile (waiting for the wake word) opens on a qu
     CHECK(run(seg, word).empty());
   }
   {
-    // a 3-frame blip opens the idle profile (2 frames) but has too little speech (needs 4 frames = 140 ms): dropped, and counted
+    // a 2-frame blip opens the idle profile (2 frames) but has too little speech (needs 3 frames = 96 ms): dropped, and counted
     Segmenter seg(weak_vad);
     seg.hold_short = true;
-    CHECK(run(seg, cat({frames_of(0, 1), frames_of(0.04, 0.1), frames_of(0, 2)})).empty());
+    CHECK(run(seg, cat({frames_of(0, 1), frames_of(0.04, 0.064), frames_of(0, 2)})).empty());
     CHECK(seg.discarded() == 1);
     CHECK_FALSE(seg.last_stats.kept);
   }
@@ -548,6 +548,57 @@ TEST_CASE("segmenter: the idle profile (waiting for the wake word) opens on a qu
   CHECK(sc.idle_start_frames == 1);
   CHECK(sc.threshold == doctest::Approx(0.5));  // the command profile is untouched
   CHECK(sc.min_speech_ms == doctest::Approx(250.0));
+}
+
+namespace {
+// A quiet call: two frames at 0.42 (opens the idle profile), then a tail at 0.26 (between the quiet idle neg 0.18 and threshold 0.30).
+float tail_vad(const float* f) {
+  double s = 0;
+  for (size_t i = 0; i < kFrameSamples; ++i) s += static_cast<double>(f[i]) * f[i];
+  const double rms = std::sqrt(s / kFrameSamples);
+  return rms > 0.03 ? 0.42f : rms > 0.01 ? 0.26f : 0.02f;
+}
+}  // namespace
+
+TEST_CASE("segmenter: idle frames at or above the negative threshold count toward the minimum speech (quiet calls peak 0.29-0.37)") {
+  const auto call = cat({frames_of(0, 1), frames_of(0.05, 0.064), frames_of(0.03, 0.1), frames_of(0, 2)});
+  {
+    Segmenter seg(tail_vad);
+    seg.hold_short = true;
+    CHECK(run(seg, call).size() == 1);  // 2 frames at 0.42 + 3 at 0.26 >= 3 frames
+  }
+  {
+    SegmenterConfig c;
+    c.idle_count_neg = false;  // the old counting: only frames at or above the opening threshold
+    Segmenter seg(tail_vad, c);
+    seg.hold_short = true;
+    CHECK(run(seg, call).empty());
+    CHECK(seg.discarded() == 1);
+  }
+  {
+    Segmenter seg(tail_vad);  // the command profile is untouched
+    CHECK(run(seg, call).empty());
+  }
+  {
+    // a call that peaks at 0.34: the quiet-room idle threshold (0.30) opens on it, the media one (0.38) does not
+    auto vad34 = [](const float* f) {
+      double s = 0;
+      for (size_t i = 0; i < kFrameSamples; ++i) s += static_cast<double>(f[i]) * f[i];
+      return std::sqrt(s / kFrameSamples) > 0.01 ? 0.34f : 0.02f;
+    };
+    const auto call34 = cat({frames_of(0, 1), frames_of(0.04, 0.2), frames_of(0, 2)});
+    Segmenter quiet(vad34);
+    quiet.hold_short = true;
+    CHECK(run(quiet, call34).size() == 1);
+    Segmenter media(vad34);
+    media.hold_short = true;
+    media.set_media(true);
+    CHECK(run(media, call34).empty());
+    CHECK(SegmenterConfig::from_config(nlohmann::json::object()).idle_quiet_threshold == doctest::Approx(0.30));
+    CHECK(SegmenterConfig::from_config(nlohmann::json{{"wake", {{"idle_vad_threshold_quiet", 0.26}}}}).idle_quiet_threshold == doctest::Approx(0.26));
+  }
+  CHECK(SegmenterConfig::from_config(nlohmann::json{{"wake", {{"idle_count_neg", false}}}}).idle_count_neg == false);
+  CHECK(SegmenterConfig::from_config(nlohmann::json::object()).idle_count_neg);
 }
 
 TEST_CASE("clip: a quiet short wake clip is lifted by a bounded gain; noise, loud and long clips are left alone") {
@@ -693,5 +744,20 @@ TEST_CASE("lift: a quiet signal is lifted slowly to a normal level; loud and noi
     CHECK_FALSE(LiftConfig::from_config(nlohmann::json{{"audio", {{"mic_lift", false}}}}).enabled);
     CHECK(LiftConfig::from_config(nlohmann::json{{"audio", {{"mic_lift_max_db", 12}}}}).max_gain_db == doctest::Approx(12.0));
     CHECK(LiftConfig::from_config(nlohmann::json::object()).enabled);
+  }
+  {
+    // a quiet call at -54 dBFS (a far, soft voice) is lifted since the floor went from -50 to -58; the old floor leaves it alone
+    QuietLift l;
+    run_lift(l, 0.002, 1500);  // -54 dBFS peak for 48 s
+    CHECK(l.gain_db() > 15.0);
+    LiftConfig old;
+    old.floor_db = -50.0;
+    QuietLift o(old);
+    run_lift(o, 0.002, 1500);
+    CHECK(o.gain_db() < 0.01);
+    const auto c = LiftConfig::from_config(nlohmann::json{{"audio", {{"mic_lift_floor_db", -62}, {"mic_lift_engage_db", -36}}}});
+    CHECK(c.floor_db == doctest::Approx(-62.0));
+    CHECK(c.engage_db == doctest::Approx(-36.0));
+    CHECK(LiftConfig().floor_db == doctest::Approx(-58.0));
   }
 }

@@ -20,7 +20,7 @@ struct LiftConfig {
   bool enabled = true;         // [audio] mic_lift
   double target_db = -20.0;    // peak level a lifted signal is brought to
   double max_gain_db = 24.0;   // [audio] mic_lift_max_db
-  double floor_db = -50.0;     // a peak below this is noise: never lifted
+  double floor_db = -58.0;     // a peak below this is noise: never lifted ([audio] mic_lift_floor_db; was -50: quiet-room hits at a -54 dBFS peak 0 -> 22 %)
   double engage_db = -32.0;    // a peak above this is loud enough: never lifted
   double decay_s = 8.0;        // release of the peak tracker
 
@@ -30,6 +30,8 @@ struct LiftConfig {
       const auto& a = cfg["audio"];
       c.enabled = a.value("mic_lift", c.enabled);
       c.max_gain_db = a.value("mic_lift_max_db", c.max_gain_db);
+      c.floor_db = a.value("mic_lift_floor_db", c.floor_db);
+      c.engage_db = a.value("mic_lift_engage_db", c.engage_db);
     }
     return c;
   }

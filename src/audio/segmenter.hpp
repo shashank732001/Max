@@ -26,7 +26,12 @@ struct SegmenterConfig {
   double idle_threshold = 0.38;
   double idle_neg_threshold = 0.0; // 0 = idle_threshold - 0.15
   int idle_start_frames = 2;
-  double idle_min_speech_ms = 140.0;
+  double idle_min_speech_ms = 96.0;
+  // Idle in a quiet room (no speakers playing, see Segmenter::set_media): a gentler pair still.  0 = same as the idle pair; the neg default is quiet - 0.12.
+  // Lowering the idle pair for everything cost wake hits while a film plays (more bursts of the film's voice), so only the quiet room gets it.
+  double idle_quiet_threshold = 0.30;
+  double idle_quiet_neg_threshold = 0.0;
+  bool idle_count_neg = true;      // idle: every frame at or above idle_neg_threshold counts toward idle_min_speech_ms (a quiet "Max" peaks 0.29-0.37 and is a few frames long)
 
   /// The old behaviour (idle profile = command profile), for before/after measurements.
   void idle_like_command() {
@@ -34,6 +39,8 @@ struct SegmenterConfig {
     idle_neg_threshold = neg_threshold;
     idle_start_frames = start_frames;
     idle_min_speech_ms = min_speech_ms;
+    idle_count_neg = false;
+    idle_quiet_threshold = idle_quiet_neg_threshold = 0;
   }
 
   /// From the config's [wake] section (vad_threshold, vad_neg_threshold, start_frames, silence_ms, ...).
@@ -68,6 +75,8 @@ class Segmenter {
   std::optional<std::vector<float>> feed(const float* frame);
   void reset();
   bool speaking() const { return speaking_; }
+  /// Speakers are playing (loud media): the idle profile uses idle_threshold instead of the gentler idle_quiet_threshold.
+  void set_media(bool on) { media_ = on; }
 
   /// Early point (speculative thinking): `ms` of silence after speech, shorter than the closing silence; 0 = off.
   void set_early_ms(double ms);
@@ -98,10 +107,11 @@ class Segmenter {
   UnopenedStats take_unopened();
 
  private:
-  double thr() const { return hold_short ? cfg_.idle_threshold : cfg_.threshold; }
-  double neg() const { return hold_short ? idle_neg_ : cfg_.neg_threshold; }
+  double thr() const { return hold_short ? (media_ ? cfg_.idle_threshold : idle_quiet_thr_) : cfg_.threshold; }
+  double neg() const { return hold_short ? (media_ ? idle_neg_ : idle_quiet_neg_) : cfg_.neg_threshold; }
   size_t start_n() const { return hold_short ? idle_start_frames_ : start_frames_; }
   size_t min_speech_n() const { return hold_short ? idle_min_speech_frames_ : min_speech_frames_; }
+  size_t speech_count() const { return hold_short && cfg_.idle_count_neg ? counted_ : speech_frames_; }
   UtteranceStats stats_now(bool kept) const;
 
   std::optional<std::vector<float>> finish(bool carry = false);
@@ -113,7 +123,8 @@ class Segmenter {
   SegmenterConfig cfg_;
   size_t start_frames_, preroll_max_, silence_frames_, short_silence_frames_, short_speech_frames_, max_frames_,
       min_speech_frames_, idle_start_frames_ = 2, idle_min_speech_frames_ = 4;
-  double idle_neg_ = 0.23;
+  double idle_neg_ = 0.23, idle_quiet_thr_ = 0.38, idle_quiet_neg_ = 0.23;
+  bool media_ = false;
   size_t chunk_frames_ = 0, carry_frames_ = 0;  // chunked mode; 0 = off
   std::vector<float> probs_;  // VAD probability of the frames of preroll_ / buffer_ (parallel to them)
   float run_max_prob_ = 0;    // highest probability of the candidate run / open utterance
@@ -124,7 +135,7 @@ class Segmenter {
   std::deque<std::vector<float>> preroll_;
   std::vector<std::vector<float>> buffer_;
   bool speaking_ = false;
-  size_t candidate_run_ = 0, silence_run_ = 0, speech_frames_ = 0;
+  size_t candidate_run_ = 0, silence_run_ = 0, speech_frames_ = 0, counted_ = 0;  // counted_: frames at or above neg() since the utterance opened
   size_t early_frames_ = 0;  // 0 = off
   size_t close_override_ = 0;  // frames; 0 = none
   size_t snap_speech_end_ = 0; // frames of buffer_ up to the last speech frame at snapshot(); 0 = no snapshot

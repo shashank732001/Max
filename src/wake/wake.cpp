@@ -28,7 +28,7 @@ const std::vector<std::string> kDefaultShortAliases = {"amex", "amx", "mats", "m
 
 namespace {
 
-const std::set<std::wstring> kLeadFillers = {L"uh", L"um", L"er", L"so", L"well", L"oh", L"and", L"but", L"then", L"yeah", L"hmm", L"right"};
+const std::set<std::wstring> kLeadFillers = {L"uh", L"um", L"er", L"so", L"well", L"oh", L"and", L"but", L"then", L"yeah", L"hmm", L"right", L"in"};  // "in": Moonshine's "In Max" for a quiet call (12-01, score 100, rejected twice)
 
 std::set<std::wstring> words(std::wstring_view s) {
   std::set<std::wstring> out;

@@ -230,3 +230,15 @@ TEST_CASE("wake: a short near-miss of the name counts toward a repeated call") {
   const WakeMatcher off = WakeMatcher::from_config(nlohmann::json{{"wake", {{"repeat_wake", false}}}});
   CHECK_FALSE(off.is_short_near_miss(off.match("Months", 0.5), "Months", 0.5));
 }
+
+TEST_CASE("wake: a short filler lead ('In Max', 'And Max', 'Um, Max', 'Oh, Max') is still a call; 'in max' inside a phrase is not") {
+  const WakeMatcher m;
+  for (const char* t : {"In Max", "In Max.", "And Max", "Um, Max", "Oh, Max", "In Max, what time is it"}) {
+    INFO(t);
+    CHECK(m.match(t, 0.8).matched);
+  }
+  CHECK(m.match("In Max, what time is it", 1.5).remainder == "what time is it");
+  CHECK_FALSE(m.match("In Max Payne the bullet time is cool", 3.0).matched);
+  CHECK_FALSE(m.match("In max volume mode it distorts", 3.0).matched);
+  CHECK_FALSE(m.match("Put it in the box", 1.0).matched);
+}

@@ -125,6 +125,16 @@ KwsDecision kws_decide(const KwsPolicy& p, const KwsHit& hit, const std::string&
     d.why = "rejected phrase";
     return d;
   }
+  // 2026-12-01 22:44 / 23:55: the spotter alone (empty transcript, hit at -0.29 s / +1.92 s) woke him under a film.  Genuine media wakes all had a
+  // transcript wake score >= 86: while speakers play the transcript must be near the name too, and the hit must lie inside the burst.
+  if (media && hit.offset_s < 0) {
+    d.why = "media hit before the burst";
+    return d;
+  }
+  if (media && best_score < p.near_miss_score) {
+    d.why = "media, transcript too far from the name";
+    return d;
+  }
   const bool relax = media && p.media_relax;
   const bool late = hit.offset_s > p.bare_max_offset_s;
   const bool is_short = speech_s * 1000.0 <= p.short_ms && static_cast<int>(w.size()) <= p.short_words;

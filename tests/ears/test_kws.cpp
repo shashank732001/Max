@@ -18,6 +18,7 @@
 #include "ears/factory.hpp"
 #include "testutil.hpp"
 #include "wake/kws.hpp"
+#include "wake/kws_pending.hpp"
 
 using namespace max;
 using namespace max::ears;
@@ -97,17 +98,29 @@ TEST_CASE("kws decision: a bare MAX is never a call inside a rejected phrase, or
   CHECK(wake::kws_decide(kPolicy, hit("HEY MAX"), "at max volume", 1.0, 0).wake);
 }
 
-TEST_CASE("kws decision (media): a chunk with an empty transcript is the spotter's call; a real sentence stays rejected") {
-  auto d = wake::kws_decide(kPolicy, hit("MAX", 2.6), "", 3.6, 0, true);  // 19:29:37, 4 s chunk, hit late
+TEST_CASE("kws decision (media): the hit needs a transcript near the name and must lie inside the burst; a real sentence stays rejected") {
+  // 2026-12-01 22:44:07 (hit at -0.29 s) and 23:55:37 (+1.92 s): empty transcript under a film, the spotter alone woke him
+  auto d = wake::kws_decide(kPolicy, hit("MAX", -0.29), "", 3.6, 0, true);
+  CHECK_FALSE(d.wake);
+  CHECK(d.why == "media hit before the burst");
+  d = wake::kws_decide(kPolicy, hit("MAX", 1.92), "", 3.6, 0, true);
+  CHECK_FALSE(d.wake);
+  CHECK(d.why == "media, transcript too far from the name");
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 0.9), "", 3.4, 0, true).wake);
+  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 0.9), "Thank you.", 3.4, 40, true).wake);
+  // genuine media wakes: 17:21 "Max" 100 + KWS, 20:09 "Amax" 86, 20:10 "A Max," 100 + KWS (the transcript matcher takes the first and the last)
+  const wake::WakeMatcher m;
+  CHECK(m.match("Max", 0.6).matched);
+  CHECK(m.match("A Max,", 0.9).matched);
+  CHECK(wake::kws_decide(kPolicy, hit("MAX", 0.8), "Max", 0.6, 100, true).wake);
+  d = wake::kws_decide(kPolicy, hit("MAX", 1.1), "Amax", 0.8, 86, true);
   CHECK(d.wake);
-  CHECK(d.why == "media chunk, empty transcript");
-  CHECK(d.strip_words == 0);
+  CHECK(d.why == "media chunk, near miss");
+  CHECK(wake::kws_decide(kPolicy, hit("MAX", 2.6), "months", 3.0, 60, true).wake);
+  CHECK(wake::kws_decide(kPolicy, hit("HEY MAX", -0.3), "", 3.0, 0, true).wake);  // a greeting keyword is its own evidence
   d = wake::kws_decide(kPolicy, hit("MAX", 2.6), "", 3.6, 0, false);
   CHECK_FALSE(d.wake);
   CHECK(d.why == "bare name late in the burst");
-  CHECK(wake::kws_decide(kPolicy, hit("MAX", 0.9), "", 3.4, 0, true).wake);  // 19:35:17, was "no corroboration"
-  CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 0.9), "", 3.4, 0, false).wake);
-  CHECK(wake::kws_decide(kPolicy, hit("MAX", 2.6), "months", 3.0, 0, true).wake);
   CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.6), "Mac", 3.0, 60, true).wake);
   CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.6), "Maximum", 3.0, 70, true).wake);
   CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 3.5), "I really think we should go now", 3.5, 10, true).wake);
@@ -116,7 +129,7 @@ TEST_CASE("kws decision (media): a chunk with an empty transcript is the spotter
   CHECK_FALSE(wake::kws_decide(kPolicy, hit("MAX", 2.0), "the match was great today", 3.0, 55, true).wake);
   wake::KwsPolicy off;
   off.media_relax = false;  // the kill switch restores the old result
-  CHECK_FALSE(wake::kws_decide(off, hit("MAX", 2.6), "", 3.6, 0, true).wake);
+  CHECK_FALSE(wake::kws_decide(off, hit("MAX", 2.6), "months", 3.6, 60, true).wake);
   CHECK_FALSE(wake::kws_decide(off, hit("MAX", 0.9), "", 3.4, 0, true).wake);
 }
 
@@ -231,6 +244,7 @@ struct FakeKws final : wake::IKeywordSpotter {
   std::mutex mu;
   int64_t fed = 0;
   std::string armed;
+  float level = 0.1f;  // a frame louder than this makes the hit (the voice detector of the harness opens at 0.1)
   std::vector<wake::KwsHit> pending;
   std::atomic<int> resets{0}, feeds{0};
   void arm(const std::string& kw) {
@@ -241,7 +255,7 @@ struct FakeKws final : wake::IKeywordSpotter {
     std::lock_guard lk(mu);
     fed += static_cast<int64_t>(n);
     ++feeds;
-    if (!armed.empty() && std::fabs(s[0]) > 0.1f) {
+    if (!armed.empty() && std::fabs(s[0]) > level) {
       wake::KwsHit h;
       h.keyword = armed;
       h.end_sample = fed;
@@ -275,8 +289,9 @@ struct Harness {
   std::unique_ptr<Ears> ears;
   double ts = 0.0;
 
-  explicit Harness(bool with_kws = true) {
+  explicit Harness(bool with_kws = true, bool standalone = true) {
     cfg["wake"]["dangling_wait_ms"] = 0.0;
+    cfg["wake"]["kws_standalone"] = standalone;
     cfg["app"]["barge_in"] = false;
     mic = std::make_shared<MicStream>(nullptr, 400, 250.0);
     EarsDeps d;
@@ -380,27 +395,127 @@ TEST_CASE("ears + kws: 'Thank you.' then 'Oh, okay.' with speakers playing do no
   }
 }
 
-TEST_CASE("ears + kws: a 4 s media chunk with a MAX hit and an empty transcript wakes; the same burst in a quiet room does not") {
-  {
+TEST_CASE("ears + kws: a 4 s media chunk with a MAX hit and an empty transcript does not wake (12-01 22:44 / 23:55); neither does the same burst in a quiet room") {
+  for (const bool media : {true, false}) {
     Harness h;
-    h.mic->set_media_db_for_test(-30.0);
+    if (media) h.mic->set_media_db_for_test(-30.0);
     h.stt->texts = {""};
     h.kws->arm("MAX");
     Async<std::string> a([&] { return h.ears->wait_for_wake(); });
-    h.frames(0.5f, 130);
-    REQUIRE(wait_until([&] { return a.done.load(); }));
-    CHECK(a.error.empty());
-  }
-  {
-    Harness h;
-    h.stt->texts = {""};
-    h.kws->arm("MAX");
-    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
-    h.utterance(130, 40);
+    if (media) h.frames(0.5f, 130);
+    else h.utterance(130, 40);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK_FALSE(a.done.load());
     h.ears->close();
   }
+}
+
+TEST_CASE("ears + kws: a hit that no utterance covered (a quiet call the voice detector never opened on) is judged on a clip around it") {
+  // The harness voice detector opens at 0.1; the call is at 0.05, the spotter hears it (level 0.02).  Then 2 s of silence.
+  auto quiet_call = [](Harness& h) {
+    h.kws->level = 0.02f;
+    h.kws->arm("MAX");
+    h.frames(0.0f, 5);
+    h.frames(0.05f, 8);
+    h.frames(0.0f, 70);
+  };
+  SUBCASE("quiet room, empty transcript") {
+    Harness h;  // quiet room, empty transcript: the spotter's hit is the evidence
+    h.stt->texts = {""};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    quiet_call(h);
+    const bool woke = wait_until([&] { return a.done.load(); });
+    if (!woke) h.ears->close();  // else the helper thread never returns
+    REQUIRE(woke);
+    CHECK(a.error.empty());
+  }
+  SUBCASE("Months") {
+    Harness h;  // "Months" is what Moonshine writes for a lone Max
+    h.stt->texts = {"Months."};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    quiet_call(h);
+    const bool woke = wait_until([&] { return a.done.load(); });
+    if (!woke) h.ears->close();  // else the helper thread never returns
+    REQUIRE(woke);
+    CHECK(a.error.empty());
+  }
+  SUBCASE("Mac is a real word") {
+    Harness h;  // a real word that sounds like Max never wakes on a hit alone
+    h.stt->texts = {"Mac."};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    quiet_call(h);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(a.done.load());
+    h.ears->close();
+  }
+  SUBCASE("speakers playing, empty transcript") {
+    Harness h;  // speakers playing: the transcript has to be near the name, an empty one is not
+    h.mic->set_media_db_for_test(-30.0);
+    h.stt->texts = {""};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    quiet_call(h);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(a.done.load());
+    h.ears->close();
+  }
+  SUBCASE("kws_standalone off") {
+    Harness h(true, false);  // [wake] kws_standalone = false: hits are read only when an utterance closes (the old behaviour)
+    h.stt->texts = {""};
+    Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+    quiet_call(h);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(a.done.load());
+    h.ears->close();
+  }
+}
+
+TEST_CASE("kws pending: a hit older than 0.7 s becomes a ~2 s clip around it; hits inside an open utterance are left to it") {
+  wake::KwsPending p;
+  std::vector<float> f(512, 0.01f);
+  int64_t fed = 0;
+  auto feed = [&](int frames) {
+    for (int i = 0; i < frames; ++i) {
+      fed += 512;
+      p.frame(f.data(), f.size(), fed);
+    }
+  };
+  feed(100);  // 3.2 s
+  wake::KwsHit h;
+  h.keyword = "MAX";
+  h.end_sample = fed;
+  p.add({h});
+  CHECK(p.has_hits());
+  feed(10);
+  CHECK_FALSE(p.mature(fed, false).has_value());  // too young
+  feed(20);
+  CHECK_FALSE(p.mature(fed, true).has_value());   // the voice detector is open: the utterance takes it
+  const auto c = p.mature(fed, false);
+  REQUIRE(c.has_value());
+  CHECK(c->samples.size() == doctest::Approx(32000).epsilon(0.02));
+  CHECK(c->hit.offset_s == doctest::Approx(1.3).epsilon(0.01));
+  CHECK(c->span_end - c->span_begin == doctest::Approx(12800).epsilon(0.01));
+  CHECK_FALSE(p.has_hits());
+  // an utterance that closes takes the hits from its start on, and the rest is forgotten
+  h.end_sample = fed + 1000;
+  p.add({h});
+  CHECK(p.take_since(fed + 2000).empty());
+  CHECK_FALSE(p.has_hits());
+  p.add({h});
+  p.clear();
+  CHECK_FALSE(p.has_hits());
+}
+
+TEST_CASE("ears + kws: under media the chunk's transcript is the film's, but the clip around the hit says Max: second look wakes him") {
+  Harness h;
+  h.mic->set_media_db_for_test(-30.0);
+  h.stt->texts = {"", "Max"};  // the 4 s chunk (nothing readable), then the ~2 s clip around the hit
+  h.kws->arm("MAX");
+  Async<std::string> a([&] { return h.ears->wait_for_wake(); });
+  h.frames(0.5f, 130);
+  const bool woke = wait_until([&] { return a.done.load(); });
+  if (!woke) h.ears->close();
+  REQUIRE(woke);
+  CHECK(a.error.empty());
 }
 
 TEST_CASE("ears + kws: a bare MAX hit inside 'at max volume' does not wake") {

@@ -13,6 +13,7 @@ ClipConfig ClipConfig::from_config(const nlohmann::json& cfg) {
     const auto& w = cfg["wake"];
     c.enabled = w.value("condition_short_clips", c.enabled);
     c.max_gain_db = w.value("condition_max_gain_db", c.max_gain_db);
+    c.floor_db = w.value("condition_floor_db", c.floor_db);
     c.boost_quiet_long = w.value("condition_quiet_clips", c.boost_quiet_long);
   }
   return c;

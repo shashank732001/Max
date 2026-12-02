@@ -99,7 +99,7 @@ target_compile_definitions(max_stt_eval PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR
 
 add_executable(max_wake_bench src/apps/max_wake_bench.cpp)
 max_target(max_wake_bench)
-target_link_libraries(max_wake_bench PRIVATE maxaudio)
+target_link_libraries(max_wake_bench PRIVATE maxaudio maxears)
 target_compile_definitions(max_wake_bench PRIVATE MAX_MODELS_DIR="${MAX_MODELS_DIR}" MAXCPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # ---------------------------------------------------------------- tests
@@ -146,3 +146,13 @@ add_subdirectory(tests/gui)
 
 enable_testing()
 add_test(NAME max_tests COMMAND max_tests WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---------------------------------------------------------------- openWakeWord runtime (standalone; not wired into ears yet)
+add_library(maxoww STATIC src/wake/oww.cpp src/wake/oww_policy.cpp)
+max_target(maxoww)
+target_include_directories(maxoww SYSTEM PUBLIC ${ORT_DIR}/include)
+target_link_libraries(maxoww PUBLIC maxcore ${ORT_DIR}/lib/onnxruntime.lib)
+add_executable(max_oww_probe src/apps/max_oww_probe.cpp)
+max_target(max_oww_probe)
+target_link_libraries(max_oww_probe PRIVATE maxoww maxaudio)
+add_subdirectory(tests/wake_oww)

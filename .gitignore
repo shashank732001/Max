@@ -27,3 +27,6 @@ asan*.txt
 # Local build output, models and the owner's data are never committed
 dist/
 models/
+
+# Personal wake-word takes (own voice): never committed or pushed
+wake_takes/

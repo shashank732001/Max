@@ -16,6 +16,11 @@
 //   end, then through the wake chain: wake hits, command word accuracy, false wakes on the media alone, CPU.
 // --chunk S --carry MS --crop 0|1 --gain-db X --quiet-clips 0|1: (with --ref) chunked utterances while media plays, command text cropped at the keyword hit, a quieter/louder
 //   microphone, long-clip level conditioning.
+// --front max|dsp|dsp1|dsp2|dsp+lift|...: max (= none) is the raw microphone as capture_mode "max" delivers it; dsp* run the product's own ears::DspAec (Voice Capture DSP,
+//   AEC + NS, AES 0/1/2, loopback reference replayed with its time stamps) on the recorded microphone + reference.
+// --quiet PEAK_DB[,..] [--room-db X] [--quiet-sec S]: quiet-room cases, no media: owner clips at that peak level (dBFS; -12 = normal speech) over pink room noise (default -68 dBFS RMS,
+//   the recorded laptop's own noise floor), silent reference.  Reports wake hits per level and false wakes on the room alone.
+// The media-alone pass also prints the echo reduction (mic vs front-end output energy, dB) per recording.
 // --room N: N seconds of a noisy room (pink noise plus random negative clips) in one stream: decodes, CPU seconds per audio minute.
 #include <windows.h>
 #include <psapi.h>
@@ -48,8 +53,10 @@
 #include "audio/stt.hpp"
 #include "audio/vad.hpp"
 #include "audio/wav.hpp"
+#include "ears/dsp_aec.hpp"
 #include "core/util.hpp"
 #include "wake/kws.hpp"
+#include "wake/kws_pending.hpp"
 #include "wake/wake.hpp"
 
 using namespace max;
@@ -138,6 +145,10 @@ struct Setup {
   wake::KwsPolicy kpol;
   double chunk_s = 0, carry_ms = 1000;  // --ref mode: loud media (chunked utterances), see Segmenter::set_chunking
   bool crop_cmd = false;                // command text from the audio after the spotter's hit
+  bool second_look = true;              // --second-look 0: off
+  size_t second_looks = 0;              // media hits the second look woke
+  bool quiet_case = false;              // the quiet-room cases: no speakers, so no media chunking / media rules (as Ears::update_media_mode)
+  bool standalone = false;              // --standalone 1: a spotter hit no utterance covered becomes a ~2 s confirmation clip (M2)
   double in_gain_db = 0;                // --ref mode: the whole microphone signal (echo and owner) is made this much quieter / louder
   std::map<std::string, int> kws_hits;     // keyword -> hits that were seen at all
   std::map<std::string, int> kws_reject;   // why a hit did not wake
@@ -162,22 +173,22 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
   if (s.idle_old) sc.idle_like_command();
   audio::Segmenter seg([&](const float* f) { return (*s.vad)(f); }, sc, [&] { s.vad->reset(); });
   seg.hold_short = true;
-  if (s.chunk_s > 0) seg.set_chunking(s.chunk_s, s.carry_ms);
+  const bool media = s.chunk_s > 0 && !s.quiet_case;
+  seg.set_media(media);
+  if (media) seg.set_chunking(s.chunk_s, s.carry_ms);
   s.vad->reset();
   std::vector<Heard> out;
   if (s.kws) s.kws->reset();
-  for (size_t i = 0; i + audio::kFrameSamples <= x.size(); i += audio::kFrameSamples) {
-    if (s.kws) s.kws->feed(x.data() + i, audio::kFrameSamples);
-    auto u = seg.feed(x.data() + i);
-    if (!u) continue;
-    if (opened) ++*opened;
-    const auto st = seg.last_stats;
+  const bool sa = s.standalone && s.kws;
+  wake::KwsPending pend;
+  // One burst (an utterance, or the confirmation clip around a hit no utterance covered): condition, transcribe, match, ask the spotter's policy.
+  auto judge = [&](const std::vector<float>& u, size_t span_b, size_t span_e, double dur_ms, std::vector<wake::KwsHit> hits, size_t end_sample) {
     audio::WakeClip clip;
     if (s.condition) {
-      clip = audio::prepare_wake_clip(*u, st.span_begin, st.span_end, s.clip);
+      clip = audio::prepare_wake_clip(u, span_b, span_e, s.clip);
     } else {
-      clip.samples = *u;
-      clip.speech_ms = st.span_end > st.span_begin ? static_cast<double>(st.span_end - st.span_begin) * 1000.0 / kRate : 0;
+      clip.samples = u;
+      clip.speech_ms = span_e > span_b ? static_cast<double>(span_e - span_b) * 1000.0 / kRate : 0;
     }
     Heard h;
     h.text = s.stt->transcribe(clip.samples.data(), clip.samples.size());
@@ -189,41 +200,80 @@ std::vector<Heard> run_stream(Setup& s, const std::vector<float>& x, size_t* dis
     h.via = m.via;
     h.remainder = m.matched && !m.remainder.empty();
     h.kmatched = m.matched;
-    h.end_sample = i + audio::kFrameSamples;
-    h.dur_ms = st.duration_ms;
+    h.end_sample = end_sample;
+    h.dur_ms = dur_ms;
     h.command = m.remainder;
-    if (s.kws) {
-      s.kws->sync(5.0);
-      const int64_t fed = s.kws->fed_samples();
-      const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
-      auto hits = s.kws->take_hits(std::max<int64_t>(0, fed - burst - 8000));
-      for (auto& k : hits) k.offset_s = static_cast<double>(k.end_sample - (fed - burst)) / 16000.0;
-      if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
-        h.ktag = hit->keyword;
-        ++s.kws_hits[hit->keyword];
-        if (!m.matched) {
-          const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score, s.chunk_s > 0);
-          if (dec.wake) {
-            h.kmatched = true;
-            h.command = wake::strip_leading_words(h.text, dec.strip_words);
-            if (s.crop_cmd) {
-              const size_t a = std::min(clip.samples.size(), static_cast<size_t>(std::max(0.0, hit->offset_s - 0.9) * kRate));
-              const std::vector<float> crop(clip.samples.begin() + static_cast<std::ptrdiff_t>(a), clip.samples.end());
-              const std::string t2 = s.stt->transcribe(crop.data(), crop.size());
+    if (const wake::KwsHit* hit = wake::kws_best_hit(hits)) {
+      h.ktag = hit->keyword;
+      ++s.kws_hits[hit->keyword];
+      if (!m.matched) {
+        const auto dec = wake::kws_decide(s.kpol, *hit, h.text, clip.speech_ms / 1000.0, m.best_score, media);
+        if (dec.wake) {
+          h.kmatched = true;
+          h.command = wake::strip_leading_words(h.text, dec.strip_words);
+          if (s.crop_cmd) {
+            const size_t a = std::min(clip.samples.size(), static_cast<size_t>(std::max(0.0, hit->offset_s - 0.9) * kRate));
+            const std::vector<float> crop(clip.samples.begin() + static_cast<std::ptrdiff_t>(a), clip.samples.end());
+            const std::string t2 = s.stt->transcribe(crop.data(), crop.size());
+            ++s.decodes;
+            const auto m2 = s.matcher.match(t2, clip.speech_ms / 1000.0);
+            h.command = m2.matched ? m2.remainder : wake::strip_leading_words(t2, dec.strip_words);
+          }
+          h.via = "kws:" + hit->keyword + ":" + dec.why;
+          h.ktag += "(" + dec.why + ")";
+        } else {
+          ++s.kws_reject[dec.why];
+          h.ktag += "(rejected:" + dec.why + ")";
+          if (s.second_look && media && sa) {  // as Ears: the clip around the hit gets its own wake check
+            if (const auto c = pend.clip_at(*hit)) {
+              const auto cc = s.condition ? audio::prepare_wake_clip(c->samples, c->span_begin, c->span_end, s.clip) : audio::WakeClip{c->samples, static_cast<double>(c->span_end - c->span_begin) * 1000.0 / kRate, false, 0};
+              const std::string t2 = s.stt->transcribe(cc.samples.data(), cc.samples.size());
               ++s.decodes;
-              const auto m2 = s.matcher.match(t2, clip.speech_ms / 1000.0);
-              h.command = m2.matched ? m2.remainder : wake::strip_leading_words(t2, dec.strip_words);
+              const auto m2 = s.matcher.match(t2, cc.speech_ms / 1000.0);
+              const auto d2 = wake::kws_decide(s.kpol, c->hit, t2, cc.speech_ms / 1000.0, m2.best_score, true);
+              if (m2.matched || d2.wake) {
+                h.kmatched = true;
+                h.command = m2.matched ? m2.remainder : wake::strip_leading_words(t2, d2.strip_words);
+                h.via = "kws:second look";
+                h.ktag += "[second look ok]";
+                ++s.second_looks;
+              }
             }
-            h.via = "kws:" + hit->keyword + ":" + dec.why;
-            h.ktag += "(" + dec.why + ")";
-          } else {
-            ++s.kws_reject[dec.why];
-            h.ktag += "(rejected:" + dec.why + ")";
           }
         }
       }
     }
     out.push_back(std::move(h));
+  };
+  size_t frame_no = 0;
+  for (size_t i = 0; i + audio::kFrameSamples <= x.size(); i += audio::kFrameSamples, ++frame_no) {
+    if (s.kws) s.kws->feed(x.data() + i, audio::kFrameSamples);
+    if (sa) pend.frame(x.data() + i, audio::kFrameSamples, s.kws->fed_samples());
+    auto u = seg.feed(x.data() + i);
+    if (sa && (u || frame_no % 2 == 0)) {  // the product polls the spotter's hits while it listens
+      s.kws->sync(5.0);
+      pend.add(s.kws->take_hits(0));
+    }
+    if (!u) {
+      if (sa) {
+        if (auto c = pend.mature(s.kws->fed_samples(), seg.speaking() || media)) {  // media: the second look covers it
+          std::vector<wake::KwsHit> hits{c->hit};
+          judge(c->samples, c->span_begin, c->span_end, static_cast<double>(c->samples.size()) / 16.0, std::move(hits), i + audio::kFrameSamples);
+        }
+      }
+      continue;
+    }
+    if (opened) ++*opened;
+    const auto st = seg.last_stats;
+    std::vector<wake::KwsHit> hits;
+    if (s.kws) {
+      s.kws->sync(5.0);
+      const int64_t fed = s.kws->fed_samples();
+      const int64_t burst = static_cast<int64_t>(st.duration_ms * 16.0);
+      hits = sa ? pend.take_since(std::max<int64_t>(0, fed - burst - 8000)) : s.kws->take_hits(std::max<int64_t>(0, fed - burst - 8000));
+      for (auto& k : hits) k.offset_s = static_cast<double>(k.end_sample - (fed - burst)) / 16000.0;
+    }
+    judge(*u, st.span_begin, st.span_end, st.duration_ms, std::move(hits), i + audio::kFrameSamples);
   }
   if (discards) *discards += seg.discarded();
   return out;
@@ -412,11 +462,13 @@ struct RunResult {
   std::vector<std::string> false_texts;
   std::vector<std::pair<size_t, size_t>> wake_spans;  // where (samples) the utterances that woke Max were
   double front_cpu_s = 0, audio_s = 0;
+  double e_in = 0, e_out = 0;  // energy of the microphone and of the front end output while the media plays (echo reduction = 10 log10(e_in / e_out))
 };
 
 // One pass over one recording.  snr_db: owner utterances at that SNR relative to the echo (none = the media alone).
 RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vector<DumpRec>& recs, const std::vector<OwnerClip>& owners, std::optional<double> snr_db,
-                       int run_idx, const fs::path& save_wav, const std::vector<std::pair<size_t, size_t>>* exclude = nullptr) {
+                       int run_idx, const fs::path& save_wav, const std::vector<std::pair<size_t, size_t>>* exclude = nullptr,
+                       std::optional<double> abs_peak_db = std::nullopt) {
   RunResult res;
   // microphone sample count and the echo level (frames above -50 dBFS = the media is playing)
   std::vector<double> frame_ms;
@@ -441,7 +493,11 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
     ++cnt;
   }
   const double echo_ms = cnt ? sum / static_cast<double>(cnt) : 1e-6;
-  const size_t play_start = first * 512, play_end = (last + 1) * 512;
+  size_t play_start = first * 512, play_end = (last + 1) * 512;
+  if (abs_peak_db) {  // quiet room: owner clips at an absolute level over the whole recording
+    play_start = 0;
+    play_end = frame_ms.size() * 512;
+  }
 
   std::vector<Event> evs;
   if (snr_db && !owners.empty()) {
@@ -472,8 +528,10 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
     std::copy(r.x.begin(), r.x.end(), mic.begin());
     for (const auto& e : evs) {
       if (pos + 512 <= e.start || pos >= e.end) continue;
-      const double rms = rms_active(e.clip->x, 0.1f * *std::max_element(e.clip->x.begin(), e.clip->x.end()));
-      const float g = static_cast<float>(std::sqrt(echo_ms) * db_gain(*snr_db) / std::max(rms, 1e-6));
+      const float peak = *std::max_element(e.clip->x.begin(), e.clip->x.end());
+      const double rms = rms_active(e.clip->x, 0.1f * peak);
+      const float g = abs_peak_db ? static_cast<float>(db_gain(*abs_peak_db) / std::max(peak, 1e-4f))
+                                  : static_cast<float>(std::sqrt(echo_ms) * db_gain(*snr_db) / std::max(rms, 1e-6));
       for (size_t i = 0; i < 512; ++i)
         if (pos + i >= e.start && pos + i < e.end) mic[i] += g * e.clip->x[pos + i - e.start];
     }
@@ -484,6 +542,11 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
     const auto c0 = Clock::now();
     front->process(mic.data(), r.ts, outf.data());
     res.front_cpu_s += std::chrono::duration<double>(Clock::now() - c0).count();
+    if (pos >= play_start + 3 * 16000 && pos < play_end)  // skip the first 3 s: the canceller is still converging
+      for (size_t i = 0; i < 512; ++i) {
+        res.e_in += static_cast<double>(mic[i]) * mic[i];
+        res.e_out += static_cast<double>(outf[i]) * outf[i];
+      }
     x.insert(x.end(), outf.begin(), outf.end());
     pos += 512;
   }
@@ -528,6 +591,8 @@ RunResult run_ref_case(Setup& s, const std::string& front_name, const std::vecto
   return res;
 }
 
+audio::LiftConfig g_lift;  // --lift-engage / --lift-floor / --lift-max
+
 struct Cond {
   std::string name;
   double level_db;
@@ -555,10 +620,36 @@ struct LiftFront final : Front {  // the product's QuietLift ([audio] mic_lift)
     std::copy(mic, mic + 512, out);
     lift_.process(out, 512);
   }
-  audio::QuietLift lift_;
+  audio::QuietLift lift_{g_lift};
+};
+
+struct DspFront final : Front {  // the product's dsp_aec front end, fed the recorded microphone and reference
+  DspFront(int aes, bool lift) : use_lift_(lift) {
+    std::string err;
+    auto b = ears::make_voice_capture_backend(aes, err);
+    if (!b) {
+      std::fprintf(stderr, "Voice Capture DSP unavailable: %s\n", err.c_str());
+      std::exit(2);
+    }
+    dsp_ = std::make_unique<ears::DspAec>(std::move(b));
+  }
+  void push_reference(const float* x, size_t n, double end_ts) override { dsp_->push_reference(x, n, end_ts); }
+  void process(const float* mic, double ts, float* out) override {
+    std::copy(mic, mic + 512, out);
+    dsp_->process(out, 512, ts);
+    if (use_lift_) lift_.process(out, 512);
+  }
+  std::unique_ptr<ears::DspAec> dsp_;
+  audio::QuietLift lift_{g_lift};
+  bool use_lift_;
 };
 
 std::unique_ptr<Front> make_front(const std::string& name) {
+  if (name == "max") return std::make_unique<PassFront>();
+  if (name.rfind("dsp", 0) == 0) {
+    const bool lift = name.find("+lift") != std::string::npos;
+    return std::make_unique<DspFront>(name.size() > 3 && std::isdigit(static_cast<unsigned char>(name[3])) ? name[3] - '0' : 0, lift);
+  }
   if (name == "agc") return std::make_unique<AgcFront>(-12.0, 30.0);
   if (name == "lift") return std::make_unique<LiftFront>();
   if (name == "none") return std::make_unique<PassFront>();
@@ -587,9 +678,13 @@ int main(int argc, char** argv) {
   std::vector<std::string> refs;
   std::vector<double> snrs = {6, 0, -6, -12, -18};
   std::string front_names = "none";
+  std::vector<std::string> quiet_levels;
+  double room_db = -68, quiet_sec = 120;
   fs::path owner_dir, save_dir;
   bool verbose = false, crop_cmd = false, quiet_clips = true;
-  double chunk_s = 0, carry_ms = 1000, in_gain_db = 0;
+  double chunk_s = 0, carry_ms = 1000, in_gain_db = 0, clip_floor = 1e9;
+  std::string cfg_over;
+  bool standalone = false, no_media = false, second_look_opt = true;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -611,6 +706,14 @@ int main(int argc, char** argv) {
     else if (a == "--kws-bare-thr") kws_bare_thr = std::stod(next());
     else if (a == "--kws-bare-boost") kws_bare_boost = std::stod(next());
     else if (a == "--lone") lone = true;
+    else if (a == "--cfg") cfg_over = next();  // wake.key=number,... : config overrides for the segmenter / spotter policy (the product's config keys)
+    else if (a == "--second-look") second_look_opt = next() != "0";
+    else if (a == "--no-media") no_media = true;  // skip the media recordings (quiet-room cases only)
+    else if (a == "--standalone") standalone = next() != "0";
+    else if (a == "--lift-engage") g_lift.engage_db = std::stod(next());
+    else if (a == "--lift-floor") g_lift.floor_db = std::stod(next());
+    else if (a == "--lift-max") g_lift.max_gain_db = std::stod(next());
+    else if (a == "--clip-floor") clip_floor = std::stod(next());
     else if (a == "--ref") refs = split(next(), ',');
     else if (a == "--owner") owner_dir = next();
     else if (a == "--snr") {
@@ -624,6 +727,9 @@ int main(int argc, char** argv) {
     else if (a == "--quiet-clips") quiet_clips = next() != "0";
     else if (a == "--save") save_dir = next();
     else if (a == "--verbose") verbose = true;
+    else if (a == "--quiet") quiet_levels = split(next(), ',');
+    else if (a == "--room-db") room_db = std::stod(next());
+    else if (a == "--quiet-sec") quiet_sec = std::stod(next());
     else if (a == "--stream") {
       stream_dir = next();
       stream_min = std::stod(next());
@@ -645,11 +751,24 @@ int main(int argc, char** argv) {
   s.vad = &vad;
   s.stt = &stt;
   s.cfg = nlohmann::json::object();
+  s.cfg["wake"] = nlohmann::json::object();
+  for (const auto& kv : split(cfg_over, ',')) {
+    const auto eq = kv.find('=');
+    if (eq == std::string::npos) continue;
+    std::string k = kv.substr(0, eq);
+    if (k.rfind("wake.", 0) == 0) k = k.substr(5);
+    const std::string v = kv.substr(eq + 1);
+    if (v == "true" || v == "false") s.cfg["wake"][k] = v == "true";
+    else s.cfg["wake"][k] = std::stod(v);
+  }
+  s.standalone = standalone;
+  s.second_look = second_look_opt;
   s.idle_old = idle == "old";
   s.matcher.name_anywhere = anywhere;
   s.condition = condition;
   s.clip = audio::ClipConfig();
   s.clip.boost_quiet_long = quiet_clips;
+  if (clip_floor < 1e8) s.clip.floor_db = clip_floor;
   s.chunk_s = chunk_s;
   s.carry_ms = carry_ms;
   s.crop_cmd = crop_cmd;
@@ -659,6 +778,7 @@ int main(int argc, char** argv) {
   if (use_kws) {
     nlohmann::json kc = nlohmann::json::object();
     kc["wake"] = nlohmann::json::object();
+    kc["wake"] = s.cfg["wake"];
     kc["wake"]["kws_mode"] = kws_mode;
     if (kws_thr > 0) kc["wake"]["kws_threshold"] = kws_thr;
     if (kws_bare_thr > 0) kc["wake"]["kws_bare_threshold"] = kws_bare_thr;
@@ -849,10 +969,15 @@ int main(int argc, char** argv) {
       std::map<double, Cell> by_snr;
       size_t alone_wakes = 0;
       double alone_s = 0, front_cpu = 0, audio_total = 0;
-      std::vector<std::string> alone_texts;
+      std::vector<std::string> alone_texts, erle_lines;
+      struct QCell {
+        int events = 0, hits = 0;
+        size_t false_wakes = 0;
+      };
+      std::vector<std::pair<std::string, QCell>> quiet_cells;
       const double cpu0 = cpu_seconds();
       const auto wall0 = Clock::now();
-      for (size_t ri = 0; ri < recordings.size(); ++ri) {
+      for (size_t ri = 0; ri < (no_media ? 0 : recordings.size()); ++ri) {
         const auto& [rname, recs] = recordings[ri];
         const bool music_only = rname.find("music") != std::string::npos;
         std::vector<std::pair<size_t, size_t>> alone_spans;
@@ -864,6 +989,7 @@ int main(int argc, char** argv) {
           front_cpu += r.front_cpu_s;
           audio_total += r.audio_s;
           for (const auto& t : r.false_texts) alone_texts.push_back(rname + ": " + t);
+          erle_lines.push_back(std::format("{} {:+.1f} dB", rname, 10.0 * std::log10(std::max(r.e_in, 1e-12) / std::max(r.e_out, 1e-12))));
         }
         if (music_only) continue;
         for (size_t si = 0; si < snrs.size(); ++si) {
@@ -893,6 +1019,32 @@ int main(int argc, char** argv) {
           if (r.false_wakes) std::printf("  note: %zu wake(s) outside the owner's utterances in %s at snr %+g\n", r.false_wakes, rname.c_str(), snrs[si]);
         }
       }
+      if (!quiet_levels.empty() && !owners.empty()) {
+        s.quiet_case = true;
+        std::mt19937 rng(4242);
+        const size_t nfr = static_cast<size_t>(quiet_sec * kRate) / 512;
+        std::vector<float> room = pink(nfr * 512, rng);
+        const double rg = db_gain(room_db) / std::max(rms_all(room), 1e-9);
+        std::vector<DumpRec> quiet;
+        for (size_t k = 0; k < nfr; ++k) {
+          DumpRec r{false, 5000.0 + static_cast<double>((k + 1) * 512) / kRate, std::vector<float>(512)};
+          for (size_t i = 0; i < 512; ++i) r.x[i] = static_cast<float>(room[k * 512 + i] * rg);
+          quiet.push_back(std::move(r));
+        }
+        auto ra = run_ref_case(s, fname, quiet, owners, std::nullopt, 0, {});
+        quiet_cells.push_back({"room alone", QCell{0, 0, ra.false_wakes}});
+        for (const auto& lv : quiet_levels) {
+          auto r = run_ref_case(s, fname, quiet, owners, 0.0, 3, {}, nullptr, std::stod(lv));
+          QCell c;
+          for (const auto& e : r.events) {
+            ++c.events;
+            c.hits += e.hit ? 1 : 0;
+          }
+          c.false_wakes = r.false_wakes;
+          quiet_cells.push_back({"peak " + lv + " dBFS", c});
+        }
+        s.quiet_case = false;
+      }
       const double cpu = cpu_seconds() - cpu0;
       const double wall = std::chrono::duration<double>(Clock::now() - wall0).count();
       std::printf("\n== front=%s ==\n", fname.c_str());
@@ -912,6 +1064,9 @@ int main(int argc, char** argv) {
         }
         std::printf("\n");
       }
+      for (const auto& l : erle_lines) std::printf("echo reduction (media alone, after 3 s): %s\n", l.c_str());
+      for (const auto& [n, c] : quiet_cells)
+        std::printf("quiet room %-18s hits %3d/%-3d %5.1f%%  wakes outside owner utterances %zu\n", n.c_str(), c.hits, c.events, c.events ? 100.0 * c.hits / c.events : 0.0, c.false_wakes);
       std::printf("false wakes, media alone (%zu recordings, %.0f s): %zu\n", recordings.size(), alone_s, alone_wakes);
       for (const auto& t : alone_texts) std::printf("   false wake: %s\n", t.c_str());
       std::printf("CPU: front end %.1f s over %.0f s of audio = %.2f%% of one core; whole bench %.1f s CPU, %.1f s wall\n", front_cpu, audio_total, 100.0 * front_cpu / std::max(1.0, audio_total), cpu, wall);

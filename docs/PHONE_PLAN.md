@@ -123,6 +123,10 @@ Max": Dictate Text, Get Contents of URL, Speak Text). Two synchronous routes, sa
   "/api/turn/<id>/audio"` when answer audio exists; it is synthesized before replying, omitted if that fails), `{"state":"confirm","question",
   "turn_id","confirm_id","say"}`, `{"state":"error","answer"}` (error and cancelled) or `{"state":"running","answer":"Still working on it. ..."}`.
   400 / 409 / 503 carry both `"error"` and a speakable `"answer"`.
+  Optional `"voice": true` (or "true"/"yes") on `/api/ask` and `/api/ask/confirm`: a turn that ends done with audio is answered with the
+  WAV itself (`audio/wav`, `X-Max-State: done`, `X-Max-Answer` URL-encoded, 1000 bytes at most), so the Shortcut needs one request
+  (Get Contents of URL, then Play Sound). Everything else stays JSON (the bridge cannot synthesize an arbitrary sentence). A fifth of
+  `ask_wait_ms` is held back for the synthesis. Every 400 is logged at INFO with its fixed reason only, never URL, token or body.
 - `POST /api/ask/confirm {"turn_id","confirm_id","yes"}` (`yes` boolean or the dictated string "yes" / "no", else 400) answers the gate like
   `/api/confirm`, then waits and replies in the same shapes (the just-answered question is not reported again).
 - Authorised ask calls are treated like long polls: they do not count toward the 60/min limit (bad tokens still do) and hold one connection

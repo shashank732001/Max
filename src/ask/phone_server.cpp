@@ -375,10 +375,41 @@ std::string submit_failed(const std::string& why) {
 /// Siri Shortcuts speak "answer" whatever the status, so every /api/ask failure carries one.
 std::string ask_err(int status, const std::string& msg) { return respond(status, "application/json", json_text({{"error", msg}, {"answer", msg}}), true); }
 
+/// Percent-encode for a header value, at most `cap` encoded bytes, never cutting a UTF-8 character.
+std::string header_encode(const std::string& s, size_t cap) {
+  std::string out;
+  for (size_t i = 0; i < s.size();) {
+    size_t n = 1;
+    while (i + n < s.size() && (static_cast<unsigned char>(s[i + n]) & 0xC0) == 0x80) ++n;
+    std::string piece;
+    for (size_t k = i; k < i + n; ++k) {
+      const auto ch = static_cast<unsigned char>(s[k]);
+      if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') piece += static_cast<char>(ch);
+      else piece += std::format("%{:02X}", ch);
+    }
+    if (out.size() + piece.size() > cap) break;
+    out += piece;
+    i += n;
+  }
+  return out;
+}
+
+/// "voice": true (or "true"/"yes") in a JSON body.
+bool wants_voice(const json& j) {
+  if (!j.is_object() || !j.contains("voice")) return false;
+  const json& v = j["voice"];
+  if (v.is_boolean()) return v.get<bool>();
+  if (!v.is_string()) return false;
+  const std::string t = lower(v.get<std::string>());
+  return t == "true" || t == "yes";
+}
+
 /// Wait (in the bridge's 1 s poll slices, so stop() stays fast) until the turn is finished or needs a confirmation, then reply.
 /// `ignore_cid`: a confirmation just answered, still shown by the bridge until the turn moves on.
-std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std::string& ignore_cid) {
-  const double deadline = now_s() + c.opts.ask_wait_ms / 1000.0;
+/// `voice`: a finished turn with audio is answered with the WAV itself (X-Max-State / X-Max-Answer headers); else the JSON.
+std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std::string& ignore_cid, bool voice = false) {
+  // synthesis counts against ask_wait_ms: keep a fifth of it in reserve for the voice reply
+  const double deadline = now_s() + c.opts.ask_wait_ms / (voice ? 1250.0 : 1000.0);
   uint64_t version = since;
   PhoneTurnView v;
   for (;;) {
@@ -392,7 +423,11 @@ std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std:
     json j = {{"state", "done"}, {"answer", v.answer.empty() ? std::string("Done.") : v.answer}, {"turn_id", tid}};
     if (v.has_audio) {  // Max's own voice for "Play Sound"; made now if needed, omitted when synthesis fails
       const auto wav = c.bridge.answer_audio(tid);
-      if (wav && !wav->empty()) j["audio_path"] = "/api/turn/" + tid + "/audio";
+      if (wav && !wav->empty()) {
+        if (voice) return respond(200, "audio/wav", std::string_view(reinterpret_cast<const char*>(wav->data()), wav->size()), true,
+                                  "X-Max-State: done\r\nX-Max-Answer: " + header_encode(str_of(j, "answer"), 1000) + "\r\n");
+        j["audio_path"] = "/api/turn/" + tid + "/audio";
+      }
     }
     return json_response(200, j);
   }
@@ -467,7 +502,7 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::str
           return ask_err(r.first, r.second);
         }
         log_info("phone", "Siri instruction of {} bytes from \"{}\" queued", ab.text.size(), dev->name);
-        return ask_reply(c, *id, 0, {});
+        return ask_reply(c, *id, 0, {}, wants_voice(parse_object(body)));
       }
       case Kind::AskConfirm: {
         const json j = parse_object(body);
@@ -478,7 +513,7 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::str
         uint64_t v0 = 0;
         c.bridge.poll(tid, 0, 0, v0);
         if (!c.bridge.confirm(tid, cid, *yes)) return ask_err(404, "There is no question waiting for an answer.");
-        return ask_reply(c, tid, v0, cid);
+        return ask_reply(c, tid, v0, cid, wants_voice(j));
       }
       case Kind::Listen: {
         const auto ct = head.headers.find("content-type");
@@ -795,6 +830,11 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
             if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_}, rt, head, body, dev, ip);
           }
         }
+      }
+      if (!dropped && response.compare(0, 12, "HTTP/1.1 400") == 0) {  // the static reason only: never the URL, token or body
+        const size_t p = response.find("{\"error\":\"");
+        const size_t q = p == std::string::npos ? p : response.find('"', p + 10);
+        log_info("phone", "400 from {}: {}", who, q == std::string::npos ? "bad request" : response.substr(p + 10, q - p - 10));
       }
       if (dropped) {
         tls.shutdown();

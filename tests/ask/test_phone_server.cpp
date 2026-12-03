@@ -518,6 +518,35 @@ TEST_CASE("phone server: /api/ask waits for the answer (done, error, cancelled, 
   CHECK(r.j == json{{"state", "running"}, {"answer", "Still working on it. I'll show the result in the Max app."}, {"turn_id", "t1"}});
 }
 
+TEST_CASE("phone server: voice:true answers with the WAV itself, JSON in every other case") {
+  PhoneServerOptions o = loopback_options();
+  o.ask_wait_ms = 400;
+  Fixture f(o);
+  f.bridge.state = "done";
+  const auto ask = [&](const json& extra) { json b = {{"text", "hi"}}; if (extra.is_object()) b.update(extra); return f.post("/api/ask", b.dump()); };
+  Reply r = ask({{"voice", true}});  // no audio: today's JSON
+  CHECK(r.status == 200);
+  CHECK(r.j == json{{"state", "done"}, {"answer", "a"}, {"turn_id", "t1"}});
+  f.bridge.wav = std::vector<uint8_t>{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E'};
+  for (const json& v : {json(true), json("true"), json("Yes")}) {
+    r = ask({{"voice", v}});
+    CHECK(r.status == 200);
+    CHECK(r.header("Content-Type") == "audio/wav");
+    CHECK(r.header("Content-Length") == "12");
+    CHECK(r.header("X-Max-State") == "done");
+    CHECK(r.header("X-Max-Answer") == "a");
+    CHECK(r.body.compare(0, 4, "RIFF") == 0);
+  }
+  CHECK(ask({}).j["audio_path"] == "/api/turn/t1/audio");  // voice absent
+  CHECK(ask({{"voice", false}}).j["audio_path"] == "/api/turn/t1/audio");
+  f.bridge.state = "confirm";
+  r = f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"confirm_id", "c1"}, {"yes", true}, {"voice", true}}.dump());
+  CHECK(r.header("Content-Type") == "application/json");
+  f.bridge.state = "confirm";
+  r = ask({{"voice", true}});
+  CHECK(r.j["state"] == "confirm");
+}
+
 TEST_CASE("phone server: /api/ask/confirm takes a boolean or dictated yes/no and then waits like /api/ask") {
   PhoneServerOptions o = loopback_options();
   o.ask_wait_ms = 400;

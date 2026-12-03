@@ -833,13 +833,10 @@
       'Open Shortcuts \u203A + \u203A name it "Max".',
       'Add "Dictate Text" (Stop Listening: After Pause).',
       'Add "Get Contents of URL": URL = ' + origin + '/api/ask; Method POST; Headers: Authorization = Bearer <paste key>; ' +
-        'Request Body JSON: key "text" = Dictated Text.',
-      'Add "Get Dictionary Value": key "answer" from Contents of URL.',
-      'Add "Speak Text": Dictionary Value.',
-      'Optional, Max\'s own voice: instead of "Speak Text", add "Get Dictionary Value" key "audio_path", then "Get Contents of URL" ' +
-        'GET ' + origin + ' + audio_path (same Authorization header), then "Play Sound" on the result. It plays with the phone locked. ' +
-        'Keep "Speak Text" as the simple fallback.',
-      'Optional (confirmations): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then ' +
+        'Request Body JSON: "text" = Dictated Text, and a second field of type Boolean "voice" = true.',
+      'Add "Play Sound": Contents of URL. Max\'s own voice plays, also with the phone locked.',
+      'Fallback without voice: leave out the "voice" field, add "Get Dictionary Value" key "answer" from Contents of URL, then "Speak Text".',
+      'Optional (confirmations, without "voice"): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then ' +
         '"Get Contents of URL" POST ' + origin + '/api/ask/confirm with JSON turn_id, confirm_id (from the first result) ' +
         'and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".',
       'Say "Hey Siri, Max", speak your request, and Siri speaks Max\'s answer. Tailscale must be connected when away from home.',

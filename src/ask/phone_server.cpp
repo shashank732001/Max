@@ -38,7 +38,7 @@ bool wait_readable(SOCKET s, double seconds) {
 }
 
 /// Half-close and drain what the client still sends (so a reply to an early-rejected request is not destroyed by a reset).
-void close_gracefully(SOCKET s, size_t max_drain = 256 * 1024, double max_s = 1.0) {
+void close_gracefully(SOCKET s, size_t max_drain = 256 * 1024, double max_s = 1.0) {  // the limits keep a hostile client from holding a slot
   shutdown(s, SD_SEND);
   char buf[4096];
   size_t drained = 0;
@@ -763,7 +763,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
       const double t0 = now_s();
       std::string buf;
       HeadResult hr;
-      bool dropped = false, big_drain = false;
+      bool dropped = false;
       char chunk[4096];
       auto read_some = [&]() {
         const double left = opts_.request_timeout_s - (now_s() - t0);
@@ -806,7 +806,6 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           } else if (rt.kind == Kind::Upload) {
             // The token is already checked: the body is never held in memory, it goes to disk.
             response = do_upload(tls, buf, head, rt, opts_, uploads_, stopping_, dropped);
-            big_drain = true;
           } else {
             // ---- body (GET routes take none)
             const bool is_post = head.method == "POST";
@@ -842,7 +841,10 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
       } else {
         tls.write(response);
         tls.shutdown();
-        if (big_drain) close_gracefully(s, 16u << 20, 5.0);  // a refused upload: let the phone finish sending so it can read why
+        // An error reply to a request with a body (401/413/415/...) may leave the body unread: let the phone finish sending, or the
+        // close sends a reset that destroys the reply.
+        const bool refused_body = hr.status == HeadStatus::Ok && hr.head.content_length > 0 && response.size() > 9 && response[9] != '2';
+        if (refused_body) close_gracefully(s, 16u << 20, 5.0);
         else close_gracefully(s);
       }
     }

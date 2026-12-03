@@ -95,8 +95,8 @@ class Renderer {
 
   // animation state
   float alpha_ = 1.0f;  // global alpha of the thing being drawn (entrances, panel fade)
-  float hover_t_[9] = {};
-  float press_t_[9] = {};
+  float hover_t_[kHitCount] = {};
+  float press_t_[kHitCount] = {};
   float toggle_t_ = 0.0f, panel_p_ = 0.0f, banner_p_ = 0.0f;
   float bars_[9] = {};
   double drift_t_ = 0.0, last_t_ = 0.0, busy_until_ = 0.0, scroll_stamp_ = -1e9;

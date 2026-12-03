@@ -113,6 +113,9 @@ class Voice {
   void discard(const std::shared_ptr<Prefetch>& pf);
   /// Speak (blocks until done, stopped or failed).
   void say(std::string_view text, std::shared_ptr<Prefetch> prepared = nullptr);
+  /// Render `text` to a RIFF/WAV (PCM16 mono) in memory without playing it (the phone remote): ElevenLabs when a key is set and it is
+  /// not paused, else the offline voice.  nullopt = nothing could be rendered.  Safe from any thread; never touches the speakers.
+  std::optional<std::vector<uint8_t>> synthesize_wav(std::string_view text);
   /// Cut playback immediately (any thread).
   void stop();
   /// In the background: open the keep-alive connection and load/create the cached stock phrases.

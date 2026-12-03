@@ -1,0 +1,567 @@
+/* Max phone page. Plain browser JS, no build step. Talks to /api/* only (docs/PHONE_PLAN.md). */
+(function () {
+  'use strict';
+
+  const TOKEN_KEY = 'max.phone.token';
+  const SPEAKER_KEY = 'max.phone.speaker';
+  const RATE = 16000;          // what the server expects: PCM16 LE mono
+  const MAX_SECONDS = 30;
+  const TAP_MS = 350;          // shorter press = tap-to-toggle instead of hold-to-talk
+  const TERMINAL = { done: 1, error: 1, cancelled: 1, unknown: 1 };
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    pair: $('pair'), pairForm: $('pair-form'), code: $('code'), device: $('device'),
+    pairError: $('pair-error'), pairBtn: $('pair-btn'),
+    main: $('main'), dot: $('dot'), statusText: $('status-text'), speaker: $('speaker'),
+    chat: $('chat'), confirm: $('confirm'), confirmQ: $('confirm-q'),
+    confirmYes: $('confirm-yes'), confirmNo: $('confirm-no'),
+    notice: $('notice'), composer: $('composer'), text: $('text'), send: $('send'),
+    stop: $('stop'), mic: $('mic'), ring: $('ring'), player: $('player'),
+  };
+
+  // localStorage can throw (private window, blocked site data): never let it break the page.
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* not persisted */ } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+  };
+
+  let token = store.get(TOKEN_KEY) || '';
+  let speakerPref = store.get(SPEAKER_KEY);   // '1' | '0' | null = follow the PC's voice setting
+  let serverVoice = true;
+  let turn = null;      // { id, version, bubble } while an instruction runs
+  let mic = null;       // recording state, see micStart()
+  let audioCtx = null;
+  let confirmId = '';
+  let noticeTimer = 0;
+  let answerUrl = '';
+  let silentUrl = '';
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  class ApiError extends Error {
+    constructor(status, message) { super(message); this.status = status; }
+  }
+
+  async function api(path, opt = {}) {
+    const headers = Object.assign({}, opt.headers);
+    let body = opt.body;
+    if (opt.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(opt.json);
+    }
+    if (token && path !== '/api/pair') headers.Authorization = 'Bearer ' + token;
+    let res;
+    try {
+      res = await fetch(path, { method: opt.method || 'GET', headers, body, cache: 'no-store', credentials: 'omit' });
+    } catch (e) {
+      throw new ApiError(0, 'Network error');
+    }
+    if (res.status === 401 && path !== '/api/pair') {
+      forgetToken();
+      throw new ApiError(401, 'Pairing expired');
+    }
+    if (opt.raw) {
+      if (!res.ok) throw new ApiError(res.status, 'HTTP ' + res.status);
+      return res;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* no JSON body */ }
+    if (!res.ok) throw new ApiError(res.status, (data && data.error) || 'HTTP ' + res.status);
+    return data;
+  }
+
+  function explain(e) {
+    if (e.status === 0) return "Can't reach Max. Check the Wi-Fi and try again. Your text is still here.";
+    if (e.status === 409) return 'Max is busy with another phone request.';
+    if (e.status === 503) return "Max isn't ready (locked or starting).";
+    if (e.status === 429) return 'Too many requests. Wait a moment.';
+    return e.message || 'Something went wrong.';
+  }
+
+  function notify(msg) {
+    el.notice.textContent = msg;
+    el.notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { el.notice.hidden = true; }, 7000);
+  }
+
+  // ---- Screens, pairing ----
+
+  function showPair() {
+    el.main.hidden = true;
+    el.pair.hidden = false;
+    el.code.value = '';
+  }
+
+  function showMain() {
+    el.pair.hidden = true;
+    el.main.hidden = false;
+    refreshStatus();
+  }
+
+  function forgetToken() {
+    token = '';
+    store.del(TOKEN_KEY);
+    turn = null;
+    hideConfirm();
+    setBusy(false);
+    showPair();
+  }
+
+  function pairError(msg) {
+    el.pairError.textContent = msg;
+    el.pairError.hidden = false;
+  }
+
+  el.pairForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    el.pairError.hidden = true;
+    const code = el.code.value.trim();
+    if (!/^\d{6}$/.test(code)) return pairError('Enter the 6-digit code from the PC.');
+    el.pairBtn.disabled = true;
+    try {
+      const name = el.device.value.trim().slice(0, 40) || 'iPhone';
+      const r = await api('/api/pair', { method: 'POST', json: { code, name } });
+      token = r.token;
+      store.set(TOKEN_KEY, token);
+      showMain();
+    } catch (e) {
+      if (e.status === 0) pairError(explain(e));
+      else if (e.status === 429) pairError('Too many tries. Wait a minute.');
+      else if (e.status === 503) pairError(explain(e));
+      else pairError("That code didn't work. Check the PC for a new one.");
+    } finally {
+      el.pairBtn.disabled = false;
+    }
+  });
+
+  // ---- Status dot ----
+
+  function setDot(kind, label) {
+    el.dot.className = 'dot ' + kind;
+    el.dot.setAttribute('aria-label', 'Status: ' + label);
+    el.statusText.textContent = label;
+  }
+
+  async function refreshStatus() {
+    if (!token) return;
+    try {
+      const s = await api('/api/status');
+      serverVoice = !!s.voice;
+      setDot(s.ready ? 'ok' : 'warn', s.ready ? 'Ready' : 'Not ready');
+    } catch (e) {
+      if (e.status !== 401) setDot('bad', e.status === 0 ? 'Offline' : 'Error');
+    }
+    paintSpeaker();
+  }
+
+  // ---- Chat ----
+
+  function addBubble(kind, text) {
+    const d = document.createElement('div');
+    d.className = 'bubble ' + kind;
+    d.textContent = text;
+    el.chat.appendChild(d);
+    el.chat.scrollTop = el.chat.scrollHeight;
+    return d;
+  }
+
+  function setBusy(on) {
+    el.stop.hidden = !on;
+    el.mic.disabled = on;
+  }
+
+  // ---- Sending text or audio ----
+
+  el.composer.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const text = el.text.value.trim();
+    if (!text) return;
+    unlockAudio();   // this is the user gesture iOS needs for later playback
+    let r;
+    try {
+      r = await api('/api/say', { method: 'POST', json: { text } });
+    } catch (e) {
+      notify(explain(e));   // keep the typed text so nothing is lost
+      return;
+    }
+    el.text.value = '';
+    startTurn(r.turn_id, text);
+  });
+
+  async function sendAudio(pcm) {
+    let r;
+    try {
+      r = await api('/api/listen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/L16; rate=16000' },
+        body: pcm,
+      });
+    } catch (e) {
+      if (e.status === 422) addBubble('sys', "Didn't catch that");
+      else notify(explain(e));
+      return;
+    }
+    startTurn(r.turn_id, r.heard || '(voice)');
+  }
+
+  el.stop.addEventListener('click', async () => {
+    const t = turn;
+    if (!t) return;
+    el.stop.disabled = true;
+    try {
+      await api('/api/cancel', { method: 'POST', json: { turn_id: t.id } });
+    } catch (e) {
+      notify(explain(e));
+    } finally {
+      el.stop.disabled = false;
+    }
+  });
+
+  // ---- Following a turn (long poll) ----
+
+  function startTurn(id, heard) {
+    stopPlayback();
+    addBubble('me', heard);
+    const bubble = addBubble('max pending', 'Working on it');
+    const t = { id, version: 0, bubble };
+    turn = t;
+    setBusy(true);
+    follow(t);
+  }
+
+  async function follow(t) {
+    let fails = 0;
+    while (turn === t) {
+      let v;
+      try {
+        v = await api('/api/turn/' + encodeURIComponent(t.id) + '?since=' + t.version + '&wait=25000');
+        fails = 0;
+      } catch (e) {
+        if (turn !== t || e.status === 401) return;
+        if (e.status === 404 || ++fails >= 4) {
+          const msg = e.status === 404
+            ? 'Max lost track of that request.'
+            : 'Lost the connection to Max. The answer may still be ready on the PC.';
+          const err = { state: 'error', error: msg };
+          render(t, err);
+          return finish(t, err);
+        }
+        await sleep(1500 * fails);
+        continue;
+      }
+      if (turn !== t) return;
+      if (typeof v.version === 'number') t.version = v.version;
+      render(t, v);
+      if (TERMINAL[v.state]) return finish(t, v);
+    }
+  }
+
+  function render(t, v) {
+    const done = !!TERMINAL[v.state];
+    let text = v.answer || '';
+    if (v.state === 'error') text = v.error || 'Max hit an error.';
+    else if (v.state === 'unknown') text = 'Max lost track of that request.';
+    else if (!text) text = v.state === 'cancelled' ? 'Stopped.' : 'Working on it';
+    t.bubble.textContent = text;
+    t.bubble.classList.toggle('pending', !done);
+    if (v.state === 'confirm') showConfirm(v.confirm_id, v.confirm_question);
+    else hideConfirm();
+    el.chat.scrollTop = el.chat.scrollHeight;
+  }
+
+  function finish(t, v) {
+    if (turn !== t) return;
+    turn = null;
+    hideConfirm();
+    setBusy(false);
+    if (v.state === 'done' && speakerIsOn()) speakAnswer(t.id, v.answer, v.has_audio);
+  }
+
+  // ---- Risk-gate confirm card ----
+
+  function showConfirm(id, question) {
+    if (!id) return;
+    if (confirmId === id && !el.confirm.hidden) return;
+    confirmId = id;
+    el.confirmQ.textContent = question || 'Max wants your OK to continue.';
+    el.confirm.hidden = false;
+  }
+
+  function hideConfirm() {
+    confirmId = '';
+    el.confirm.hidden = true;
+  }
+
+  async function answerConfirm(yes) {
+    const id = confirmId;
+    const t = turn;
+    if (!id || !t) return;
+    el.confirmYes.disabled = true;
+    el.confirmNo.disabled = true;
+    try {
+      await api('/api/confirm', { method: 'POST', json: { turn_id: t.id, confirm_id: id, yes } });
+      addBubble('sys', yes ? 'Approved' : 'Declined');
+      if (confirmId === id) hideConfirm();
+    } catch (e) {
+      if (e.status === 404) {
+        hideConfirm();
+        notify('That question has expired.');
+      } else {
+        notify(explain(e));
+      }
+    } finally {
+      el.confirmYes.disabled = false;
+      el.confirmNo.disabled = false;
+    }
+  }
+
+  el.confirmYes.addEventListener('click', () => answerConfirm(true));
+  el.confirmNo.addEventListener('click', () => answerConfirm(false));
+
+  // ---- Speaker (answer audio) ----
+
+  function speakerIsOn() {
+    return speakerPref === null ? serverVoice : speakerPref === '1';
+  }
+
+  function paintSpeaker() {
+    el.speaker.setAttribute('aria-pressed', String(speakerIsOn()));
+  }
+
+  el.speaker.addEventListener('click', () => {
+    const on = !speakerIsOn();
+    speakerPref = on ? '1' : '0';
+    store.set(SPEAKER_KEY, speakerPref);
+    paintSpeaker();
+    if (on) unlockAudio();
+    else stopPlayback();
+  });
+
+  function wavFromPcm(pcm, rate) {
+    const dv = new DataView(new ArrayBuffer(44 + pcm.byteLength));
+    const str = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+    str(0, 'RIFF'); dv.setUint32(4, 36 + pcm.byteLength, true); str(8, 'WAVE');
+    str(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    str(36, 'data'); dv.setUint32(40, pcm.byteLength, true);
+    new Uint8Array(dv.buffer, 44).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    return new Blob([dv.buffer], { type: 'audio/wav' });
+  }
+
+  // iOS only lets an <audio> element play later if it was started inside a user gesture.
+  // Play 0.1 s of silence now (called from send, mic press, speaker toggle) to unlock it.
+  function unlockAudio() {
+    try {
+      if (!silentUrl) silentUrl = URL.createObjectURL(wavFromPcm(new Int16Array(RATE / 10), RATE));
+      el.player.src = silentUrl;
+      el.player.play().catch(() => { /* still locked: the speech fallback covers it */ });
+    } catch (e) { /* ignore */ }
+  }
+
+  function stopPlayback() {
+    try { el.player.pause(); } catch (e) { /* ignore */ }
+    try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  }
+
+  async function speakAnswer(id, text, hasAudio) {
+    if (hasAudio) {
+      try {
+        const res = await api('/api/turn/' + encodeURIComponent(id) + '/audio', { raw: true });
+        const blob = await res.blob();
+        if (!speakerIsOn()) return;
+        if (answerUrl) URL.revokeObjectURL(answerUrl);
+        answerUrl = URL.createObjectURL(blob);
+        el.player.src = answerUrl;
+        await el.player.play();
+        return;
+      } catch (e) {
+        if (e.status === 401) return;
+      }
+    }
+    speakText(text);
+  }
+
+  function speakText(text) {
+    if (!text || !('speechSynthesis' in window)) return;
+    try {
+      speechSynthesis.cancel();
+      speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---- Recording ----
+  // Pointer down starts; pointer up after TAP_MS sends (hold-to-talk). A shorter press leaves it
+  // recording in toggle mode: tap again to send. The keyboard (Enter/Space) always uses toggle mode.
+
+  function ensureCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('no-audio-api');
+      audioCtx = new AC();   // created inside the gesture, as iOS requires
+    }
+    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => { /* retried below */ });
+    return audioCtx;
+  }
+
+  function micStart(held) {
+    unlockAudio();
+    let ctx;
+    try {
+      ctx = ensureCtx();
+    } catch (e) {
+      notify('This browser cannot record audio.');
+      return;
+    }
+    const m = {
+      state: 'starting', held, mode: 'hold', t0: Date.now(), ctx, rate: ctx.sampleRate,
+      chunks: [], count: 0, max: MAX_SECONDS * ctx.sampleRate, level: 0,
+      stream: null, src: null, proc: null, mute: null,
+    };
+    mic = m;
+    setMicUI(true);
+    beginCapture(m).then(
+      () => onCaptureStarted(m),
+      (e) => {
+        if (m.stream) m.stream.getTracks().forEach((t) => t.stop());
+        if (mic === m) { mic = null; setMicUI(false); }
+        notify(micError(e));
+      });
+  }
+
+  async function beginCapture(m) {
+    m.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+    const ctx = m.ctx;
+    m.src = ctx.createMediaStreamSource(m.stream);
+    m.proc = ctx.createScriptProcessor(4096, 1, 1);
+    m.mute = ctx.createGain();
+    m.mute.gain.value = 0;   // keeps the processor pulling audio without playing it back
+    m.proc.onaudioprocess = (e) => onAudio(m, e.inputBuffer.getChannelData(0));
+    m.src.connect(m.proc);
+    m.proc.connect(m.mute);
+    m.mute.connect(ctx.destination);
+    if (ctx.state !== 'running') await ctx.resume();
+  }
+
+  function onCaptureStarted(m) {
+    if (mic !== m || m.state !== 'starting') return;
+    m.state = 'recording';
+    if (!m.held) {
+      if (Date.now() - m.t0 >= TAP_MS) finishRecording();
+      else m.mode = 'toggle';
+    }
+  }
+
+  function onAudio(m, data) {
+    if (m.state === 'sending') return;
+    const take = Math.min(m.max - m.count, data.length);
+    if (take > 0) {
+      m.chunks.push(new Float32Array(data.subarray(0, take)));   // copy: the buffer is reused
+      m.count += take;
+    }
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    m.level = Math.min(1, Math.sqrt(sum / data.length) * 5);
+    setRing(m.level);
+    if (m.count >= m.max) setTimeout(finishRecording, 0);
+  }
+
+  function finishRecording() {
+    const m = mic;
+    if (!m || m.state !== 'recording') return;
+    m.state = 'sending';
+    try {
+      m.proc.onaudioprocess = null;
+      m.src.disconnect();
+      m.proc.disconnect();
+      m.mute.disconnect();
+    } catch (e) { /* already gone */ }
+    m.stream.getTracks().forEach((t) => t.stop());   // release the mic after each recording
+    setMicUI(false);
+    const pcm = toPcm16(m);
+    sendAudio(pcm).finally(() => { if (mic === m) mic = null; });
+  }
+
+  // Box-average downsample to 16 kHz (simple low-pass), then PCM16 little-endian.
+  function toPcm16(m) {
+    const n = m.count;
+    const src = new Float32Array(n);
+    let off = 0;
+    for (const c of m.chunks) { src.set(c, off); off += c.length; }
+    const ratio = m.rate / RATE;
+    const outLen = Math.floor(n / ratio);
+    const dv = new DataView(new ArrayBuffer(outLen * 2));
+    for (let i = 0; i < outLen; i++) {
+      const a = Math.floor(i * ratio);
+      const b = Math.min(n, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+      let s = 0;
+      for (let j = a; j < b; j++) s += src[j];
+      s /= (b - a);
+      const v = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+      dv.setInt16(i * 2, v, true);
+    }
+    return dv.buffer;
+  }
+
+  function micError(e) {
+    return e && e.name === 'NotAllowedError'
+      ? 'Microphone is off. Allow it for Safari in Settings.'
+      : 'Could not start the microphone.';
+  }
+
+  function setMicUI(on) {
+    el.mic.classList.toggle('recording', on);
+    el.mic.setAttribute('aria-label', on
+      ? 'Recording. Release to send, or tap to stop.'
+      : 'Hold to talk. Or tap to start, tap again to stop.');
+    el.ring.classList.toggle('live', on);
+    if (!on) setRing(0);
+  }
+
+  function setRing(level) {
+    el.ring.style.setProperty('--lvl', level.toFixed(3));
+  }
+
+  el.mic.addEventListener('pointerdown', (ev) => {
+    ev.preventDefault();
+    if (mic && mic.state === 'recording' && mic.mode === 'toggle') return finishRecording();
+    if (mic) return;
+    try { el.mic.setPointerCapture(ev.pointerId); } catch (e) { /* optional */ }
+    micStart(true);
+  });
+
+  function onMicUp() {
+    const m = mic;
+    if (!m) return;
+    m.held = false;
+    if (m.state === 'recording' && m.mode === 'hold') {
+      if (Date.now() - m.t0 >= TAP_MS) finishRecording();
+      else m.mode = 'toggle';
+    }
+  }
+
+  el.mic.addEventListener('pointerup', onMicUp);
+  el.mic.addEventListener('pointercancel', onMicUp);
+  el.mic.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  el.mic.addEventListener('keydown', (ev) => {
+    if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.repeat) return;
+    ev.preventDefault();
+    if (mic && mic.state === 'recording') finishRecording();
+    else if (!mic) micStart(false);
+  });
+
+  // ---- Start-up ----
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus();
+  });
+  setInterval(refreshStatus, 30000);
+
+  paintSpeaker();
+  if (token) showMain();
+  else showPair();
+})();

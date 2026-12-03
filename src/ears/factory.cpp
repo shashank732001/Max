@@ -21,11 +21,12 @@ class LazyTranscriber final : public ITranscriber {
   }
   std::string transcribe(const float* s, size_t n) override {
     ensure();
+    std::lock_guard run(run_mu_);  // one decode at a time: the ears and the phone remote share this recognizer
     return stt_->transcribe(s, n);
   }
 
  private:
-  std::mutex mu_;
+  std::mutex mu_, run_mu_;
   fs::path dir_;
   std::string size_;
   int threads_;

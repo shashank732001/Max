@@ -2,6 +2,7 @@
 
 #include "ask/endpoint.hpp"
 #include "ask/lan.hpp"
+#include "ask/phone_server.hpp"
 #include "ask/tls.hpp"
 
 #include <chrono>
@@ -14,6 +15,7 @@
 
 #include "app/build_flags.hpp"
 #include "app/gate_authorizer.hpp"
+#include "app/phone_remote.hpp"
 #include "app/screen_share.hpp"
 #include "app/watch.hpp"
 #include "app/runner.hpp"
@@ -339,6 +341,35 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
                                      fp.empty() ? std::string("not created yet (made when Max starts)") : fp.substr(0, 16) + "...");
       for (const auto& bad : allow.invalid) text += std::format("; ignoring invalid lan_allow entry \"{}\"", bad);
       rows.push_back({"ask over Wi-Fi", true, text});
+    }
+  }
+  {
+    // Never creates a certificate, a code or a device file: it only reads what a running Max left in data\.
+    const ask::PhoneConfig pc = ask::PhoneConfig::from_config(cfg);
+    if (!pc.enabled) {
+      rows.push_back({"phone remote", true, "off ([phone] enabled = false)"});
+    } else {
+      ask::PhoneServerOptions so;
+      std::string err;
+      std::vector<std::string> invalid;
+      if (!ask::make_phone_options(pc, so, err, &invalid)) {
+        rows.push_back({"phone remote", false, err});
+      } else {
+        const fs::path dd = effective_data_dir(cfg, over);
+        size_t devices = 0;
+        try {
+          std::error_code ec;
+          if (fs::exists(dd / ask::PhonePairing::file_name(), ec)) devices = ask::PhonePairing(dd).device_count();
+        } catch (const std::exception&) {
+        }
+        const std::string fp = phone_ca_fingerprint(dd, 16);
+        std::string text = std::format("on, 0.0.0.0:{}, allow {}, {} paired phone(s), local CA {}; speak on PC {}, voice on phone {}; HTTPS, reachable only after pairing with a code",
+                                       pc.port, ask::describe_lan_allow(ask::parse_lan_allow(pc.allow), ask::local_private_ipv4s()), devices,
+                                       fp.empty() ? std::string("not created yet (made when Max starts)") : fp.substr(0, 16) + "...",
+                                       pc.speak_on_pc ? "yes" : "no", pc.voice_on_phone ? "yes" : "no");
+        for (const auto& bad : invalid) text += std::format("; ignoring invalid allow entry \"{}\"", bad);
+        rows.push_back({"phone remote", true, text});
+      }
     }
   }
   rows.push_back({"build flags", true,

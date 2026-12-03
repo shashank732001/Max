@@ -20,7 +20,8 @@ struct Box {
   bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
 };
 
-enum class Hit { None, Start, Settings, Quit, Toggle, OpenSettings, WakeLog, Popover, Card };
+enum class Hit { None, Start, Settings, Quit, Toggle, OpenSettings, WakeLog, Popover, Card, PairPhone, ForgetPhones };
+inline constexpr int kHitCount = 11;
 
 /// One conversation entry, laid out.  `box` is in content coordinates (the scroll offset is not applied).
 struct Item {
@@ -90,10 +91,10 @@ class View {
   float content_h = 0;  // including the typing dots when shown
   float scroll = 0;
   bool follow_tail = true;
-  Box typing_box, start_btn, settings_btn, quit_btn, toggle_btn, open_btn, wake_btn, popover_box;
+  Box typing_box, start_btn, settings_btn, quit_btn, toggle_btn, open_btn, wake_btn, popover_box, pair_btn, forget_btn;
   // settings panel (window coordinates, at rest)
-  Box panel_close, group_a, group_b;
-  ComPtr<IDWriteTextLayout> panel_title, panel_cap_general, panel_cap_diag;
+  Box panel_close, group_a, group_b, group_c;
+  ComPtr<IDWriteTextLayout> panel_title, panel_cap_general, panel_cap_diag, panel_cap_phone;
   Hit hover = Hit::None, pressed = Hit::None;
   Fonts fonts;
   ComPtr<IDWriteFactory> dwrite;

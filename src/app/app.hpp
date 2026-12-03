@@ -41,6 +41,16 @@ struct LocalToolResult {
   std::string text;
 };
 
+/// A request that comes from somewhere other than the microphone (the phone remote).  It runs as a normal turn, as if the owner had said
+/// it after the wake word: the same local commands and intents, the same brain, tools and risk gate, logged to memory like any turn.
+struct RemoteTurn {
+  std::string text;
+  bool speak = false;                                // also speak the reply on this PC; false = captured only (and shown in the window)
+  std::function<void()> on_start;                    // the turn begins (app thread)
+  std::function<void(const std::string&)> on_reply;  // each reply sentence as it is produced (never progress lines)
+  std::function<void(bool failed)> on_done;          // exactly once: the turn ended, failed, was cancelled or dropped at shutdown
+};
+
 struct AppOptions {
   bool text_mode = false;
   /// Runs a desktop tool for a local intent (tool name without the "mcp__max__" prefix) through the risk gate.  Empty = no computer
@@ -73,6 +83,12 @@ class MaxApp {
   void request_listen();
   /// Any thread (the window after a resume from sleep): reopen the microphone.
   void reopen_microphone(const std::string& why);
+  /// Any thread: queue `t` to run when Max is idle, like post_announcement (a conversation in progress finishes first).  One at a time:
+  /// false and `why` when one is already queued or running, or Max is shutting down.
+  bool post_remote_turn(RemoteTurn t, std::string& why);
+  /// Any thread: like saying "stop" for the remote turn (queued: dropped; running: the voice and the model are interrupted).
+  void cancel_remote_turn();
+  bool remote_turn_running() const { return remote_running_.load(); }
   bool exit_requested() const { return exit_requested_.load(); }
 
   // One conversation: the name (and maybe the request) was heard; talk until the owner is done.
@@ -116,6 +132,14 @@ class MaxApp {
   /// utterance); if nothing follows, the same short acknowledgement as for a call from idle.
   std::optional<std::string> after_bare_name();
   void local(const std::string& action);
+  /// The line Max answers a local command with (and the effect of "exit").
+  std::string local_reply(const std::string& action);
+  bool stopping() const { return stop_.load() || remote_cancel_.load(); }
+  /// A reply sentence: spoken as always, or (a remote turn) handed to its owner and spoken only when it asked for that.
+  std::optional<Interruption> say_out(const std::string& sentence, const Prepared& prepared, bool filler = false);
+  std::optional<RemoteTurn> take_remote();
+  bool remote_pending();
+  void run_remote_turn(RemoteTurn t);
   struct Announcement {
     std::string line, then;
   };
@@ -198,6 +222,13 @@ class MaxApp {
   std::string local_context_;    // what local intents did since the model last ran (prefixed to its next prompt, then cleared)
   std::mutex ack_mu_;
   std::thread ack_thread_;
+  std::mutex remote_mu_;
+  std::optional<RemoteTurn> remote_queued_;  // waiting for the idle loop (remote_mu_)
+  bool remote_busy_ = false;                 // queued or running (remote_mu_)
+  RemoteTurn* remote_ = nullptr;             // app thread: the running one
+  std::atomic<bool> remote_running_{false}, remote_cancel_{false};
+  std::atomic<bool> silent_turn_{false};     // a remote turn that is not spoken: no audio is fetched for it
+  bool last_turn_failed_ = false;            // app thread: how the last turn_once ended
   std::mutex ann_mu_;
   std::deque<Announcement> announcements_;  // watches that ended while Max was busy (guarded by ann_mu_)
 };

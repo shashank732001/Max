@@ -70,6 +70,8 @@ class MaxWindow {
   void toggle_autostart();
   void open_settings_file();
   void open_wake_log();
+  void pair_phone();
+  void forget_phones();
   void show_window();
   void hide_window();
   void refresh_visible();

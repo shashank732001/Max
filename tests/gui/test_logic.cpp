@@ -215,3 +215,14 @@ TEST_CASE("gui: the push-to-talk hotkey spec") {
   CHECK_FALSE(parse_hotkey("ctrl+f25"));
   CHECK_FALSE(parse_hotkey("ctrl+enter"));
 }
+
+TEST_CASE("pairing dialog text: countdown and the grouped code") {
+  CHECK(format_countdown(300) == "5:00");
+  CHECK(format_countdown(272) == "4:32");
+  CHECK(format_countdown(59) == "0:59");
+  CHECK(format_countdown(0).empty());
+  CHECK(format_countdown(-3).empty());
+  CHECK(group_code("123456") == "123 456");
+  CHECK(group_code("12345") == "12345");
+  CHECK(group_code("12a456") == "12a456");
+}

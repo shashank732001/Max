@@ -10,6 +10,7 @@
 #include <future>
 #include <optional>
 
+#include "app/phone_remote.hpp"
 #include "app/setup.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -17,6 +18,7 @@
 #include "gui/autostart.hpp"
 #include "gui/demo.hpp"
 #include "gui/gui_resource.h"
+#include "gui/pair_dialog.hpp"
 #include "gui/prompt_dialog.hpp"
 
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
@@ -68,6 +70,7 @@ constexpr UINT kCmdToggle = 1002;
 constexpr UINT kCmdAutostart = 1003;
 constexpr UINT kCmdQuit = 1004;
 constexpr UINT kCmdWakeLog = 1005;
+constexpr UINT kCmdPair = 1006;
 constexpr int kLogicalW = 380;
 constexpr int kLogicalH = 560;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -359,6 +362,9 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case kCmdWakeLog:
           open_wake_log();
           break;
+        case kCmdPair:
+          pair_phone();
+          break;
         case kCmdAutostart:
           toggle_autostart();
           break;
@@ -640,6 +646,12 @@ void MaxWindow::action(Hit h) {
     case Hit::OpenSettings:
       open_settings_file();
       break;
+    case Hit::PairPhone:
+      pair_phone();
+      break;
+    case Hit::ForgetPhones:
+      forget_phones();
+      break;
     case Hit::Popover:
       break;
     case Hit::Card:
@@ -727,6 +739,7 @@ void MaxWindow::quit() {
   log_info("gui", "quit requested");
   wake_log("listen", "listening stopped: Quit");
   cancel_open_prompt_dialog();
+  cancel_open_pair_dialog();
   for (UiEvent& e : queue_.take_all()) {
     if (e.kind == EventKind::Prompt && e.prompt) e.prompt->answer.set_value(PromptAnswer{true, {}});
   }
@@ -802,6 +815,51 @@ void MaxWindow::open_wake_log() {
     log_warn("gui", "could not open the wake log in Notepad (error {})", r);
     ShellExecuteW(hwnd_, L"open", p.c_str(), nullptr, nullptr, SW_SHOWNORMAL);  // whatever opens .log files
   }
+}
+
+// "Pair a phone": the running Max makes the code (and knows the addresses); without it there is nothing to pair with.
+void MaxWindow::pair_phone() {
+  if (quitting_ || modal_depth_ > 0) return;
+  PairFetch fetch = [this] {
+    if (runner_ && running_) return runner_->phone_pair();
+    app::PhonePairInfo i;
+    i.message = "Start Max first (Start listening), with enabled = true under [phone] in config.toml.";
+    return i;
+  };
+  log_info("gui", "pair a phone opened");
+  ++modal_depth_;
+  EnableWindow(hwnd_, FALSE);
+  run_pair_dialog(opts_.hinst, dpi_, dark_, fetch);
+  EnableWindow(hwnd_, TRUE);
+  --modal_depth_;
+  if (quitting_) PostMessageW(hwnd_, kWmQuitNow, 0, 0);
+  else if (visible_) SetForegroundWindow(hwnd_);
+  PostMessageW(hwnd_, kWmEvents, 0, 0);  // whatever Max reported while the sheet was open
+}
+
+void MaxWindow::forget_phones() {
+  if (quitting_ || modal_depth_ > 0) return;
+  ++modal_depth_;
+  const int ask = MessageBoxW(hwnd_, L"Forget every paired phone? Each one needs a new code to connect again.", L"Max", MB_YESNO | MB_ICONQUESTION);
+  --modal_depth_;
+  if (ask != IDYES) return;
+  int n = -1;
+  if (runner_ && running_) n = runner_->phone_forget();
+  if (n < 0) {
+    try {
+      n = static_cast<int>(app::forget_paired_phones(opts_.cli.data_dir ? *opts_.cli.data_dir : data_dir(opts_.cfg)));
+    } catch (const std::exception& e) {
+      log_warn("gui", "forget paired phones: {}", e.what());
+      message_box("The paired phones could not be forgotten.");
+      return;
+    }
+  }
+  log_info("gui", "paired phones forgotten ({})", n);
+  ++modal_depth_;
+  MessageBoxW(hwnd_, widen(n == 0 ? "No phone was paired." : "Forgot " + std::to_string(n) + (n == 1 ? " paired phone." : " paired phones.")).c_str(), L"Max",
+              MB_OK | MB_ICONINFORMATION);
+  --modal_depth_;
+  PostMessageW(hwnd_, kWmEvents, 0, 0);
 }
 
 void MaxWindow::show_window() {
@@ -965,6 +1023,7 @@ void MaxWindow::show_tray_menu() {
   AppendMenuW(menu, MF_STRING, kCmdToggle, running_ ? L"Stop listening" : L"Start listening");
   AppendMenuW(menu, MF_STRING | (view_.autostart ? MF_CHECKED : 0u), kCmdAutostart, L"Start with Windows");
   AppendMenuW(menu, MF_STRING, kCmdWakeLog, L"Wake log");
+  AppendMenuW(menu, MF_STRING, kCmdPair, L"Pair a phone");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit");
   POINT pt{};

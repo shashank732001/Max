@@ -1,0 +1,71 @@
+# Phone remote (iPhone over home Wi-Fi)
+
+Owner's request: control Max from the iPhone on the home Wi-Fi. A small web page served by this PC (Safari, add to home
+screen), type or push-to-talk; Max carries the instruction out here exactly as if it had been said aloud; the answer comes
+back as text and optionally as audio on the phone. LAN only, paired with a code/token so nobody else on the network can use it.
+
+## Shape
+
+- New listener, separate from `[ask]` (that one stays tool-less for Triton). `[phone]` config, code defaults only
+  (`config_defaults()` is parity-pinned): `enabled` (false), `port` (8780), `allow` (same rules as `[ask] lan_allow`: RFC 1918
+  only, empty = this PC's /24), `speak_on_pc` (false: a phone turn is shown in the window, not spoken here), `voice_on_phone` (true).
+- HTTPS only, reusing `src/ask/tls.*`, `http.*`, `lan.*` (allowlist checked right after accept, before TLS) and the limits
+  pattern of `lan_server.cpp`.
+- Every instruction goes through `PhoneBridge` (`src/ask/phone_bridge.hpp`) into MaxApp's normal turn: same brain, same tools,
+  same risk gate. Risk-gate questions for a phone turn are asked ON THE PHONE (Yes / No buttons) instead of aloud; the gate's
+  decision logic is unchanged, only the channel. No answer within `[brain] gate_timeout_s` = No.
+
+## Certificate (iOS needs a trusted cert for the microphone and for a home-screen app)
+
+- A local CA ("Max local CA - <computer>", ECDSA P-256, CA:true, pathlen 0, keyCertSign, 10 y), non-exportable key in the
+  user's key storage like the `[ask]` cert; its DER at `GET /ca.cer` (`application/x-x509-ca-cert`) so iOS installs it as a
+  profile (Settings > General > VPN & Device Management, then About > Certificate Trust Settings).
+- A server leaf signed by that CA: SAN = this PC's current LAN IPv4 address(es) + `<computername>.local`, EKU serverAuth,
+  digitalSignature, validity 397 days (iOS rejects longer), re-issued when the LAN IP changes or within 30 days of expiry.
+- Files: `data\phone_ca.thumb`, `data\phone_leaf.thumb` (thumbprints into `CurrentUser\My`), no private key on disk.
+
+## Pairing
+
+- The window (settings panel "Pair a phone", also the tray menu) shows the URL `https://<ip>:8780/` and a 6-digit code made
+  with the Windows RNG, valid 5 minutes, single use; 5 wrong tries invalidate it. `max.exe --check` never makes one.
+- `POST /api/pair {"code","name"}` -> `{"token","device_id"}`. Token = 32 random bytes hex; stored only as SHA-256 in
+  `data\phone_devices.json` `[{"id","name","token_sha256","created","last_seen"}]` (ISO-8601 UTC). "Forget paired phones" in
+  the settings panel empties it. Tokens are compared in constant time and never logged.
+
+## API (all JSON unless noted; `/api/*` except pair need `Authorization: Bearer <token>`)
+
+| Route | Result |
+|---|---|
+| `GET /`, `/app.js`, `/app.css`, `/manifest.webmanifest`, `/icon-180.png`, `/icon-512.png` | the web app (embedded in the exe, no auth) |
+| `GET /ca.cer` | the CA cert |
+| `POST /api/pair` | see Pairing; 5/min per IP |
+| `GET /api/status` | `{"ready":bool,"device":"<name>","voice":bool}` |
+| `POST /api/say {"text"}` | 202 `{"turn_id"}`; 409 `{"error"}` if a phone turn is running; 503 not ready; text <= 2000 chars |
+| `POST /api/listen` body `audio/L16; rate=16000` (PCM16 LE mono, <= 30 s) | transcribe then as `say`: 202 `{"turn_id","heard"}`, 422 if nothing heard |
+| `GET /api/turn/<id>?since=<v>&wait=<ms<=25000>` | `PhoneTurnView` + `"version"` (long poll) |
+| `POST /api/confirm {"turn_id","confirm_id","yes"}` | 200 / 404 |
+| `POST /api/cancel {"turn_id"}` | 200 |
+| `GET /api/turn/<id>/audio` | `audio/wav`, 404 if none |
+
+Errors are `{"error":"one sentence"}`. Headers: `Content-Security-Policy: default-src 'self'; media-src 'self' blob:;
+connect-src 'self'` (no inline script), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy:
+no-referrer`, `Cache-Control: no-store` on `/api`. Limits: headers 8 KB, JSON bodies 8 KB, audio 1 MB, 8 connections,
+60 requests/min per address (bad tokens count), long polls do not count.
+
+## Phone page
+
+Dark glass look matching Max's window (accent #4F5FE8 -> #7B4FE0). One screen: chat of instructions and answers, text box +
+send, a big hold-to-talk button (Web Audio, downsample to 16 kHz PCM16 in the page, max 30 s), a speaker toggle (play Max's
+answer audio; fall back to `speechSynthesis` when the server has none), confirm card with Yes / No, Stop button while running.
+First run: pairing screen (code + device name), token kept in `localStorage`. `apple-mobile-web-app-capable`, icons, safe
+areas, no service worker. Plain HTML/CSS/JS, no build step, no CDN.
+
+## Work split (parallel)
+
+1. Server/API + certificate + pairing store: `src/ask/phone_server.*`, `phone_pair.*`, `phone_cert.*` (may extend `tls.*`),
+   `src/ask/CMakeLists.txt`, embedding of `web/phone/*` into the exe, tests `tests/ask/test_phone_*.cpp`.
+2. Phone web UI: `web/phone/*` only.
+3. App integration: `src/app/phone_bridge_impl.*` (implements `PhoneBridge`), wiring in `src/app/app.*` / runner, gate
+   channel, answer audio WAV, GUI "Pair a phone" / "Forget paired phones", `--check` row; tests `tests/app/test_phone_bridge.cpp`.
+4. Security + end-to-end: review of all of the above, `tests/ask/phone_e2e` (client over TLS on loopback against a fake
+   bridge), `docs/GATE_REVIEW.md` entry for the phone confirmation channel, README section, `config.example.toml`.

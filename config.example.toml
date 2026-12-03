@@ -245,6 +245,14 @@ lan = false                        # true = ALSO listen on the Wi-Fi/LAN (0.0.0.
 lan_port = 8778                    # must differ from port; allow it once in Windows Firewall yourself (see README, "Asking over Wi-Fi")
 lan_allow = []                     # IPv4 addresses / CIDRs allowed to connect, e.g. ["192.168.1.0/24"]; empty = the same /24 as this PC. Private (RFC 1918) addresses only
 
+[phone]                            # control Max from an iPhone on the home Wi-Fi (README, "Phone remote"); code defaults, not in config_defaults()
+enabled = false                    # true = HTTPS on the LAN (0.0.0.0:port), paired phones only; allow the port in Windows Firewall yourself
+port = 8780
+allow = []                         # IPv4 addresses / CIDRs allowed to connect; empty = the same /24 as this PC. Private (RFC 1918) addresses only
+speak_on_pc = false                # true = also speak a phone answer on this PC
+voice_on_phone = true              # make the answer audio for the phone (it can still mute it)
+confirm_timeout_s = 60             # how long a risk-gate question waits for Yes / No on the phone (5-600); no answer = No
+
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs
 

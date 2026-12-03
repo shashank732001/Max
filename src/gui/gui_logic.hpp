@@ -113,6 +113,11 @@ void wipe_wstring(std::wstring& s) noexcept;
 std::wstring single_instance_mutex_name();  // Local\MaxApp.SingleInstance.v1
 std::wstring main_window_class_name();      // MaxAppWindow
 
+/// "4:32" for the seconds left of a pairing code, "" when it has run out.
+std::string format_countdown(long long seconds_left);
+/// "123456" -> "123 456"; anything that is not six digits is returned unchanged.
+std::string group_code(const std::string& code);
+
 /// A named mutex held by this process.  first() is false when another instance already holds it.
 class SingleInstance {
  public:

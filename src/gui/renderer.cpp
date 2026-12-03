@@ -242,7 +242,7 @@ void Renderer::step_animation(const View& v, double t, double dt) {
   }
   tone_ = mix(tone_, goal, kw);
 
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < kHitCount; ++i) {
     const Hit h = static_cast<Hit>(i);
     const float ht = v.hover == h ? 1.0f : 0.0f, pt = v.pressed == h ? 1.0f : 0.0f;
     hover_t_[i] += (ht - hover_t_[i]) * (1.0f - std::exp(-d * (ht > hover_t_[i] ? 18.0f : 12.0f)));
@@ -272,7 +272,7 @@ void Renderer::step_animation(const View& v, double t, double dt) {
 
 bool Renderer::settling(const View& v) const {
   if (!tone_set_ || first_frame_) return true;
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < kHitCount; ++i) {
     const Hit h = static_cast<Hit>(i);
     if (std::fabs(hover_t_[i] - (v.hover == h ? 1.0f : 0.0f)) > 0.004f) return true;
     if (std::fabs(press_t_[i] - (v.pressed == h ? 1.0f : 0.0f)) > 0.004f) return true;
@@ -1011,12 +1011,21 @@ void Renderer::draw_panel(View& v) {
   fill_rr(v.group_b, 18.0f, group_fill);
   stroke_rr(v.group_b, 18.0f, group_edge, hc ? 2.0f : 1.0f);
   line(72.0f, 252.0f, 348.0f, 252.0f, hc ? p.fg : p.divider, 1.0f);
+  // PHONE
+  if (v.panel_cap_phone) {
+    set_color(p.muted);
+    dc_->DrawTextLayout(D2D1::Point2F(64.0f, 328.0f), v.panel_cap_phone.Get(), brush_.Get());
+  }
+  fill_rr(v.group_c, 18.0f, group_fill);
+  stroke_rr(v.group_c, 18.0f, group_edge, hc ? 2.0f : 1.0f);
+  line(72.0f, 404.0f, 348.0f, 404.0f, hc ? p.fg : p.divider, 1.0f);
   struct Row {
     Hit hit;
     const Box* box;
     const char* name;
   };
-  for (const Row& row : {Row{Hit::WakeLog, &v.wake_btn, "Wake log"}, Row{Hit::OpenSettings, &v.open_btn, "Open settings file"}}) {
+  for (const Row& row : {Row{Hit::WakeLog, &v.wake_btn, "Wake log"}, Row{Hit::OpenSettings, &v.open_btn, "Open settings file"},
+                         Row{Hit::PairPhone, &v.pair_btn, "Pair a phone"}, Row{Hit::ForgetPhones, &v.forget_btn, "Forget paired phones"}}) {
     const int i = static_cast<int>(row.hit);
     const float level = 0.06f * hover_t_[i] + 0.04f * press_t_[i];
     if (level > 0.002f) fill_rr(Box{row.box->x + 4.0f, row.box->y + 4.0f, row.box->w - 8.0f, row.box->h - 8.0f}, 12.0f, with_alpha(p.fg, level));

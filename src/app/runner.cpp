@@ -10,6 +10,7 @@
 #include "app/adapters.hpp"
 #include "app/computer_control.hpp"
 #include "app/gate_authorizer.hpp"
+#include "app/phone_remote.hpp"
 #include "app/screen_share.hpp"
 #include "app/setup.hpp"
 #include "app/watch.hpp"
@@ -23,6 +24,7 @@
 #include "core/scrub.hpp"
 #include "core/util.hpp"
 #include "desktop/desktop.hpp"
+#include "ears/ears.hpp"
 #include "ears/factory.hpp"
 #include "tts/voice.hpp"
 
@@ -110,6 +112,21 @@ void AppRunner::request_stop() {
   std::lock_guard lk(mu_);
   stop_ = true;
   if (app_) app_->request_stop();
+}
+
+PhonePairInfo AppRunner::phone_pair() {
+  std::lock_guard lk(mu_);
+  if (phone_) return phone_->new_pairing();
+  PhonePairInfo i;
+  i.message = ask::PhoneConfig::from_config(cfg_).enabled
+                  ? "The phone remote could not start; the reason is in max.log."
+                  : "The phone remote is off. Set enabled = true under [phone] in config.toml, then restart Max.";
+  return i;
+}
+
+int AppRunner::phone_forget() {
+  std::lock_guard lk(mu_);
+  return phone_ ? static_cast<int>(phone_->forget_all()) : -1;
 }
 
 void AppRunner::request_listen() {
@@ -225,6 +242,8 @@ int AppRunner::run() {
   }
   std::shared_ptr<IEars> ears;
   std::shared_ptr<IVoice> voice;
+  std::shared_ptr<ears::Ears> real_ears;  // the phone remote decodes its speech with the ears' command model
+  std::shared_ptr<tts::Voice> tts_voice;  // ... and makes its answer audio with Max's voice
   if (opts_.text_mode) {
     ears = std::make_shared<TextEars>();
     voice = std::make_shared<TextVoice>();
@@ -236,7 +255,9 @@ int AppRunner::run() {
       auto v = std::make_shared<tts::Voice>(tts::TtsSettings::from_config(cfg_), api_key);
       std::unique_ptr<ears::IFrameSource> source;
       if (!opts_.input_wavs.empty()) source = ears::make_file_source(opts_.input_wavs);
-      ears = ears::make_ears(cfg_, std::move(source));
+      real_ears = ears::make_ears(cfg_, std::move(source));
+      ears = real_ears;
+      tts_voice = v;
       voice = std::make_shared<VoiceAdapter>(std::move(v));
       models_ms = ms_since(t_models);
     } catch (const std::exception& e) {
@@ -261,14 +282,23 @@ int AppRunner::run() {
   bc.max_root = root;
   bc.cli_search.push_back(exe_folder() / L"claude");  // brain.cli_path (config) wins, then <exe folder>\claude\claude.exe
   ComputerControlHost host;
-  host.say = [&](const std::string& t) {
+  // During a phone turn the risk gate asks on the phone (Yes / No) instead of aloud; same gate, only the channel changes.
+  std::atomic<PhoneBridgeImpl*> phone_gate{nullptr};
+  auto on_phone = [&phone_gate]() -> PhoneBridgeImpl* {
+    PhoneBridgeImpl* p = phone_gate.load();
+    return p && p->gate_active() ? p : nullptr;
+  };
+  host.say = [&, on_phone](const std::string& t) {
+    if (PhoneBridgeImpl* p = on_phone()) return p->gate_say(t);
     if (MaxApp* a = app_ref.load()) a->say(t, true);
   };
-  host.listen = [&](double timeout) -> std::optional<std::string> {
+  host.listen = [&, on_phone](double timeout) -> std::optional<std::string> {
+    if (PhoneBridgeImpl* p = on_phone()) return p->gate_listen(timeout);
     MaxApp* a = app_ref.load();
     return a ? a->listen(timeout, true) : std::nullopt;
   };
-  host.chime = [&](const std::string& k) {
+  host.chime = [&, on_phone](const std::string& k) {
+    if (on_phone()) return;  // nobody is at the speakers
     if (MaxApp* a = app_ref.load()) a->play_chime(k);
   };
   host.unanswered = [&] {
@@ -359,6 +389,17 @@ int AppRunner::run() {
   // Starting only opens a loopback socket, so voice start-up is not delayed; any failure is just a warning.
   std::unique_ptr<ask::AskEndpoint> ask_endpoint = ask::start_endpoint(cfg_, bc, ddir);
 
+  // The phone remote ([phone] enabled = true; the vault is unlocked at this point): HTTPS on the home network, paired phones only.
+  PhoneRemote::Hooks ph;
+  if (tts_voice) ph.synthesize = [v = tts_voice](const std::string& t) { return v->synthesize_wav(t); };
+  if (real_ears) ph.transcribe = [e = real_ears](const std::vector<float>& s) { return e->transcribe_external(s); };
+  ph.ready = [&app_ref] {
+    MaxApp* a = app_ref.load();
+    return a && !a->exit_requested();
+  };
+  std::shared_ptr<PhoneRemote> phone = PhoneRemote::start(cfg_, app, ddir, std::move(ph));
+  if (phone) phone_gate = &phone->bridge();
+
   DelayedAction stopper, reporter;
   io.tell(std::string("Max is ready. ") + (opts_.text_mode ? "Type a request." : "Just say 'Max'.") + " Ctrl+C to quit.");
   if (opts_.report_memory_after_s > 0)
@@ -375,9 +416,17 @@ int AppRunner::run() {
   {
     std::lock_guard lk(mu_);
     app_ = &app;
+    phone_ = phone;
     if (stop_) app.request_stop();
   }
   app.run();
+  {
+    std::lock_guard lk(mu_);
+    phone_.reset();
+  }
+  phone_gate = nullptr;
+  if (phone) phone->stop();  // before the app goes away: it ends long polls and any waiting confirmation
+  phone.reset();
   if (watcher) watcher->stop();
   wake_log("listen", "listening stopped: Max's run ended");
   {

@@ -12,9 +12,12 @@
 
 #include "app/app.hpp"
 #include "app/interfaces.hpp"
+#include "app/phone_info.hpp"
 #include "core/config.hpp"
 
 namespace max::app {
+
+class PhoneRemote;
 
 struct RunOptions {
   bool text_mode = false;
@@ -42,6 +45,11 @@ class AppRunner {
   void request_listen();
   /// Any thread (the window after a resume from sleep): reopen the microphone.
   void reopen_microphone(const std::string& why);
+  /// Any thread (the window): a fresh pairing code and the addresses to type it at.  `available` is false (with a message) when the phone
+  /// remote is off or Max is not running.
+  PhonePairInfo phone_pair();
+  /// Any thread: forget every paired phone while Max runs (returns -1 when the remote is not running: the window then edits the file).
+  int phone_forget();
 
  private:
   Json cfg_;
@@ -49,6 +57,7 @@ class AppRunner {
   std::mutex mu_;
   bool stop_ = false;
   MaxApp* app_ = nullptr;
+  std::shared_ptr<PhoneRemote> phone_;  // guarded by mu_
 };
 
 /// The security rules of check_data_dir / resolve_cwd / safe_tools; throws brain::ConfigRefused / max::ConfigError.

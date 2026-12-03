@@ -291,6 +291,57 @@ lan_allow = []     # IPv4 addresses / CIDRs, e.g. ["192.168.1.0/24", "192.168.1.
   client pinning the fingerprint: 200, 401, 404, oversized body, handshake and idle timeouts); its certificate is a separate
   one ("Max ask TEST ...") that is deleted when the tests end.
 
+## Phone remote (iPhone)
+
+Control Max from your iPhone on the home Wi-Fi: a small web page served by this PC (type, or hold to talk), carried out exactly
+as if you had said it aloud, answer shown as text and optionally played on the phone. Off by default.
+
+1. **Enable** (then restart Max):
+
+   ```
+   [phone]
+   enabled = true
+   port = 8780                # default
+   allow = []                 # IPv4 / CIDR, private ranges only; empty = this PC's /24
+   speak_on_pc = false        # true = also speak a phone answer on the PC speakers
+   voice_on_phone = true      # make the answer audio for the phone
+   confirm_timeout_s = 60     # how long a risk-gate question waits for Yes / No on the phone (5-600); no answer = No
+   ```
+
+2. **Firewall (you do this, once; Max never changes the firewall).** In an elevated prompt, restricted to your subnet and to
+   Private networks (use the path of your copy and the subnet of your Wi-Fi):
+
+   ```
+   netsh advfirewall firewall add rule name="Max phone" dir=in action=allow protocol=TCP localport=8780 profile=private program="C:\path\to\Max\MaxApp.exe" remoteip=192.168.1.0/24
+   ```
+
+   Remove with `netsh advfirewall firewall delete rule name="Max phone"`.
+3. **Pair.** In Max's window choose **Pair a phone** (settings panel or tray menu): it shows the address(es) and a 6-digit code
+   valid 5 minutes, single use. On the iPhone open the address shown, `https://<ip>:8780/` (plain http is not served).
+4. **Install the certificate (once).** Safari first warns about the certificate. Open `https://<ip>:8780/ca.cer`, allow the
+   profile download, then Settings > General > VPN & Device Management > install "Max local CA - <computer>", then Settings >
+   General > About > Certificate Trust Settings > switch it on. Reload the page; the microphone needs this trusted connection.
+5. **Add to Home Screen** (Share > Add to Home Screen), open it, type the code and a name for the phone. The token stays in the
+   phone; the code is dead after that. **Forget paired phones** (settings panel) revokes every phone at once.
+
+Security properties:
+
+- Only private (RFC 1918) addresses, and only those in `allow` (default: this PC's /24), are accepted, checked before TLS.
+  HTTPS only (TLS 1.2+). The CA and server keys are non-exportable keys in your Windows key store; `/ca.cer` serves only the
+  public CA certificate. The CA is used for nothing else, but anyone who trusts it on a device trusts Max's server cert only
+  for names/addresses in that cert: remove the profile from the phone when you no longer use the feature.
+- A pairing code exists only while you have **Pair a phone** open (no code = pairing always fails); 5 wrong tries across all
+  addresses kill it. The token (32 random bytes) is kept only as a SHA-256 in `data\phone_devices.json`, compared in constant
+  time, sent only as an `Authorization: Bearer` header (no cookies); nothing logs tokens, codes or the text of an instruction.
+- Requests with an unexpected `Host` (anything but an IP address, `name` or `name.local`) or a foreign `Origin` are refused
+  (DNS rebinding / CSRF); there are no CORS headers. The page has a strict Content-Security-Policy and no inline script.
+- The risk gate is unchanged: a phone instruction goes through the same brain, tools and gate. A gate question is asked on the
+  phone (Yes / No) instead of aloud; no answer in `confirm_timeout_s` is a No. The most dangerous actions (the spoken "repeat
+  two words" challenge) cannot be approved from the phone. A stolen paired phone can approve what you could approve by voice
+  (not those): use Forget paired phones.
+- Limits: one phone instruction at a time (a second gets 409, and it cannot overlap a voice turn), 8 KB JSON, 30 s of audio,
+  8 connections, 60 requests/min per address, long polls 25 s. Not reachable from outside the home network by design.
+
 ## Memory and the remembered passphrase
 
 Memory is a vault in `data\`: `vault.key` (the passphrase-derived key material, Argon2id), `core.mem` (long-lived facts),

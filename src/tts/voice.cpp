@@ -253,6 +253,65 @@ void Voice::say(std::string_view text_in, std::shared_ptr<Prefetch> prepared) {
   if (!stop_.load()) say_offline(text);
 }
 
+std::optional<std::vector<uint8_t>> Voice::synthesize_wav(std::string_view text_in) {
+  const std::string text = trim(text_in);
+  if (text.empty()) return std::nullopt;
+  std::vector<uint8_t> pcm;
+  int rate = rate_;
+  if (!api_key_.empty() && !elevenlabs_paused()) {
+    std::vector<uint8_t> data;
+    HttpResult r = deps_.transport->request(make_tts_request(s_, api_key_, text), [&](const uint8_t* p, size_t n) {
+      data.insert(data.end(), p, p + n);
+      return true;
+    });
+    if (r.error == NetError::None && r.status == 200 && data.size() >= 2) {
+      data.resize(data.size() & ~static_cast<size_t>(1));
+      pcm = std::move(data);
+    } else {
+      note_eleven_failure(r.error == NetError::Timeout   ? "timeout"
+                          : r.error == NetError::Network ? "network error (" + r.detail + ")"
+                                                         : classify_http_error(r.status, r.body.substr(0, 500)));
+    }
+  }
+  if (pcm.empty()) {
+    std::string t = text;
+    std::wstring w = widen(t);
+    if (w.size() > kMaxOfflineChars) {
+      w.resize(kMaxOfflineChars);
+      t = narrow(w);
+    }
+    try {
+      const std::atomic<bool> never{false};
+      if (auto r = deps_.offline->render(t, never); r && !r->pcm.empty() && r->rate > 0) {
+        pcm.resize(r->pcm.size() * 2);
+        std::memcpy(pcm.data(), r->pcm.data(), pcm.size());
+        rate = r->rate;
+      }
+    } catch (const std::exception& e) {
+      log_warn("tts", "offline voice failed for the phone: {}", e.what());
+    }
+  }
+  if (pcm.empty()) return std::nullopt;
+  auto le32 = [](std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i))); };
+  auto le16 = [](std::vector<uint8_t>& v, uint16_t x) { v.push_back(static_cast<uint8_t>(x)); v.push_back(static_cast<uint8_t>(x >> 8)); };
+  std::vector<uint8_t> wav;
+  wav.reserve(44 + pcm.size());
+  for (char c : std::string_view("RIFF")) wav.push_back(static_cast<uint8_t>(c));
+  le32(wav, static_cast<uint32_t>(36 + pcm.size()));
+  for (char c : std::string_view("WAVEfmt ")) wav.push_back(static_cast<uint8_t>(c));
+  le32(wav, 16);
+  le16(wav, 1);  // PCM
+  le16(wav, 1);  // mono
+  le32(wav, static_cast<uint32_t>(rate));
+  le32(wav, static_cast<uint32_t>(rate) * 2);
+  le16(wav, 2);
+  le16(wav, 16);
+  for (char c : std::string_view("data")) wav.push_back(static_cast<uint8_t>(c));
+  le32(wav, static_cast<uint32_t>(pcm.size()));
+  wav.insert(wav.end(), pcm.begin(), pcm.end());
+  return wav;
+}
+
 void Voice::stop() {
   stop_ = true;
   ++epoch_;  // invalidates prefetches made before this call

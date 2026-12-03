@@ -1,0 +1,577 @@
+#include "ask/phone_server.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+
+#include <nlohmann/json.hpp>
+
+#include "ask/http.hpp"
+#include "ask/phone_assets.hpp"
+#include "core/log.hpp"
+
+namespace max::ask {
+
+using nlohmann::json;
+
+namespace {
+using Clock = std::chrono::steady_clock;
+double now_s() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
+constexpr SOCKET kInvalid = INVALID_SOCKET;
+constexpr size_t kMaxAudioBytes = 1024 * 1024;  // 1 MB (30 s of 16 kHz PCM16 is 960000)
+constexpr size_t kMaxJsonBytes = kMaxBodyBytes;
+
+bool wait_readable(SOCKET s, double seconds) {
+  fd_set fds;
+  FD_ZERO(&fds);
+  FD_SET(s, &fds);
+  timeval tv;
+  tv.tv_sec = static_cast<long>(seconds);
+  tv.tv_usec = static_cast<long>((seconds - static_cast<long>(seconds)) * 1e6);
+  return select(0, &fds, nullptr, nullptr, &tv) > 0;
+}
+
+/// Half-close and drain what the client still sends (so a reply to an early-rejected request is not destroyed by a reset).
+void close_gracefully(SOCKET s) {
+  shutdown(s, SD_SEND);
+  char buf[4096];
+  size_t drained = 0;
+  const double t0 = now_s();
+  while (drained < 256 * 1024 && now_s() - t0 < 1.0 && wait_readable(s, 0.2)) {
+    const int n = recv(s, buf, sizeof buf, 0);
+    if (n <= 0) break;
+    drained += static_cast<size_t>(n);
+  }
+  closesocket(s);
+}
+
+const char* status_text(int s) {
+  switch (s) {
+    case 200: return "OK";
+    case 202: return "Accepted";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
+    case 413: return "Payload Too Large";
+    case 415: return "Unsupported Media Type";
+    case 422: return "Unprocessable Entity";
+    case 429: return "Too Many Requests";
+    case 500: return "Internal Server Error";
+    default: return "Service Unavailable";
+  }
+}
+
+/// Status line + security headers + body.  `api`: no-store (everything under /api); the web app files revalidate.
+std::string respond(int status, std::string_view type, std::string_view body, bool api, std::string_view extra = {}) {
+  std::string r = std::format("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", status, status_text(status), type, body.size());
+  r += "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; connect-src 'self'\r\n"
+       "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
+  r += api ? "Cache-Control: no-store\r\n" : "Cache-Control: no-cache\r\n";
+  r += extra;
+  r += "\r\n";
+  r += body;
+  return r;
+}
+
+std::string json_text(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
+std::string json_response(int status, const json& j) { return respond(status, "application/json", json_text(j), true); }
+std::string err(int status, std::string_view msg, std::string_view extra = {}) { return respond(status, "application/json", json_text({{"error", std::string(msg)}}), true, extra); }
+
+enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Listen, TurnGet, TurnAudio, Confirm, Cancel };
+struct Routed {
+  Kind kind = Kind::NotFound;
+  std::string path;     // without the query
+  std::string query;
+  std::string id;       // turn id for TurnGet / TurnAudio
+  const char* allow = "";  // for 405
+};
+
+bool valid_turn_id(std::string_view id) {
+  return !id.empty() && id.size() <= 64 && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; });
+}
+
+Routed classify(const HttpHead& h) {
+  Routed r;
+  const size_t q = h.target.find('?');
+  r.path = h.target.substr(0, q);
+  if (q != std::string::npos) r.query = h.target.substr(q + 1);
+  auto pick = [&](Kind k, const char* method) {
+    if (h.method == method) r.kind = k;
+    else {
+      r.kind = Kind::BadMethod;
+      r.allow = method;
+    }
+  };
+  const std::string& p = r.path;
+  if (p == "/ca.cer") pick(Kind::CaCer, "GET");
+  else if (p == "/api/pair") pick(Kind::Pair, "POST");
+  else if (p == "/api/status") pick(Kind::Status, "GET");
+  else if (p == "/api/say") pick(Kind::Say, "POST");
+  else if (p == "/api/listen") pick(Kind::Listen, "POST");
+  else if (p == "/api/confirm") pick(Kind::Confirm, "POST");
+  else if (p == "/api/cancel") pick(Kind::Cancel, "POST");
+  else if (p.rfind("/api/turn/", 0) == 0) {
+    std::string rest = p.substr(10);
+    bool audio = false;
+    if (rest.size() > 6 && rest.compare(rest.size() - 6, 6, "/audio") == 0) {
+      audio = true;
+      rest.resize(rest.size() - 6);
+    }
+    if (valid_turn_id(rest)) {
+      r.id = rest;
+      pick(audio ? Kind::TurnAudio : Kind::TurnGet, "GET");
+    }
+  } else if (find_phone_asset(p)) pick(Kind::Static, "GET");
+  return r;
+}
+
+/// ?since=<uint>&wait=<ms> (both optional).  False on a malformed value.
+bool parse_poll_query(const std::string& q, uint64_t& since, int& wait_ms) {
+  since = 0;
+  wait_ms = 0;
+  size_t pos = 0;
+  while (pos < q.size()) {
+    size_t amp = q.find('&', pos);
+    if (amp == std::string::npos) amp = q.size();
+    const std::string kv = q.substr(pos, amp - pos);
+    pos = amp + 1;
+    if (kv.empty()) continue;
+    const size_t eq = kv.find('=');
+    const std::string k = kv.substr(0, eq), v = eq == std::string::npos ? "" : kv.substr(eq + 1);
+    if (k != "since" && k != "wait") continue;
+    if (v.empty() || v.size() > 15 || !std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+    const uint64_t n = std::stoull(v);
+    if (k == "since") since = n;
+    else wait_ms = static_cast<int>(std::min<uint64_t>(n, 1'000'000));
+  }
+  return true;
+}
+
+bool iequals_prefix(std::string_view s, std::string_view prefix) {
+  if (s.size() < prefix.size()) return false;
+  for (size_t i = 0; i < prefix.size(); ++i)
+    if (std::tolower(static_cast<unsigned char>(s[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) return false;
+  return true;
+}
+
+std::string lower(std::string s) {
+  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+/// A JSON object body, or null.
+json parse_object(const std::string& body) {
+  json j = json::parse(body, nullptr, false);
+  return j.is_object() ? j : json();
+}
+
+/// DNS-rebinding / CSRF guard: Host must name this PC the way a phone would (IPv4 literal, localhost, "name" or "name.local", never a
+/// public domain an attacker's page could re-point here), and an Origin header, when sent, must be this very origin.
+bool host_origin_ok(const HttpHead& h) {
+  const auto it = h.headers.find("host");
+  if (it == h.headers.end()) return false;
+  std::string host = lower(it->second);
+  const size_t colon = host.rfind(':');
+  if (colon != std::string::npos) {
+    const std::string port = host.substr(colon + 1);
+    if (port.empty() || port.size() > 5 || !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+    host.resize(colon);
+  }
+  if (host.empty() || !std::all_of(host.begin(), host.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-'; })) return false;
+  const bool ipv4 = std::all_of(host.begin(), host.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; }) && std::count(host.begin(), host.end(), '.') == 3;
+  const bool local = host.find('.') == std::string::npos || (host.size() > 6 && host.compare(host.size() - 6, 6, ".local") == 0);
+  if (!ipv4 && !local) return false;
+  const auto o = h.headers.find("origin");
+  return o == h.headers.end() || lower(o->second) == "https://" + lower(it->second);
+}
+
+std::string str_of(const json& j, const char* k) { return j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : std::string(); }
+struct Ctx {
+  PhoneBridge& bridge;
+  PhonePairing& pairing;
+  PhoneCert& cert;
+  const PhoneServerOptions& opts;
+  const std::atomic<bool>& stopping;
+};
+
+/// A refused submit: "already running" style reasons are 409, everything else (not ready, locked, shutting down) 503.
+std::string submit_failed(const std::string& why) {
+  const std::string w = lower(why);
+  const bool busy = w.find("already") != std::string::npos || w.find("running") != std::string::npos || w.find("queued") != std::string::npos ||
+                    w.find("busy") != std::string::npos;
+  return err(busy ? 409 : 503, why.empty() ? (busy ? "Max is already working on a phone instruction." : "Max is not ready.") : why);
+}
+
+std::string start_turn(Ctx& c, const std::string& text, const PhoneDevice& dev, const char* via, const std::string& heard_for_listen) {
+  if (c.opts.ready && !c.opts.ready()) return err(503, "Max is not ready (is the vault unlocked?).");
+  std::string why;
+  const auto id = c.bridge.submit(text, dev.name, why);
+  if (!id) return submit_failed(why);
+  log_info("phone", "{} instruction of {} bytes from \"{}\" queued", via, text.size(), dev.name);
+  json j = {{"turn_id", *id}};
+  if (!heard_for_listen.empty()) j["heard"] = heard_for_listen;
+  return json_response(202, j);
+}
+
+std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::string& body, const std::optional<PhoneDevice>& dev, uint32_t ip) {
+  try {
+    switch (rt.kind) {
+      case Kind::Static: {
+        const PhoneAsset* a = find_phone_asset(rt.path);
+        return respond(200, a->type, std::string_view(reinterpret_cast<const char*>(a->data), a->size), false);
+      }
+      case Kind::CaCer: {
+        const auto& der = c.cert.ca_der();
+        return respond(200, "application/x-x509-ca-cert", std::string_view(reinterpret_cast<const char*>(der.data()), der.size()), false);
+      }
+      case Kind::Pair: {
+        const json j = parse_object(body);
+        if (j.is_null()) return err(400, "a JSON body with \"code\" and \"name\" is required");
+        const PairResult r = c.pairing.redeem(str_of(j, "code"), str_of(j, "name"));
+        if (!r.ok) {
+          log_info("phone", "pairing attempt from {} refused", format_ipv4(ip));
+          return err(403, r.error);
+        }
+        return json_response(200, {{"token", r.token}, {"device_id", r.device_id}});
+      }
+      case Kind::Status:
+        return json_response(200, {{"ready", !c.opts.ready || c.opts.ready()}, {"device", dev->name}, {"voice", c.opts.voice_on_phone}});
+      case Kind::Say: {
+        const AskBody ab = parse_ask_body(body);
+        if (!ab.ok) return err(400, ab.error);
+        return start_turn(c, ab.text, *dev, "typed", {});
+      }
+      case Kind::Listen: {
+        const auto ct = head.headers.find("content-type");
+        const std::string t = ct == head.headers.end() ? std::string() : lower(ct->second);
+        if (!iequals_prefix(t, "audio/l16") || t.find("rate=16000") == std::string::npos) return err(415, "send audio/L16; rate=16000 (PCM16 little endian, mono)");
+        if (body.size() < 2 || body.size() % 2 != 0) return err(400, "the audio must be a whole number of 16-bit samples");
+        std::vector<float> samples(body.size() / 2);
+        for (size_t i = 0; i < samples.size(); ++i) {
+          const auto lo = static_cast<uint8_t>(body[2 * i]), hi = static_cast<uint8_t>(body[2 * i + 1]);
+          samples[i] = static_cast<float>(static_cast<int16_t>(static_cast<uint16_t>(lo | (hi << 8)))) / 32768.0f;
+        }
+        if (c.opts.ready && !c.opts.ready()) return err(503, "Max is not ready (is the vault unlocked?).");
+        std::string heard = c.bridge.transcribe(samples);
+        const size_t a = heard.find_first_not_of(" \t\r\n"), b = heard.find_last_not_of(" \t\r\n");
+        heard = a == std::string::npos ? std::string() : heard.substr(a, b - a + 1);
+        if (heard.empty()) return err(422, "I did not hear anything.");
+        return start_turn(c, heard, *dev, "spoken", heard);
+      }
+      case Kind::TurnGet: {
+        uint64_t since = 0;
+        int wait_ms = 0;
+        if (!parse_poll_query(rt.query, since, wait_ms)) return err(400, "since and wait must be whole numbers");
+        wait_ms = std::min(wait_ms, c.opts.max_wait_ms);
+        const double deadline = now_s() + wait_ms / 1000.0;
+        uint64_t version = since;
+        PhoneTurnView v;
+        for (;;) {  // slices of one second so a server stop is not held up by a 25 s poll
+          const int left = static_cast<int>((deadline - now_s()) * 1000);
+          v = c.bridge.poll(rt.id, since, std::clamp(left, 0, 1000), version);
+          if (version != since || c.stopping || deadline - now_s() <= 0) break;
+        }
+        if (v.state == "unknown") return err(404, "no such instruction");
+        return json_response(200, {{"id", v.id.empty() ? rt.id : v.id},
+                                   {"state", v.state},
+                                   {"heard", v.heard},
+                                   {"answer", v.answer},
+                                   {"error", v.error},
+                                   {"confirm_id", v.confirm_id},
+                                   {"confirm_question", v.confirm_question},
+                                   {"has_audio", v.has_audio},
+                                   {"version", version}});
+      }
+      case Kind::TurnAudio: {
+        const auto wav = c.bridge.answer_audio(rt.id);
+        if (!wav || wav->empty()) return err(404, "there is no audio for this instruction");
+        return respond(200, "audio/wav", std::string_view(reinterpret_cast<const char*>(wav->data()), wav->size()), true);
+      }
+      case Kind::Confirm: {
+        const json j = parse_object(body);
+        if (j.is_null() || !j.contains("yes") || !j["yes"].is_boolean()) return err(400, "a JSON body with turn_id, confirm_id and yes (true/false) is required");
+        const std::string tid = str_of(j, "turn_id"), cid = str_of(j, "confirm_id");
+        if (!valid_turn_id(tid) || cid.empty() || cid.size() > 64) return err(400, "turn_id and confirm_id are required");
+        if (!c.bridge.confirm(tid, cid, j["yes"].get<bool>())) return err(404, "there is no such question to answer");
+        return json_response(200, {{"ok", true}});
+      }
+      case Kind::Cancel: {
+        const json j = parse_object(body);
+        const std::string tid = j.is_null() ? std::string() : str_of(j, "turn_id");
+        if (!valid_turn_id(tid)) return err(400, "a JSON body with turn_id is required");
+        c.bridge.cancel(tid);
+        return json_response(200, {{"ok", true}});
+      }
+      default: break;
+    }
+  } catch (const std::exception&) {
+  }
+  return err(500, "Max could not handle that request.");
+}
+}  // namespace
+
+PhoneConfig PhoneConfig::from_config(const Json& cfg) {
+  PhoneConfig c;
+  const Json s = section(cfg, "phone");
+  if (s.contains("enabled") && s["enabled"].is_boolean()) c.enabled = s["enabled"].get<bool>();
+  if (s.contains("port") && s["port"].is_number_integer()) c.port = s["port"].get<int>();
+  if (s.contains("speak_on_pc") && s["speak_on_pc"].is_boolean()) c.speak_on_pc = s["speak_on_pc"].get<bool>();
+  if (s.contains("voice_on_phone") && s["voice_on_phone"].is_boolean()) c.voice_on_phone = s["voice_on_phone"].get<bool>();
+  if (s.contains("confirm_timeout_s") && s["confirm_timeout_s"].is_number()) c.confirm_timeout_s = std::clamp(s["confirm_timeout_s"].get<double>(), 5.0, 600.0);
+  // Ill-typed allow values are kept as (invalid) text, never dropped: an emptied list would mean "this PC's /24".
+  if (s.contains("allow")) {
+    const Json& a = s["allow"];
+    if (a.is_array()) {
+      for (const auto& e : a) c.allow.push_back(e.is_string() ? e.get<std::string>() : e.dump());
+    } else {
+      c.allow.push_back(a.is_string() ? a.get<std::string>() : a.dump());
+    }
+  }
+  return c;
+}
+
+bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::string& error, std::vector<std::string>* invalid) {
+  if (!c.port_valid()) {
+    error = "[phone] port must be 1-65535";
+    return false;
+  }
+  const LanAllow a = parse_lan_allow(c.allow);
+  if (invalid) *invalid = a.invalid;
+  if (a.unusable()) {
+    error = "[phone] allow has no valid IPv4 address or CIDR (it does not fall back to this PC's /24)";
+    return false;
+  }
+  out.port = static_cast<uint16_t>(c.port);
+  out.allow = a.entries;
+  out.voice_on_phone = c.voice_on_phone;
+  return true;
+}
+
+PhoneServer::PhoneServer(PhoneBridge& bridge, PhonePairing& pairing, std::shared_ptr<PhoneCert> cert, PhoneServerOptions opts)
+    : bridge_(bridge),
+      pairing_(pairing),
+      cert_(std::move(cert)),
+      opts_(std::move(opts)),
+      rate_(opts_.rate_max, opts_.rate_window_s),
+      pair_rate_(opts_.pair_rate_max, opts_.rate_window_s),
+      log_limit_(1, 30.0) {}
+
+PhoneServer::~PhoneServer() { stop(); }
+
+bool PhoneServer::start(std::string& error) {
+  if (listener_ != ~uintptr_t(0)) return true;
+  if (!cert_ || !cert_->leaf_context()) {
+    error = "no certificate";
+    return false;
+  }
+  creds_ = std::make_unique<TlsServerCreds>(cert_->leaf_context(), error);
+  if (!creds_->ok()) {
+    creds_.reset();
+    return false;
+  }
+  WSADATA wsa;
+  if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    error = "WSAStartup failed";
+    return false;
+  }
+  wsa_ = true;
+  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == kInvalid) {
+    error = std::format("socket() failed ({})", WSAGetLastError());
+    stop();
+    return false;
+  }
+  const BOOL excl = TRUE;
+  setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof excl);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(opts_.bind_ip);
+  addr.sin_port = htons(opts_.port);
+  if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || listen(s, 8) != 0) {
+    error = std::format("cannot listen on {}:{} (error {}; port in use?)", format_ipv4(opts_.bind_ip), opts_.port, WSAGetLastError());
+    closesocket(s);
+    stop();
+    return false;
+  }
+  sockaddr_in bound{};
+  int len = sizeof bound;
+  getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len);
+  port_ = ntohs(bound.sin_port);
+  listener_ = static_cast<uintptr_t>(s);
+  stopping_ = false;
+  accept_thread_ = std::thread([this] { accept_loop(); });
+  return true;
+}
+
+void PhoneServer::stop() {
+  stopping_ = true;
+  if (accept_thread_.joinable()) accept_thread_.join();
+  if (listener_ != ~uintptr_t(0)) {
+    closesocket(static_cast<SOCKET>(listener_));
+    listener_ = ~uintptr_t(0);
+  }
+  {
+    std::unique_lock lk(mu_);
+    cv_.wait(lk, [&] { return active_ == 0; });
+  }
+  creds_.reset();
+  if (wsa_) {
+    WSACleanup();
+    wsa_ = false;
+  }
+}
+
+bool PhoneServer::peer_allowed(uint32_t ip) {
+  if (!opts_.allow.empty()) return lan_peer_allowed(ip, opts_.allow, opts_.loopback_ok);
+  std::vector<Cidr> list;
+  {
+    std::lock_guard lk(mu_);
+    if (now_s() - default_allow_at_ > 30.0) {
+      default_allow_ = same_subnet24(local_private_ipv4s());
+      default_allow_at_ = now_s();
+    }
+    list = default_allow_;
+  }
+  return lan_peer_allowed(ip, list, opts_.loopback_ok);
+}
+
+void PhoneServer::accept_loop() {
+  const SOCKET l = static_cast<SOCKET>(listener_);
+  while (!stopping_) {
+    if (!wait_readable(l, 0.2)) continue;
+    sockaddr_in peer{};
+    int plen = sizeof peer;
+    SOCKET c = accept(l, reinterpret_cast<sockaddr*>(&peer), &plen);
+    if (c == kInvalid) continue;
+    const uint32_t ip = peer.sin_family == AF_INET ? ntohl(peer.sin_addr.s_addr) : 0;
+    // The allowlist decides before anything else, TLS included.
+    if (ip == 0 || !peer_allowed(ip)) {
+      closesocket(c);
+      if (log_limit_.allow(ip, now_s())) log_info("phone", "rejected a connection from {} (not in the allowlist)", format_ipv4(ip));
+      continue;
+    }
+    bool ok;
+    {
+      std::lock_guard lk(mu_);
+      ok = active_ < opts_.max_connections;
+      if (ok) ++active_;
+    }
+    if (!ok) {
+      closesocket(c);
+      continue;
+    }
+    try {
+      std::thread([this, c, ip] { serve(static_cast<uintptr_t>(c), ip); }).detach();
+    } catch (const std::exception&) {
+      closesocket(c);
+      std::lock_guard lk(mu_);
+      --active_;
+      cv_.notify_all();
+    }
+  }
+}
+
+void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
+  const SOCKET s = static_cast<SOCKET>(sock);
+  const std::string who = format_ipv4(ip);
+  try {
+    const DWORD snd = static_cast<DWORD>(opts_.idle_timeout_s * 1000);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&snd), sizeof snd);
+    TlsStream tls(sock, &stopping_);
+    std::string e;
+    if (!tls.accept(*creds_, opts_.handshake_timeout_s, e)) {
+      if (log_limit_.allow(ip, now_s())) log_info("phone", "TLS handshake with {} failed: {}", who, e);
+      tls.abandon();
+      closesocket(s);
+    } else {
+      const double t0 = now_s();
+      std::string buf;
+      HeadResult hr;
+      bool dropped = false;
+      char chunk[4096];
+      auto read_some = [&]() {
+        const double left = opts_.request_timeout_s - (now_s() - t0);
+        const int n = left > 0 ? tls.read(chunk, sizeof chunk, std::min(left, opts_.idle_timeout_s)) : -2;
+        if (n <= 0) return false;
+        buf.append(chunk, static_cast<size_t>(n));
+        return true;
+      };
+      for (;;) {
+        hr = parse_head(buf);
+        if (hr.status != HeadStatus::Incomplete) break;
+        if (!read_some()) {
+          dropped = true;
+          break;
+        }
+      }
+      std::string response;
+      if (!dropped) {
+        if (hr.status != HeadStatus::Ok) {
+          response = err(400, hr.status == HeadStatus::TooLarge ? "headers too large" : "malformed request");
+        } else {
+          const HttpHead& head = hr.head;
+          const Routed rt = classify(head);
+          const bool needs_auth = rt.kind != Kind::Static && rt.kind != Kind::CaCer && rt.kind != Kind::Pair && rt.kind != Kind::NotFound && rt.kind != Kind::BadMethod;
+          std::optional<PhoneDevice> dev;
+          if (needs_auth) dev = pairing_.verify(bearer_token(head));
+          const bool long_poll = rt.kind == Kind::TurnGet && dev;  // an authorised poll does not count
+          if (!long_poll && !rate_.allow(ip, now_s())) {
+            response = err(429, "too many requests from this address");
+          } else if (!host_origin_ok(head)) {
+            response = err(403, "unexpected Host or Origin");
+          } else if (rt.kind == Kind::NotFound) {
+            response = err(404, "not found");
+          } else if (rt.kind == Kind::BadMethod) {
+            response = err(405, "method not allowed", std::format("Allow: {}\r\n", rt.allow));
+          } else if (needs_auth && !dev) {
+            response = err(401, "missing or wrong token");
+          } else if (rt.kind == Kind::Pair && !pair_rate_.allow(ip, now_s())) {
+            response = err(429, "too many pairing attempts from this address");
+          } else {
+            // ---- body (GET routes take none)
+            const bool is_post = head.method == "POST";
+            const size_t limit = rt.kind == Kind::Listen ? kMaxAudioBytes : kMaxJsonBytes;
+            std::string body;
+            if (!is_post && head.has_content_length && head.content_length > 0) {
+              response = err(400, "this request takes no body");
+            } else if (is_post && !head.has_content_length) {
+              response = err(400, "Content-Length is required");
+            } else if (is_post && head.content_length > limit) {
+              response = err(413, rt.kind == Kind::Listen ? "audio is too long (1 MB at most)" : "body too large (8 KB at most)");
+            } else if (is_post) {
+              while (buf.size() < head.head_size + head.content_length) {
+                if (!read_some()) {
+                  dropped = true;
+                  break;
+                }
+              }
+              if (!dropped) body = buf.substr(head.head_size, head.content_length);
+            }
+            if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_}, rt, head, body, dev, ip);
+          }
+        }
+      }
+      if (dropped) {
+        tls.shutdown();
+        closesocket(s);
+      } else {
+        tls.write(response);
+        tls.shutdown();
+        close_gracefully(s);
+      }
+    }
+  } catch (const std::exception&) {
+    closesocket(s);
+  }
+  std::lock_guard lk(mu_);
+  --active_;
+  cv_.notify_all();
+}
+
+}  // namespace max::ask

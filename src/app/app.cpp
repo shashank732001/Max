@@ -311,6 +311,7 @@ std::string MaxApp::progress_line() {
 }
 
 Prepared MaxApp::prepare(const std::string& sentence) {
+  if (silent_turn_.load()) return nullptr;  // a remote turn that is not spoken here: no audio is fetched
   try {
     return voice_->prepare(sentence);
   } catch (const std::exception& e) {
@@ -377,6 +378,106 @@ void MaxApp::post_announcement(const std::string& line, const std::string& then)
     announcements_.push_back({line, then});
   }
   request_listen();  // wakes wait_for_wake like the hotkey; a conversation in progress leaves it queued for the next cycle
+}
+
+bool MaxApp::post_remote_turn(RemoteTurn t, std::string& why) {
+  {
+    std::lock_guard lk(remote_mu_);
+    if (stop_.load() || exit_requested_.load()) {
+      why = "Max is shutting down.";
+      return false;
+    }
+    if (remote_busy_) {
+      why = "A phone request is already running.";
+      return false;
+    }
+    remote_busy_ = true;
+    remote_queued_ = std::move(t);
+  }
+  request_listen();  // wakes wait_for_wake like the hotkey; a conversation in progress leaves it queued for the next cycle
+  return true;
+}
+
+std::optional<RemoteTurn> MaxApp::take_remote() {
+  std::lock_guard lk(remote_mu_);
+  std::optional<RemoteTurn> t = std::move(remote_queued_);
+  remote_queued_.reset();
+  return t;
+}
+
+bool MaxApp::remote_pending() {
+  std::lock_guard lk(remote_mu_);
+  return remote_queued_.has_value();
+}
+
+void MaxApp::cancel_remote_turn() {
+  std::optional<RemoteTurn> dropped;
+  {
+    std::lock_guard lk(remote_mu_);
+    if (remote_queued_) {
+      dropped = std::move(remote_queued_);
+      remote_queued_.reset();
+      remote_busy_ = false;
+    }
+  }
+  if (dropped) {
+    if (dropped->on_done) dropped->on_done(false);
+    return;
+  }
+  if (!remote_running_.load()) return;
+  remote_cancel_ = true;
+  try {
+    voice_->stop();
+  } catch (const std::exception&) {
+  }
+  try {
+    brain_->interrupt();
+  } catch (const std::exception&) {
+  }
+  { std::lock_guard lk(turn_mu_); }
+  turn_cv_.notify_all();
+}
+
+// A phone request, run like a conversation of one turn: the same local commands, local intents and model turn, no follow-up window.
+void MaxApp::run_remote_turn(RemoteTurn t) {
+  remote_ = &t;
+  remote_cancel_ = false;
+  last_turn_failed_ = false;
+  silent_turn_ = !t.speak;
+  remote_running_ = true;
+  struct End {
+    MaxApp& a;
+    RemoteTurn& t;
+    ~End() {
+      const bool failed = a.last_turn_failed_;
+      a.remote_ = nullptr;
+      a.silent_turn_ = false;
+      a.remote_running_ = false;
+      a.remote_cancel_ = false;
+      {
+        std::lock_guard lk(a.remote_mu_);
+        a.remote_busy_ = false;
+      }
+      try {
+        if (t.on_done) t.on_done(failed);
+      } catch (const std::exception& e) {
+        log_warn("app", "remote turn callback failed: {}", e.what());
+      }
+    }
+  } end{*this, t};
+  const std::string text = strip(t.text);
+  ears_->pause();
+  log_info("app", "a request from the phone ({} characters)", text.size());
+  emit("listening", "From your phone: " + text);
+  if (t.on_start) t.on_start();
+  const std::string action = local_command(text);
+  if (!action.empty()) {
+    if (t.speak) voice_->stop();
+    say_out(local_reply(action), nullptr);
+    return;
+  }
+  std::optional<Interruption> outcome;
+  if (!local_intent_turn(text, outcome)) turn_once(text, {}, nullptr);
 }
 
 std::optional<MaxApp::Announcement> MaxApp::take_announcement() {
@@ -453,7 +554,7 @@ void MaxApp::cycle() {
   std::string first;
   try {
     ears_->resume();
-    if (announcement_pending()) request_listen();  // one that arrived during the last conversation: wake the wait at once
+    if (announcement_pending() || remote_pending()) request_listen();  // one that arrived during the last conversation: wake the wait at once
     first = wait_for_wake_early();
   } catch (const ears::InputClosed&) {
     exit_requested_ = true;
@@ -466,11 +567,16 @@ void MaxApp::cycle() {
   }
   // Called by name (or the hotkey): other programs' audio goes down now, before any acknowledgement, and stays down through the
   // listening, the model's turn, confirmations and the follow-up window; it comes back when the conversation ends (or at the safety cap).
-  DuckScope duck_scope(opt_.duck.get());
+  std::optional<Announcement> ann;
+  std::optional<RemoteTurn> remote;
+  if (strip(first).empty()) {  // the wake-up came from post_announcement / post_remote_turn
+    ann = take_announcement();
+    if (!ann) remote = take_remote();
+  }
+  DuckScope duck_scope((remote && !remote->speak) ? nullptr : opt_.duck.get());  // a phone turn that is not spoken leaves the owner's media alone
   try {
-    std::optional<Announcement> ann;
-    if (strip(first).empty()) ann = take_announcement();  // the wake-up came from post_announcement
     if (ann) run_announcement(*ann);
+    else if (remote) run_remote_turn(std::move(*remote));
     else converse(first);
   } catch (const ears::InputClosed&) {
     exit_requested_ = true;
@@ -583,13 +689,38 @@ void MaxApp::local(const std::string& action) {
   if (action == "exit") {
     say(tts::kShutdownLine);
     exit_requested_ = true;
-  } else if (action == "sleep") {
-    say(tts::kSleepLine);
-  } else if (action == "done") {
-    say(pick_varied(tts::closing_phrases(), last_ack_));
   } else {
-    say(tts::kOkay);
+    say(local_reply(action));
   }
+}
+
+std::string MaxApp::local_reply(const std::string& action) {
+  if (action == "exit") {
+    exit_requested_ = true;
+    return tts::kShutdownLine;
+  }
+  if (action == "sleep") return tts::kSleepLine;
+  if (action == "done") return pick_varied(tts::closing_phrases(), last_ack_);
+  return tts::kOkay;
+}
+
+std::optional<Interruption> MaxApp::say_out(const std::string& sentence, const Prepared& prepared, bool filler) {
+  if (!remote_) return say_model(sentence, prepared);
+  if (!filler && remote_->on_reply) {
+    try {
+      remote_->on_reply(sentence);
+    } catch (const std::exception& e) {
+      log_warn("app", "remote reply callback failed: {}", e.what());
+    }
+  }
+  if (!remote_->speak) {
+    if (!filler) {  // shown in the window like any exchange; nothing is spoken here
+      emit("speaking", sentence);
+      emit("thinking");
+    }
+    return std::nullopt;
+  }
+  return say_model(sentence, prepared);
 }
 
 // A request that needs no model.  Actions go through the same authorizer (the risk gate, with its audit entry) and the same tool
@@ -613,7 +744,7 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
         log_warn("app", "gate begin_turn failed: {}", e.what());
       }
     }
-    if (!in.ack.empty()) say(in.ack);
+    if (!in.ack.empty() && (!remote_ || remote_->speak)) say(in.ack);
     LocalToolResult r;
     r.allowed = true;
     try {
@@ -655,7 +786,7 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
   log_info("app", "request handled locally, no model call");
   tm->mark("model_first");
   tm->note("say_start");
-  std::optional<Interruption> interruption = say_model(reply, nullptr);
+  std::optional<Interruption> interruption = say_out(reply, nullptr);
   if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
     log_info("app", "ignored a noise that interrupted a local reply");
     interruption.reset();
@@ -914,7 +1045,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     bool interrupt = false;
     ~Join() {
       if (!t.joinable()) return;
-      if (interrupt || a.stop_.load()) {
+      if (interrupt || a.stopping()) {
         try {
           a.brain_->interrupt();
         } catch (const std::exception&) {
@@ -964,14 +1095,14 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
   auto progress_deadline =
       Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, progress_after_s_)));
   // At most one progress line per turn, never repeated; none for a short "yes" to Max's own offer (the owner knows he is doing it).
-  bool progress_pending = progress_after_s_ > 0 && !(followup_turn_ && ears::is_short_affirmative(text));
+  bool progress_pending = progress_after_s_ > 0 && !(followup_turn_ && ears::is_short_affirmative(text)) && !(remote_ && !remote_->speak);
   bool progress_fired = false;
   for (;;) {
     std::optional<Item> item;
     bool quit = false, fire_progress = false, barge = false, cont = false, tick = false;
     {
       std::unique_lock lk(turn_mu_);
-      auto ready = [&] { return !R.queue.empty() || R.producer_done || stop_.load() || barge_flag_.load() || (watching && cont_flag_.load()); };
+      auto ready = [&] { return !R.queue.empty() || R.producer_done || stopping() || barge_flag_.load() || (watching && cont_flag_.load()); };
       std::optional<Clock::time_point> until;
       auto sooner = [&](Clock::time_point t) { until = until ? std::min(*until, t) : t; };
       if (progress_pending && !R.model_spoke) sooner(progress_deadline);
@@ -987,7 +1118,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
         else tick = true;
       } else if (watching && cont_flag_.load()) {
         cont = true;
-      } else if (stop_.load()) {
+      } else if (stopping()) {
         quit = true;
       } else if (!R.queue.empty()) {
         item = std::move(R.queue.front());
@@ -1074,7 +1205,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     if (!item->filler) spoken.push_back(item->sentence);
     if (R.first_at.load() >= 0) tm->mark("model_first", R.first_at.load());
     tm->note("say_start");
-    interruption = say_model(item->sentence, item->prepared);
+    interruption = say_out(item->sentence, item->prepared, item->filler);
     if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
       // A cough, a stray word: not a request.  The cut sentence is dropped and Max goes on with the next one.
       log_info("app", "ignored a noise that interrupted a sentence");
@@ -1083,9 +1214,9 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     }
     if (interruption) break;
   }
-  if (interruption || stop_.load()) join.interrupt = true;
+  if (interruption || stopping()) join.interrupt = true;
   join.interrupt = join.interrupt || interruption.has_value();
-  if (!interruption && !stop_.load()) {
+  if (!interruption && !stopping()) {
     if (R.producer.joinable()) R.producer.join();
     bool t;
     {
@@ -1096,7 +1227,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     if (t) {
       failed = true;
       chime_if_enabled("error");
-      say_model("Sorry, something went wrong on my end.", nullptr);
+      say_out("Sorry, something went wrong on my end.", nullptr);
     } else if (failed) {
       chime_if_enabled("error");
     }
@@ -1136,6 +1267,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     for (const auto& s : spoken) chars += s.size();
     log_info("app", "spoke {} sentence(s), {} characters", spoken.size(), chars);
   }
+  last_turn_failed_ = failed;
   log_turn(text, spoken, failed);
   if (interruption) interruption->spoken = spoken;
   return interruption;
@@ -1286,6 +1418,13 @@ void MaxApp::maybe_rollover(bool force) {
 void MaxApp::shutdown() {
   if (shutdown_done_.exchange(true)) return;
   exit_requested_ = true;
+  if (auto dropped = take_remote()) {  // queued but never started
+    {
+      std::lock_guard lk(remote_mu_);
+      remote_busy_ = false;
+    }
+    if (dropped->on_done) dropped->on_done(false);
+  }
   if (opt_.duck) opt_.duck->restore_now();  // whatever happens next, the owner's media is back at its own volume
   try {
     cancel_spec();

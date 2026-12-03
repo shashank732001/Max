@@ -61,6 +61,8 @@ std::string read_cert_fingerprint(const std::filesystem::path& dir);
 class TlsServerCreds {
  public:
   explicit TlsServerCreds(const LanCert& cert, std::string& error);
+  /// Any certificate context (PCCERT_CONTEXT) with a usable private key, e.g. the phone leaf.
+  TlsServerCreds(const void* cert_context, std::string& error);
   ~TlsServerCreds();
   TlsServerCreds(const TlsServerCreds&) = delete;
   TlsServerCreds& operator=(const TlsServerCreds&) = delete;

@@ -1,0 +1,95 @@
+// maxask: the phone remote's HTTPS listener (docs/PHONE_PLAN.md): the embedded web app, GET /ca.cer, pairing, and the JSON API
+// that moves instructions into MaxApp through PhoneBridge.  Same shape as LanServer: IPv4 allowlist checked right after accept
+// (before TLS), Schannel TLS 1.2+, bounded head/body/time, per-address rate limit.  The server only authenticates and moves
+// bytes; everything that acts goes through the bridge.
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ask/lan.hpp"
+#include "ask/phone_bridge.hpp"
+#include "ask/phone_cert.hpp"
+#include "ask/phone_pair.hpp"
+#include "ask/tls.hpp"
+#include "core/config.hpp"
+
+namespace max::ask {
+
+/// The [phone] table.  Defaults live here, not in config_defaults() (that one is parity-pinned).
+struct PhoneConfig {
+  bool enabled = false;
+  int port = 8780;
+  std::vector<std::string> allow;  // like [ask] lan_allow: IPv4 / CIDR, RFC 1918 only; empty = this PC's /24
+  bool speak_on_pc = false;        // the app's business: speak a phone turn aloud on the PC
+  bool voice_on_phone = true;      // /api/status "voice"; the app decides whether to make answer audio
+  double confirm_timeout_s = 60;   // how long a risk-gate question waits for the phone's Yes / No (5..600); none = No
+  static PhoneConfig from_config(const Json& cfg);
+  bool port_valid() const { return port >= 1 && port <= 65535; }
+};
+
+struct PhoneServerOptions {
+  uint16_t port = 8780;          // 0 = pick a free port (tests)
+  uint32_t bind_ip = 0;          // host order; 0 = 0.0.0.0.  Only tests set this (127.0.0.1)
+  std::vector<Cidr> allow;       // empty = the same /24 as this PC's active Wi-Fi / Ethernet address
+  bool loopback_ok = false;      // tests only
+  bool voice_on_phone = true;
+  std::function<bool()> ready;   // /api/status "ready" and 503 on say/listen; empty = always ready
+  int max_connections = 8;
+  double handshake_timeout_s = 10;
+  double idle_timeout_s = 15;
+  double request_timeout_s = 30;
+  int rate_max = 60;             // requests per address per window (bad tokens count, long polls do not)
+  double rate_window_s = 60;
+  int pair_rate_max = 5;         // POST /api/pair per address per window
+  int max_wait_ms = 25000;       // longest long poll
+};
+
+/// Options from [phone]: false and `error` when `allow` is set but nothing in it parses (stay off rather than fall back to /24).
+/// `invalid` gets the unparsable entries (log them).
+bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::string& error, std::vector<std::string>* invalid = nullptr);
+
+class PhoneServer {
+ public:
+  /// `bridge` and `pairing` must outlive the server.
+  PhoneServer(PhoneBridge& bridge, PhonePairing& pairing, std::shared_ptr<PhoneCert> cert, PhoneServerOptions opts = {});
+  ~PhoneServer();
+  PhoneServer(const PhoneServer&) = delete;
+  PhoneServer& operator=(const PhoneServer&) = delete;
+
+  /// Bind and start accepting.  False (and `error` filled) on failure.
+  bool start(std::string& error);
+  /// Close the listener, end long polls and wait for the connection threads.  Idempotent.
+  void stop();
+  uint16_t port() const { return port_; }
+
+ private:
+  void accept_loop();
+  void serve(uintptr_t sock, uint32_t ip);
+  bool peer_allowed(uint32_t ip);
+
+  PhoneBridge& bridge_;
+  PhonePairing& pairing_;
+  std::shared_ptr<PhoneCert> cert_;
+  PhoneServerOptions opts_;
+  std::unique_ptr<TlsServerCreds> creds_;
+  RateLimiter rate_, pair_rate_, log_limit_;
+  uintptr_t listener_ = ~uintptr_t(0);
+  uint16_t port_ = 0;
+  std::thread accept_thread_;
+  std::atomic<bool> stopping_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
+  int active_ = 0;
+  bool wsa_ = false;
+  std::vector<Cidr> default_allow_;
+  double default_allow_at_ = -1e9;
+};
+
+}  // namespace max::ask

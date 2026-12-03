@@ -166,6 +166,10 @@ class Ears final : public IEars {
   void end_continuation() override;
 
   bool barge_in_available() const;
+  /// 16 kHz mono float -> text with the command model, for the phone remote (the recognizer serialises it with the ears' own decodes).
+  std::string transcribe_external(const std::vector<float>& samples) {
+    return d_.command_stt && !samples.empty() ? d_.command_stt->transcribe(samples.data(), samples.size()) : std::string();
+  }
   /// Test access.
   const bargein::BargeInDetector* detector() const { return barge_.get(); }
   int empty_triggers() const { return barge_empty_; }

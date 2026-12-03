@@ -357,6 +357,12 @@ TlsServerCreds::TlsServerCreds(const LanCert& cert, std::string& error) {
   if (!ok_) error = std::format("Schannel server credentials failed (0x{:08X})", static_cast<unsigned>(st));
 }
 
+TlsServerCreds::TlsServerCreds(const void* cert_context, std::string& error) {
+  const SECURITY_STATUS st = acquire(true, static_cast<PCCERT_CONTEXT>(cert_context), as_cred(cred_));
+  ok_ = st == SEC_E_OK;
+  if (!ok_) error = std::format("Schannel server credentials failed (0x{:08X})", static_cast<unsigned>(st));
+}
+
 TlsServerCreds::~TlsServerCreds() {
   if (ok_) FreeCredentialsHandle(as_cred(cred_));
 }

@@ -215,3 +215,31 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
     app is not running, starts it with `--background`. The app shares only to devices already paired on the LAN and the owner asks for it by voice, so
     it is ALLOW with no spoken confirmation in both profiles (strict used to ask `MCP-MAX`; the parity corpus has no such row and runs with the flag
     off, 0 mismatches). Divergence: the Python gate asks for this tool.
+15. **Confirmations over the phone remote** (`src/app/phone_bridge_impl.*`, `runner.cpp`; docs/PHONE_PLAN.md). Not a gate rule: the gate's policy,
+    verdicts, taint, grants, REPEAT challenge, `confirm_timeout_s` (8 s per attempt), `dialog_budget_s` (40 s) and the brain's `gate_timeout_s` are
+    untouched for voice, and `gate.cpp` / the parity corpus are not changed. Only the I/O channel of `GateDeps` is swapped: while a PHONE turn is running
+    (`PhoneBridgeImpl::gate_active()`, one phone turn at a time, never at the same time as a voice turn) the `say` / `listen` / `chime` the app hands
+    the gate go to the phone instead of the speakers and the microphone. The gate still holds the app's dialog lock for the whole dialogue.
+    * `say(question)` becomes the phone's confirm card (`state = "confirm"`, `confirm_question` = the exact words Max would have spoken, a fresh random
+      `confirm_id`); the gate's refusal lines ("Only that one action is off the table ...", "I didn't catch that, so I left it.") are appended to the
+      answer; its "Sorry, I need a clear yes or no." / "Please say: ..." retry lines are not shown (the card is still up).
+    * `listen(timeout)` waits for `POST /api/confirm` and returns exactly `"yes"` or `"no"` to the gate's own classifier, which decides as for a spoken
+      answer. Nothing else is ever returned as an answer: no default, no timeout-as-yes, no answer carried over from another question (a new question
+      gets a new `confirm_id`; a stale or wrong id is a 404; an answer is taken once). No answer within the gate's `timeout` returns "nothing heard":
+      the gate asks once more and then records `timeout` = No, says its "I left it" line and ends the turn (`GateDeps::unanswered`), as for voice.
+      Cancelling the turn or shutting down also ends the wait with "nothing heard".
+    * Phone confirm window: picking up a phone takes longer than answering aloud, so for the PHONE channel only `gate_listen` ignores the gate's 8 s
+      and waits `[phone] confirm_timeout_s` (code default 60, clamped 5-600) for the Yes / No. The gate's decision logic is unchanged: no answer is
+      still "nothing heard" (never a yes); the gate's second attempt at the same unanswered question returns "nothing heard" at once (one window per
+      question, not two; the 40 s dialog budget would end it anyway), so the outcome is `timeout` = No after one window. Tests:
+      `tests/app/test_phone_bridge.cpp` (window longer than the gate's, one window per question, default 60) and the e2e over TLS.
+    * Request hygiene added in the security review: `Host` must be an IPv4 literal, `name` or `name.local` and an `Origin`, when sent, must equal
+      `https://<Host>` (DNS rebinding / CSRF from a page open on the owner's devices); no CORS headers; confirm / turn ids come from the OS RNG.
+    * A REPEAT-tier question (a two-word challenge: "Security check ... say: x y") cannot be answered from the phone: the card has only Yes / No and
+      the bridge never supplies the challenge words, so a Yes fails the challenge and the call is declined, a No declines it. Those actions stay
+      voice-only. The phone's Yes is also never used for `console_confirm`.
+    * The request needs the phone's bearer token (paired with a code shown on this PC); the channel adds no way to approve anything without it. A
+      phone turn is subject to the same `begin_turn()` taint reset, the same audit entries (`asked`, `result`, `reply` = "yes" / "no") and the same
+      tool registry as a voice turn.
+    Divergence from voice: none in decisions; the confirmation is not spoken and no chime plays on the PC. A stolen paired phone can approve what
+    its owner could approve by voice (CONFIRM tier, not REPEAT): "Forget paired phones" in the settings panel revokes every token.

@@ -182,6 +182,15 @@ void wipe_wstring(std::wstring& s) noexcept {
 std::wstring single_instance_mutex_name() { return L"Local\\MaxApp.SingleInstance.v1"; }
 std::wstring main_window_class_name() { return L"MaxAppWindow"; }
 
+std::string format_countdown(long long s) {
+  if (s <= 0) return {};
+  return std::to_string(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + std::to_string(s % 60);
+}
+
+std::string group_code(const std::string& code) {
+  return code.size() == 6 && code.find_first_not_of("0123456789") == std::string::npos ? code.substr(0, 3) + " " + code.substr(3) : code;
+}
+
 SingleInstance::SingleInstance(const std::wstring& name) {
   HANDLE h = CreateMutexW(nullptr, FALSE, name.c_str());
   if (!h) return;  // cannot tell: let this copy run

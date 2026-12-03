@@ -119,10 +119,14 @@ bool View::create() {
   toggle_btn = {300.0f, 106.0f, 48.0f, 28.0f};
   wake_btn = {56.0f, 196.0f, 308.0f, 56.0f};
   open_btn = {56.0f, 252.0f, 308.0f, 56.0f};
+  group_c = {56.0f, 348.0f, 308.0f, 112.0f};  // PHONE: pair, forget
+  pair_btn = {56.0f, 348.0f, 308.0f, 56.0f};
+  forget_btn = {56.0f, 404.0f, 308.0f, 56.0f};
   float w = 0, h = 0;
   panel_title = make_layout("Settings", fonts.title.Get(), 240.0f, w, h, false);
   panel_cap_general = make_layout("GENERAL", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
   panel_cap_diag = make_layout("DIAGNOSTICS", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
+  panel_cap_phone = make_layout("PHONE", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
   set_label();
   relayout();
   return true;
@@ -268,6 +272,8 @@ Hit View::hit_test(float x, float y) const {
     if (toggle_btn.contains(x, y)) return Hit::Toggle;
     if (open_btn.contains(x, y)) return Hit::OpenSettings;
     if (wake_btn.contains(x, y)) return Hit::WakeLog;
+    if (pair_btn.contains(x, y)) return Hit::PairPhone;
+    if (forget_btn.contains(x, y)) return Hit::ForgetPhones;
     if (panel_close.contains(x, y)) return Hit::Settings;
   }
   if (start_btn.contains(x, y)) return Hit::Start;

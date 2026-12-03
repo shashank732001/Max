@@ -18,6 +18,7 @@
     confirmYes: $('confirm-yes'), confirmNo: $('confirm-no'),
     notice: $('notice'), composer: $('composer'), text: $('text'), send: $('send'),
     stop: $('stop'), mic: $('mic'), ring: $('ring'), player: $('player'),
+    photo: $('photo'), photoInput: $('photo-input'),
   };
 
   // localStorage can throw (private window, blocked site data): never let it break the page.
@@ -552,6 +553,157 @@
     ev.preventDefault();
     if (mic && mic.state === 'recording') finishRecording();
     else if (!mic) micStart(false);
+  });
+
+  // ---- Photo upload ----
+  // One file at a time over XHR (fetch has no upload progress). The body is the File itself: original bytes.
+
+  const PHOTO_RETRIES = 3;      // on 429, wait 2 s and retry each file this many times
+  let photoRun = null;          // { cancelled, xhr } while a batch runs
+
+  function photoReason(status) {
+    if (status === 413) return 'too large (over 200 MB)';
+    if (status === 415) return 'not a photo';
+    if (status === 507) return 'PC is low on disk space';
+    if (status === 429) return 'Max is busy, try again later';
+    if (status === 0) return 'network error';
+    return 'failed (HTTP ' + status + ')';
+  }
+
+  function uploadFile(file, run, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      run.xhr = xhr;
+      xhr.open('POST', '/api/upload?name=' + encodeURIComponent(file.name || 'photo'));
+      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded); };
+      xhr.onload = () => {
+        run.xhr = null;
+        if (xhr.status === 401) { forgetToken(); return reject(new ApiError(401, 'Pairing expired')); }
+        if (xhr.status === 201) return resolve();
+        reject(new ApiError(xhr.status, photoReason(xhr.status)));
+      };
+      xhr.onerror = () => { run.xhr = null; reject(new ApiError(0, photoReason(0))); };
+      xhr.onabort = () => { run.xhr = null; reject(new ApiError(-1, 'cancelled')); };
+      xhr.send(file);
+    });
+  }
+
+  function addUploadCard(run) {
+    const root = document.createElement('div');
+    root.className = 'card glass upload';
+    const title = document.createElement('p');
+    title.className = 'upload-title';
+    const bar = document.createElement('div');
+    bar.className = 'upload-bar';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-valuenow', '0');
+    const fill = document.createElement('div');
+    fill.className = 'upload-fill';
+    bar.appendChild(fill);
+    const note = document.createElement('p');
+    note.className = 'upload-note';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn';
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => {
+      run.cancelled = true;
+      cancel.disabled = true;
+      if (run.xhr) run.xhr.abort();
+    });
+    root.append(title, bar, note, cancel);
+    el.chat.appendChild(root);
+    el.chat.scrollTop = el.chat.scrollHeight;
+    return { root, title, bar, fill, note, cancel };
+  }
+
+  function paintUpload(ui, text, pct) {
+    const p = Math.max(0, Math.min(1, pct));
+    ui.title.textContent = text;
+    ui.fill.style.width = (p * 100).toFixed(1) + '%';
+    ui.bar.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+  }
+
+  function photoWord(n) { return n === 1 ? 'photo' : 'photos'; }
+
+  async function sendPhotos(files) {
+    const run = { cancelled: false, xhr: null };
+    const ui = addUploadCard(run);
+    const n = files.length;
+    const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+    let doneBytes = 0;          // bytes of files already finished (saved or failed)
+    let saved = 0;
+    let failCount = 0;
+    const lines = [];           // "name: reason" for each failure
+    let stopped = '';           // why the rest were not sent
+    let i = 0;
+    photoRun = run;
+    el.photo.disabled = true;
+
+    for (; i < n; i++) {
+      const f = files[i];
+      const name = f.name || 'photo';
+      const label = 'Sending ' + (i + 1) + ' of ' + n + ' — ' + name;
+      let attempt = 0;
+      for (;;) {
+        paintUpload(ui, label, doneBytes / total);
+        try {
+          await uploadFile(f, run, (loaded) => paintUpload(ui, label, (doneBytes + loaded) / total));
+          saved++;
+          break;
+        } catch (e) {
+          if (run.cancelled) break;
+          if (e.status === 429 && attempt < PHOTO_RETRIES) {
+            attempt++;
+            await sleep(2000);
+            if (run.cancelled) break;
+            continue;
+          }
+          if (e.status === 401) { stopped = 'pairing expired'; break; }
+          failCount++;
+          lines.push(name + ': ' + e.message);
+          if (e.status === 507) { stopped = 'PC is low on disk space'; break; }
+          break;
+        }
+      }
+      if (run.cancelled || stopped) break;
+      doneBytes += f.size;
+    }
+
+    // Count what was never tried.
+    const notSent = n - saved - failCount;
+    if (run.cancelled) {
+      paintUpload(ui, 'Stopped. Saved ' + saved + ' of ' + n + ' ' + photoWord(n) + '.', 1);
+    } else if (stopped === 'pairing expired') {
+      paintUpload(ui, 'Pairing expired. Pair again to continue.', doneBytes / total);
+    } else if (failCount === 0 && notSent === 0) {
+      paintUpload(ui, 'Saved ' + saved + ' ' + photoWord(saved) + ' to Max uploads on your PC', 1);
+    } else {
+      if (notSent > 0) lines.push(notSent + ' not sent: ' + stopped);
+      paintUpload(ui, 'Saved ' + saved + ', ' + failCount + ' failed', doneBytes / total);
+    }
+    if (lines.length) ui.note.textContent = lines.join('\n');
+    ui.cancel.remove();
+    photoRun = null;
+    el.photo.disabled = false;
+    el.chat.scrollTop = el.chat.scrollHeight;
+    if (document.hidden && (failCount || notSent)) notify('Some photos did not upload. Check the chat.');
+  }
+
+  el.photo.addEventListener('click', () => {
+    if (photoRun || !token) return;
+    el.photoInput.click();
+  });
+
+  el.photoInput.addEventListener('change', () => {
+    // Copy the picked files, then clear the input so the same photos can be chosen again.
+    const files = Array.from(el.photoInput.files || []);
+    el.photoInput.value = '';
+    if (files.length && !photoRun) sendPhotos(files);
   });
 
   // ---- Start-up ----

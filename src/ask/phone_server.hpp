@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -49,6 +50,13 @@ struct PhoneServerOptions {
   double rate_window_s = 60;
   int pair_rate_max = 5;         // POST /api/pair per address per window
   int max_wait_ms = 25000;       // longest long poll
+  // POST /api/upload (docs/PHONE_PLAN.md "Photo upload"): streamed to disk, own limits and timeouts.
+  std::filesystem::path upload_dir;            // empty = <Pictures>\Max uploads; tests give a temp folder
+  uint64_t upload_max_bytes = 200ull << 20;    // 413 above this
+  uint64_t upload_min_free_bytes = 1ull << 30; // 507 when the disk would keep less than this free
+  int upload_max_concurrent = 2;               // 429 beyond this
+  double upload_idle_timeout_s = 20;           // no bytes for this long ends the upload
+  double upload_total_timeout_s = 900;         // whole request
 };
 
 /// Options from [phone]: false and `error` when `allow` is set but nothing in it parses (stay off rather than fall back to /24).
@@ -87,6 +95,7 @@ class PhoneServer {
   std::mutex mu_;
   std::condition_variable cv_;
   int active_ = 0;
+  std::atomic<int> uploads_{0};
   bool wsa_ = false;
   std::vector<Cidr> default_allow_;
   double default_allow_at_ = -1e9;

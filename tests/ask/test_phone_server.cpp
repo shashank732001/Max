@@ -6,9 +6,12 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <map>
 #include <thread>
 
@@ -598,4 +601,246 @@ TEST_CASE("phone server: an unexpected Host or a foreign Origin is refused (DNS 
   CHECK(with("192.168.1.7:8780", "null").status == 403);
   CHECK(with("192.168.1.7:8780", "http://192.168.1.7:8780").status == 403);
   CHECK(f.get("/api/status").header("Access-Control-Allow-Origin").empty());  // no CORS, ever
+}
+
+// ---------------------------------------------------------------------------------------------------- photo upload
+namespace {
+std::string pct(const std::string& s) {
+  std::string o;
+  for (unsigned char c : s) o += std::isalnum(c) ? std::string(1, static_cast<char>(c)) : std::format("%{:02X}", c);
+  return o;
+}
+
+std::string fake_image(size_t n, char kind = 'j', unsigned seed = 1) {
+  std::string head = kind == 'j' ? "\xFF\xD8\xFF\xE0" : kind == 'p' ? "\x89PNG\r\n\x1A\n" : "GIF89a";
+  std::string s = head;
+  uint32_t x = seed * 2654435761u + 12345u;
+  while (s.size() < n) {
+    x = x * 1664525u + 1013904223u;
+    s.push_back(static_cast<char>(x >> 24));
+  }
+  s.resize(std::max(n, head.size()));
+  return s;
+}
+
+std::string upload_raw(const std::string& name, const std::string& body, const std::string& token, bool with_length = true) {
+  std::string r = "POST /api/upload" + (name.empty() ? std::string() : "?name=" + pct(name)) + " HTTP/1.1\r\nHost: max\r\nOrigin: https://max\r\n";
+  if (!token.empty()) r += "Authorization: Bearer " + token + "\r\n";
+  r += "Content-Type: image/jpeg\r\n";
+  if (with_length) r += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+  return r + "\r\n" + body;
+}
+
+std::vector<std::string> names_in(const fs::path& d) {
+  std::vector<std::string> v;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(d, ec)) v.push_back(e.path().filename().string());
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+std::string slurp(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+struct UpRig {
+  TmpDir tmp;
+  fs::path up = tmp.p / "Max uploads";
+  std::unique_ptr<Fixture> f;
+  explicit UpRig(PhoneServerOptions o = loopback_options()) {
+    o.upload_dir = up;
+    o.upload_min_free_bytes = 1 << 20;
+    o.upload_idle_timeout_s = 3;
+    f = std::make_unique<Fixture>(o);
+  }
+  Reply put(const std::string& name, const std::string& body, bool auth = true) { return f->call(upload_raw(name, body, auth ? f->token : "")); }
+  bool no_files() const { return !fs::exists(up) || names_in(up).empty(); }
+};
+
+/// A client that sends `raw` over TLS and then keeps the connection open (or closes it at once).
+struct OpenConn {
+  SOCKET s = INVALID_SOCKET;
+  std::unique_ptr<TlsStream> tls;
+  OpenConn(uint16_t port, const std::string& pin, const std::string& raw) {
+    s = tcp_connect(port);
+    REQUIRE(s != INVALID_SOCKET);
+    tls = std::make_unique<TlsStream>(static_cast<uintptr_t>(s));
+    std::string err;
+    REQUIRE_MESSAGE(tls->connect(pin, 10, err), err);
+    tls->write(raw);
+  }
+  std::string read_all() {
+    std::string all;
+    char buf[4096];
+    for (int n; (n = tls->read(buf, sizeof buf, 5)) > 0;) all.append(buf, static_cast<size_t>(n));
+    return all;
+  }
+  void close() {
+    if (tls) tls->shutdown();
+    tls.reset();
+    if (s != INVALID_SOCKET) closesocket(s);
+    s = INVALID_SOCKET;
+  }
+  ~OpenConn() { close(); }
+};
+}  // namespace
+
+TEST_CASE("phone upload: no token is 401 and nothing is written (the body is never read)") {
+  UpRig r;
+  CHECK(r.put("a.jpg", fake_image(5000), false).status == 401);
+  CHECK(r.f->call(upload_raw("a.jpg", fake_image(5000), std::string(64, 'a'))).status == 401);
+  CHECK(r.no_files());
+  CHECK(!fs::exists(r.up));
+  // refused before the body: a huge announced body with no bytes behind it still answers at once
+  const Reply big = r.f->call("POST /api/upload?name=a.jpg HTTP/1.1\r\nHost: max\r\nContent-Length: 100000000\r\n\r\n");
+  CHECK(big.status == 401);
+  CHECK(r.f->call("GET /api/upload HTTP/1.1\r\nHost: max\r\nAuthorization: Bearer " + r.f->token + "\r\n\r\n").status == 405);
+}
+
+TEST_CASE("phone upload: a photo is saved byte for byte; 201 says where") {
+  UpRig r;
+  const std::string jpg = fake_image(300000, 'j', 7), png = fake_image(1000, 'p', 8);
+  Reply a = r.put("IMG_0001.JPG", jpg);
+  REQUIRE(a.status == 201);
+  CHECK(a.header("Cache-Control") == "no-store");
+  CHECK(a.j["saved"] == "IMG_0001.jpg");
+  CHECK(a.j["bytes"] == jpg.size());
+  CHECK(r.put("My Photo.png", png).j["saved"] == "My Photo.png");
+  CHECK(names_in(r.up) == std::vector<std::string>{"IMG_0001.jpg", "My Photo.png"});
+  CHECK(slurp(r.up / "IMG_0001.jpg") == jpg);
+  CHECK(slurp(r.up / "My Photo.png") == png);
+  CHECK(!(GetFileAttributesW((r.up / "IMG_0001.jpg").c_str()) & FILE_ATTRIBUTE_HIDDEN));  // the temp was hidden, the result is not
+  // the extension follows the content; no name at all gets a time stamp
+  CHECK(r.put("evil.exe", fake_image(100, 'g')).j["saved"] == "evil.gif");
+  const Reply anon = r.put("", fake_image(100));
+  REQUIRE(anon.status == 201);
+  CHECK(anon.j["saved"].get<std::string>().rfind("photo-", 0) == 0);
+}
+
+TEST_CASE("phone upload: not a photo is 415 and nothing is kept") {
+  UpRig r;
+  CHECK(r.put("a.jpg", "MZ\x90" + std::string(5000, '\0')).status == 415);
+  CHECK(r.put("a.jpg", "<!DOCTYPE html><html><script>alert(1)</script></html>").status == 415);
+  CHECK(r.put("a.jpg", std::string(5000, 'x')).status == 415);
+  CHECK(r.put("a.jpg", "PK\x03\x04" + std::string(5000, 'x')).j["error"].is_string());
+  CHECK(r.no_files());
+}
+
+TEST_CASE("phone upload: over the cap is 413, exactly at it is fine") {
+  PhoneServerOptions o = loopback_options();
+  o.upload_max_bytes = 4000;
+  UpRig r(o);
+  CHECK(r.put("a.jpg", fake_image(4001)).status == 413);
+  CHECK(r.no_files());
+  CHECK(r.put("a.jpg", fake_image(4000)).status == 201);
+  // announced, never sent: refused from the header alone
+  CHECK(r.f->call("POST /api/upload HTTP/1.1\r\nHost: max\r\nAuthorization: Bearer " + r.f->token + "\r\nContent-Length: 209715201\r\n\r\n").status == 413);
+  CHECK(names_in(r.up).size() == 1);
+}
+
+TEST_CASE("phone upload: Content-Length is required (411); chunked is refused") {
+  UpRig r;
+  const Reply a = r.f->call(upload_raw("a.jpg", fake_image(500), r.f->token, false));
+  CHECK(a.status == 411);
+  CHECK(a.j["error"].is_string());
+  CHECK(r.f->call("POST /api/upload HTTP/1.1\r\nHost: max\r\nAuthorization: Bearer " + r.f->token + "\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").status == 400);
+  CHECK(r.no_files());
+}
+
+TEST_CASE("phone upload: a name that exists gets (2), (3); nothing is ever overwritten") {
+  UpRig r;
+  const std::string one = fake_image(500, 'j', 1), two = fake_image(600, 'j', 2), three = fake_image(700, 'j', 3);
+  CHECK(r.put("a.jpg", one).j["saved"] == "a.jpg");
+  CHECK(r.put("a.jpg", two).j["saved"] == "a (2).jpg");
+  CHECK(r.put("a.jpg", three).j["saved"] == "a (3).jpg");
+  CHECK(slurp(r.up / "a.jpg") == one);
+  CHECK(slurp(r.up / "a (2).jpg") == two);
+  CHECK(slurp(r.up / "a (3).jpg") == three);
+  CHECK(names_in(r.up).size() == 3);
+}
+
+TEST_CASE("phone upload: hostile names stay inside the folder") {
+  UpRig r;
+  struct { const char* in; const char* out; } cases[] = {
+      {"../../x.jpg", "x.jpg"}, {"C:\\z.jpg", "z.jpg"}, {"CON.jpg", "_CON.jpg"}, {"..\\..\\Windows\\y.jpg", "y.jpg"},
+      {"/etc/passwd", "passwd.jpg"}, {"a:b.jpg", "a_b.jpg"}};
+  for (const auto& c : cases) {
+    const Reply a = r.put(c.in, fake_image(200));
+    REQUIRE_MESSAGE(a.status == 201, c.in);
+    CHECK_MESSAGE(a.j["saved"] == c.out, c.in);
+    CHECK_MESSAGE(fs::exists(r.up / c.out), c.in);
+  }
+  const auto all = names_in(r.up);
+  CHECK(all.size() == 6);
+  CHECK(!fs::exists(r.tmp.p / "x.jpg"));
+  CHECK(!fs::exists(r.tmp.p.parent_path() / "x.jpg"));
+  CHECK(!fs::exists(r.up.parent_path() / "y.jpg"));
+}
+
+TEST_CASE("phone upload: a connection that ends early leaves no file and no .part") {
+  UpRig r;
+  {
+    OpenConn c(r.f->server->port(), r.f->pin, upload_raw("a.jpg", fake_image(500000), r.f->token).substr(0, 600 + 40000));  // head + part of the body
+    // let the server start the temp file, then hang up without finishing
+    for (int i = 0; i < 100 && r.no_files(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(!r.no_files());  // the .part exists meanwhile
+    c.close();
+  }
+  bool gone = false;
+  for (int i = 0; i < 150 && !gone; ++i) {
+    gone = r.no_files();
+    if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK(gone);
+  CHECK(r.f->get("/api/status").status == 200);
+  // silence for longer than the idle timeout (3 s here) ends it too
+  OpenConn c2(r.f->server->port(), r.f->pin, upload_raw("a.jpg", fake_image(500000), r.f->token).substr(0, 600 + 1000));
+  const auto t = std::chrono::steady_clock::now();
+  c2.read_all();
+  CHECK(since(t) < 8.0);
+  CHECK(r.no_files());
+}
+
+TEST_CASE("phone upload: two at a time, the third is 429 (and the slots come back)") {
+  UpRig r;
+  auto half = [&](const char* n) { return upload_raw(n, fake_image(300000), r.f->token).substr(0, 600 + 2000); };
+  {
+    OpenConn a(r.f->server->port(), r.f->pin, half("a.jpg"));
+    OpenConn b(r.f->server->port(), r.f->pin, half("b.jpg"));
+    for (int i = 0; i < 100 && names_in(r.up).size() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));  // both are streaming
+    REQUIRE(names_in(r.up).size() == 2);
+    const Reply third = r.put("c.jpg", fake_image(500));
+    CHECK(third.status == 429);
+    CHECK(third.j["error"].is_string());
+  }
+  Reply again;
+  for (int i = 0; i < 100; ++i) {
+    again = r.put("d.jpg", fake_image(500));
+    if (again.status == 201) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  CHECK(again.status == 201);
+  CHECK(names_in(r.up) == std::vector<std::string>{"d.jpg"});
+}
+
+TEST_CASE("phone upload: a nearly full disk is 507; valid uploads do not use the 60/min allowance, bad tokens do") {
+  {
+    PhoneServerOptions o = loopback_options();
+    UpRig r(o);
+    r.f.reset();
+    o.upload_dir = r.up;
+    o.upload_min_free_bytes = ~0ull >> 1;  // more than any disk
+    r.f = std::make_unique<Fixture>(o);
+    CHECK(r.put("a.jpg", fake_image(500)).status == 507);
+    CHECK(r.no_files());
+  }
+  PhoneServerOptions o = loopback_options();
+  o.rate_max = 3;
+  UpRig r(o);
+  for (int i = 0; i < 8; ++i) REQUIRE(r.put("a.jpg", fake_image(200)).status == 201);
+  CHECK(r.f->get("/api/status").status == 200);  // the allowance is untouched
+  CHECK(r.put("a.jpg", fake_image(200), false).status == 401);
+  CHECK(r.put("a.jpg", fake_image(200), false).status == 401);
+  CHECK(r.put("a.jpg", fake_image(200), false).status == 429);  // wrong tokens count (the status call above was the first)
 }

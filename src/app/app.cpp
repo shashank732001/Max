@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "app/commands.hpp"
+#include "ask/phone_upload.hpp"
 #include "brain/speech.hpp"
 #include "core/log.hpp"
 #include "core/scrub.hpp"
@@ -759,7 +760,19 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
           r.ok = false;  // could not read the volume: the model deals with it
         }
       } else {
-        r = opt_.local_tool(in.tool, nlohmann::ordered_json(in.input));
+        nlohmann::ordered_json input(in.input);
+        if (in.kind == IntentKind::OpenUploads) {
+          const std::filesystem::path dir = opt_.uploads_dir ? opt_.uploads_dir() : ask::default_uploads_dir();
+          std::error_code ec;
+          if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+          if (dir.empty() || ec) {
+            log_warn("app", "the uploads folder is not available; the model takes the request");
+            return false;
+          }
+          const auto u8 = dir.u8string();
+          input["target"] = std::string(u8.begin(), u8.end());
+        }
+        r = opt_.local_tool(in.tool, input);
       }
     } catch (const std::exception& e) {
       log_warn("app", "local action failed: {}", e.what());

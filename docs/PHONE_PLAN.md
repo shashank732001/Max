@@ -52,6 +52,25 @@ connect-src 'self'` (no inline script), `X-Content-Type-Options: nosniff`, `X-Fr
 no-referrer`, `Cache-Control: no-store` on `/api`. Limits: headers 8 KB, JSON bodies 8 KB, audio 1 MB, 8 connections,
 60 requests/min per address (bad tokens count), long polls do not count.
 
+## Photo upload
+
+- `POST /api/upload?name=<url-encoded original file name>` (Bearer token like every `/api` route), body = the raw file bytes,
+  `Content-Type` as the phone sends it. 201 `{"saved":"<final name>","bytes":n}`.
+- Saved byte-for-byte (original quality) into `<Pictures>\Max uploads` (`SHGetKnownFolderPath(FOLDERID_Pictures)`, so a
+  OneDrive-redirected Pictures works; folder created on first use). Written to a hidden `.part` file next to it, then renamed
+  with no-overwrite semantics; a name that exists gets ` (2)`, ` (3)`, ... before the extension; a failed or aborted upload
+  leaves nothing behind.
+- Only photos: the first bytes must be JPEG, PNG, HEIC/HEIF/AVIF (`ftyp` brands), GIF, WebP, TIFF/DNG or BMP, otherwise
+  415 and nothing is kept. The extension is normalised to match the detected type when missing or wrong.
+- File name sanitised: base name only, no path separators, no `..`, no control or `<>:"/\|?*` characters, no reserved
+  device names (CON, NUL, COM1, ...), at most 120 characters; empty -> `photo-<UTC timestamp>`.
+- Limits: 200 MB per file (413), refuse with 507 when the disk would keep less than 1 GB free, streamed to disk (never held
+  in memory), idle timeout 20 s, whole request up to 15 min; at most 2 uploads at a time (429). Uploads with a valid token do
+  not count toward the 60/min limit; bad tokens still do.
+- Logged: one INFO line per upload with size and result, never the file name or contents.
+- Voice: "open my uploads folder" (also "open the uploads folder", "open Max uploads", "show my uploads") is a local intent
+  that opens the folder in Explorer (creating it if missing), through the same gate path as the other local intents.
+
 ## Phone page
 
 Dark glass look matching Max's window (accent #4F5FE8 -> #7B4FE0). One screen: chat of instructions and answers, text box +

@@ -10,7 +10,7 @@
 
 namespace max::app {
 
-enum class IntentKind { None, Time, Date, Day, OpenApp, OpenSite, Volume, Mute, Media, ScreenShare };
+enum class IntentKind { None, Time, Date, Day, OpenApp, OpenSite, Volume, Mute, Media, ScreenShare, OpenUploads };
 
 /// A wall-clock reading, split up (injectable for tests).
 struct LocalClock {
@@ -23,7 +23,7 @@ LocalClock local_clock_now();
 struct LocalIntent {
   IntentKind kind = IntentKind::None;
   std::string tool;           // desktop tool to run (without the "mcp__max__" prefix); empty for an answer
-  nlohmann::json input;       // the tool's arguments
+  nlohmann::json input;       // the tool's arguments (OpenUploads: "target" is filled in by the app with the uploads folder)
   std::string spoken;         // a fixed confirmation for actions ("Opened.", "Done.")
   std::string summary;        // what happened, for the conversation note ("opened Calculator")
   bool speak_tool_text = false;  // speak the tool's own sentence instead of `spoken` (screen_share)

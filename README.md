@@ -324,6 +324,21 @@ as if you had said it aloud, answer shown as text and optionally played on the p
 5. **Add to Home Screen** (Share > Add to Home Screen), open it, type the code and a name for the phone. The token stays in the
    phone; the code is dead after that. **Forget paired phones** (settings panel) revokes every phone at once.
 
+**Photo upload.** The page has an upload button that sends photos from the phone to this PC (only paired phones can upload).
+
+- Files are saved byte for byte, with no re-compression, in `Pictures\Max uploads` (the Pictures folder Windows reports, so a
+  OneDrive-redirected one works; created on first use). A name that is already there is never overwritten: the new file becomes
+  `name (2).jpg`, `name (3).jpg`, and so on.
+- Photos only: JPEG, PNG, HEIC/HEIF, AVIF, GIF, WebP, TIFF/DNG and BMP, recognised by their content, not their name (anything
+  else is refused). Up to 200 MB per file, at most 2 uploads at a time, and Max refuses when the disk would keep less than 1 GB
+  free. Uploads are written straight to disk (never held in memory); a stalled upload (20 s without data) or one that takes
+  more than 15 minutes is dropped, and an unfinished file is deleted. Max logs the size and result of each upload, never the name.
+- Original quality: Safari may convert HEIC photos to JPEG when it hands them to a web page, depending on your iOS settings
+  (Settings > Photos > Transfer to Mac or PC); Max saves whatever it receives.
+- Say or type **"open my uploads folder"** (also "open the uploads folder", "open Max uploads", "show my uploads", "open the
+  photos I sent") to open that folder in Explorer. It goes through the same risk gate as the other quick commands, by voice or
+  from the phone.
+
 Security properties:
 
 - Only private (RFC 1918) addresses, and only those in `allow` (default: this PC's /24), are accepted, checked before TLS.
@@ -340,7 +355,7 @@ Security properties:
   two words" challenge) cannot be approved from the phone. A stolen paired phone can approve what you could approve by voice
   (not those): use Forget paired phones.
 - Limits: one phone instruction at a time (a second gets 409, and it cannot overlap a voice turn), 8 KB JSON, 30 s of audio,
-  8 connections, 60 requests/min per address, long polls 25 s. Not reachable from outside the home network by design.
+  8 connections, 60 requests/min per address (authorised uploads and long polls do not count), long polls 25 s. Not reachable from outside the home network by design.
 
 ## Memory and the remembered passphrase
 

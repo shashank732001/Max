@@ -2,15 +2,18 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <format>
 
 #include <nlohmann/json.hpp>
 
 #include "ask/http.hpp"
 #include "ask/phone_assets.hpp"
+#include "ask/phone_upload.hpp"
 #include "core/log.hpp"
 
 namespace max::ask {
@@ -35,12 +38,12 @@ bool wait_readable(SOCKET s, double seconds) {
 }
 
 /// Half-close and drain what the client still sends (so a reply to an early-rejected request is not destroyed by a reset).
-void close_gracefully(SOCKET s) {
+void close_gracefully(SOCKET s, size_t max_drain = 256 * 1024, double max_s = 1.0) {
   shutdown(s, SD_SEND);
   char buf[4096];
   size_t drained = 0;
   const double t0 = now_s();
-  while (drained < 256 * 1024 && now_s() - t0 < 1.0 && wait_readable(s, 0.2)) {
+  while (drained < max_drain && now_s() - t0 < max_s && wait_readable(s, 0.2)) {
     const int n = recv(s, buf, sizeof buf, 0);
     if (n <= 0) break;
     drained += static_cast<size_t>(n);
@@ -51,6 +54,7 @@ void close_gracefully(SOCKET s) {
 const char* status_text(int s) {
   switch (s) {
     case 200: return "OK";
+    case 201: return "Created";
     case 202: return "Accepted";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
@@ -58,11 +62,13 @@ const char* status_text(int s) {
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
+    case 411: return "Length Required";
     case 413: return "Payload Too Large";
     case 415: return "Unsupported Media Type";
     case 422: return "Unprocessable Entity";
     case 429: return "Too Many Requests";
     case 500: return "Internal Server Error";
+    case 507: return "Insufficient Storage";
     default: return "Service Unavailable";
   }
 }
@@ -83,7 +89,7 @@ std::string json_text(const json& j) { return j.dump(-1, ' ', false, json::error
 std::string json_response(int status, const json& j) { return respond(status, "application/json", json_text(j), true); }
 std::string err(int status, std::string_view msg, std::string_view extra = {}) { return respond(status, "application/json", json_text({{"error", std::string(msg)}}), true, extra); }
 
-enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Listen, TurnGet, TurnAudio, Confirm, Cancel };
+enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
 struct Routed {
   Kind kind = Kind::NotFound;
   std::string path;     // without the query
@@ -114,6 +120,7 @@ Routed classify(const HttpHead& h) {
   else if (p == "/api/status") pick(Kind::Status, "GET");
   else if (p == "/api/say") pick(Kind::Say, "POST");
   else if (p == "/api/listen") pick(Kind::Listen, "POST");
+  else if (p == "/api/upload") pick(Kind::Upload, "POST");
   else if (p == "/api/confirm") pick(Kind::Confirm, "POST");
   else if (p == "/api/cancel") pick(Kind::Cancel, "POST");
   else if (p.rfind("/api/turn/", 0) == 0) {
@@ -189,6 +196,154 @@ bool host_origin_ok(const HttpHead& h) {
   if (!ipv4 && !local) return false;
   const auto o = h.headers.find("origin");
   return o == h.headers.end() || lower(o->second) == "https://" + lower(it->second);
+}
+
+// ------------------------------------------------------------------------------------------------ photo upload
+std::string query_value(const std::string& q, std::string_view key) {
+  size_t pos = 0;
+  while (pos < q.size()) {
+    size_t amp = q.find('&', pos);
+    if (amp == std::string::npos) amp = q.size();
+    const std::string_view kv(q.data() + pos, amp - pos);
+    pos = amp + 1;
+    if (kv.size() > key.size() && kv.compare(0, key.size(), key) == 0 && kv[key.size()] == '=') return url_decode(kv.substr(key.size() + 1));
+  }
+  return {};
+}
+
+std::string utc_stamp() {
+  const std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  gmtime_s(&tm, &t);
+  return std::format("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+std::wstring widen(const std::string& u8) {
+  if (u8.empty()) return {};
+  std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0)), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), w.data(), static_cast<int>(w.size()));
+  return w;
+}
+
+/// The hidden temp file; whatever happens it is gone unless keep() was called (after the rename).
+struct PartFile {
+  HANDLE h = INVALID_HANDLE_VALUE;
+  std::filesystem::path path;
+  ~PartFile() {
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!path.empty()) DeleteFileW(path.c_str());
+  }
+  void close() {
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+  }
+  void release() { path.clear(); }
+};
+
+struct UploadSlot {
+  std::atomic<int>& n;
+  bool ok;
+  UploadSlot(std::atomic<int>& c, int max) : n(c), ok(c.fetch_add(1) < max) {}
+  ~UploadSlot() { n.fetch_sub(1); }
+};
+
+/// POST /api/upload, token already checked.  Streams the body to <dir>\.<x>.part, renames it without replacing.  `dropped`: the
+/// connection died mid-body (no reply is possible).  Everything is logged as one line: size and result, never the name.
+std::string do_upload(TlsStream& tls, std::string& buf, const HttpHead& head, const Routed& rt, const PhoneServerOptions& o, std::atomic<int>& slots,
+                      const std::atomic<bool>& stopping, bool& dropped) {
+  const uint64_t total = head.content_length;
+  auto fail = [&](int status, const char* msg, const char* why) {
+    log_info("phone", "upload of {} bytes refused: {}", total, why);
+    return err(status, msg);
+  };
+  if (!head.has_content_length) return fail(411, "Content-Length is required", "no Content-Length");
+  if (total == 0) return fail(400, "the file is empty", "empty");
+  if (total > o.upload_max_bytes) return fail(413, "that file is too large (200 MB at most)", "too large");
+  UploadSlot slot(slots, o.upload_max_concurrent);
+  if (!slot.ok) return fail(429, "two uploads are already running; try again in a moment", "too many at once");
+
+  const double t0 = now_s();
+  const size_t have_in_buf = buf.size() > head.head_size ? buf.size() - head.head_size : 0;
+  std::string first = buf.substr(std::min(head.head_size, buf.size()), std::min<uint64_t>(have_in_buf, total));
+  buf.clear();
+  buf.shrink_to_fit();
+  std::vector<char> chunk(64 * 1024);
+  uint64_t received = first.size();
+  auto read_more = [&](std::string* into) {
+    const double left = o.upload_total_timeout_s - (now_s() - t0);
+    const int n = left > 0 && !stopping ? tls.read(chunk.data(), static_cast<int>(std::min<uint64_t>(chunk.size(), total - received)), std::min(left, o.upload_idle_timeout_s)) : -2;
+    if (n <= 0) return false;
+    received += static_cast<uint64_t>(n);
+    if (into) into->append(chunk.data(), static_cast<size_t>(n));
+    return true;
+  };
+  const uint64_t need = std::min<uint64_t>(total, kSniffBytes);
+  while (first.size() < need) {
+    if (!read_more(&first)) {
+      dropped = true;
+      log_info("phone", "upload of {} bytes aborted", total);
+      return {};
+    }
+  }
+  const ImageType type = sniff_image(std::string_view(first).substr(0, kSniffBytes));
+  if (type == ImageType::None) return fail(415, "that does not look like a photo (JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP)", "not a photo");
+
+  namespace fs = std::filesystem;
+  const fs::path dir = o.upload_dir.empty() ? default_uploads_dir() : o.upload_dir;
+  std::error_code ec;
+  if (dir.empty()) return fail(500, "Max cannot find the Pictures folder.", "no Pictures folder");
+  fs::create_directories(dir, ec);
+  ULARGE_INTEGER avail{};
+  if (ec || !GetDiskFreeSpaceExW(dir.c_str(), &avail, nullptr, nullptr)) return fail(500, "Max cannot use the uploads folder.", "folder unusable");
+  if (avail.QuadPart < o.upload_min_free_bytes || avail.QuadPart - o.upload_min_free_bytes < total) return fail(507, "the PC is almost out of disk space", "disk space");
+
+  PartFile part;
+  static std::atomic<uint32_t> seq{0};
+  for (int i = 0; i < 20 && part.h == INVALID_HANDLE_VALUE; ++i) {
+    LARGE_INTEGER qpc;
+    QueryPerformanceCounter(&qpc);
+    const fs::path p = dir / std::format(".{:x}{:x}.part", static_cast<uint64_t>(qpc.QuadPart), seq.fetch_add(1));
+    part.h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN, nullptr);
+    if (part.h != INVALID_HANDLE_VALUE) part.path = p;
+  }
+  if (part.h == INVALID_HANDLE_VALUE) return fail(500, "Max cannot write to the uploads folder.", "cannot create the temp file");
+  auto write_all = [&](const char* d, size_t n) {
+    while (n > 0) {
+      DWORD w = 0;
+      if (!WriteFile(part.h, d, static_cast<DWORD>(std::min<size_t>(n, 1 << 20)), &w, nullptr) || w == 0) return false;
+      d += w;
+      n -= w;
+    }
+    return true;
+  };
+  bool disk_error = !write_all(first.data(), first.size());
+  first.clear();
+  while (!disk_error && received < total) {
+    const uint64_t before = received;
+    if (!read_more(nullptr)) {
+      dropped = true;
+      log_info("phone", "upload of {} bytes aborted after {} bytes", total, before);
+      return {};
+    }
+    disk_error = !write_all(chunk.data(), static_cast<size_t>(received - before));
+  }
+  if (disk_error || !FlushFileBuffers(part.h)) return fail(507, "Max could not write the file (is the disk full?)", "write failed");
+  part.close();
+
+  const std::string name = safe_upload_name(query_value(rt.query, "name"), type, utc_stamp());
+  for (int n = 1; n < 10000; ++n) {
+    const std::string cand = numbered_name(name, n);
+    const fs::path final_path = dir / widen(cand);
+    if (MoveFileExW(part.path.c_str(), final_path.c_str(), 0)) {  // no MOVEFILE_REPLACE_EXISTING: never overwrites
+      part.release();
+      SetFileAttributesW(final_path.c_str(), FILE_ATTRIBUTE_NORMAL);  // the .part was hidden
+      log_info("phone", "upload of {} bytes saved", total);
+      return json_response(201, {{"saved", cand}, {"bytes", total}});
+    }
+    const DWORD e = GetLastError();
+    if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS) return fail(500, "Max could not save the file.", "rename failed");
+  }
+  return fail(500, "Max could not find a free file name.", "no free name");
 }
 
 std::string str_of(const json& j, const char* k) { return j.contains(k) && j[k].is_string() ? j[k].get<std::string>() : std::string(); }
@@ -493,7 +648,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
       const double t0 = now_s();
       std::string buf;
       HeadResult hr;
-      bool dropped = false;
+      bool dropped = false, big_drain = false;
       char chunk[4096];
       auto read_some = [&]() {
         const double left = opts_.request_timeout_s - (now_s() - t0);
@@ -520,7 +675,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           const bool needs_auth = rt.kind != Kind::Static && rt.kind != Kind::CaCer && rt.kind != Kind::Pair && rt.kind != Kind::NotFound && rt.kind != Kind::BadMethod;
           std::optional<PhoneDevice> dev;
           if (needs_auth) dev = pairing_.verify(bearer_token(head));
-          const bool long_poll = rt.kind == Kind::TurnGet && dev;  // an authorised poll does not count
+          const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload) && dev;  // an authorised poll or upload does not count
           if (!long_poll && !rate_.allow(ip, now_s())) {
             response = err(429, "too many requests from this address");
           } else if (!host_origin_ok(head)) {
@@ -533,6 +688,10 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
             response = err(401, "missing or wrong token");
           } else if (rt.kind == Kind::Pair && !pair_rate_.allow(ip, now_s())) {
             response = err(429, "too many pairing attempts from this address");
+          } else if (rt.kind == Kind::Upload) {
+            // The token is already checked: the body is never held in memory, it goes to disk.
+            response = do_upload(tls, buf, head, rt, opts_, uploads_, stopping_, dropped);
+            big_drain = true;
           } else {
             // ---- body (GET routes take none)
             const bool is_post = head.method == "POST";
@@ -563,7 +722,8 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
       } else {
         tls.write(response);
         tls.shutdown();
-        close_gracefully(s);
+        if (big_drain) close_gracefully(s, 16u << 20, 5.0);  // a refused upload: let the phone finish sending so it can read why
+        else close_gracefully(s);
       }
     }
   } catch (const std::exception&) {

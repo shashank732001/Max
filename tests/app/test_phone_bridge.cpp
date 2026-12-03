@@ -8,6 +8,9 @@
 #include <wincrypt.h>
 
 #include <filesystem>
+#include <format>
+#include <fstream>
+#include <random>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -56,7 +59,7 @@ struct GateRig {
   std::vector<std::string> spoken, chimes;
   std::atomic<int> unanswered{0};
   std::shared_ptr<max::app::GateAuthorizer> gate;
-  explicit GateRig(PhoneRig& p) {
+  explicit GateRig(PhoneRig& p, const char* profile = "strict") {
     GateDeps d;
     d.say = [this](const std::string& t) {
             if (phone && phone->gate_active()) return phone->gate_say(t);
@@ -80,7 +83,7 @@ struct GateRig {
     Json cfg = config_defaults();
     max::gate::PolicyContext ctx = make_policy_context(cfg, "C:\\Users\\nobody\\max", "C:\\Users\\nobody");
     ctx.home = "C:\\Users\\nobody";
-    ctx.profile = "strict";
+    ctx.profile = profile;
     ctx.extra_confirm_tools = {"Glob"};
     gate = std::make_shared<max::app::GateAuthorizer>(ctx, d, 0.2);
     p.r.opt.dialog_lock = &dialog;
@@ -407,8 +410,12 @@ struct Stack {
   std::unique_ptr<PhoneServer> server;
   std::string token, pin;
   std::vector<std::string> synthesized;
+  fs::path up;                                                   // the injected uploads folder (inside `dir`)
+  std::mutex opened_mu;
+  std::vector<std::pair<std::string, std::string>> opened;       // what the fake local tool was asked to run
 
-  Stack() {
+  // `intents`: local intents on and the gate in the default (relaxed) profile, as in a real install; off for the older tests below.
+  explicit Stack(bool intents = false) {
     const std::wstring pid = std::to_wstring(GetCurrentProcessId());
     dir = fs::temp_directory_path() / (L"max_phone_e2e_" + pid);
     fs::create_directories(dir);
@@ -423,7 +430,7 @@ struct Stack {
     cert = PhoneCert::load_or_create(co, err);
     REQUIRE_MESSAGE(cert, err);
     pin = cert->leaf_sha256();
-    g = std::make_unique<GateRig>(p);
+    g = std::make_unique<GateRig>(p, intents ? "relaxed" : "strict");
     p.bo.confirm_timeout_s = 1.2;
     p.bo.synthesize = [this](const std::string& t) -> std::optional<std::vector<uint8_t>> {
       synthesized.push_back(t);
@@ -439,6 +446,20 @@ struct Stack {
       }
       return std::vector<std::string>{"It is noon."};
     };
+    up = dir / "Max uploads";
+    p.r.cfg["app"]["local_intents"] = intents;
+    p.r.opt.uploads_dir = [this] { return up; };
+    p.r.opt.local_tool = [this](const std::string& tool, const nlohmann::ordered_json& input) {  // the real gate, a fake desktop
+      LocalToolResult r;
+      const auto d = g->gate->authorize("mcp__max__" + tool, input);
+      r.allowed = d.allow;
+      r.text = d.message;
+      if (!d.allow) return r;
+      std::lock_guard lk(opened_mu);
+      opened.emplace_back(tool, input.dump());
+      r.ok = true;
+      return r;
+    };
     p.start();
     g->phone = p.bridge.get();
     pairing = std::make_unique<PhonePairing>(dir);
@@ -449,6 +470,8 @@ struct Stack {
     o.loopback_ok = true;
     o.request_timeout_s = 5;
     o.rate_max = 1000;
+    o.upload_dir = up;
+    o.upload_min_free_bytes = 1 << 20;
     server = std::make_unique<PhoneServer>(*p.bridge, *pairing, cert, o);
     REQUIRE_MESSAGE(server->start(err), err);
   }
@@ -467,6 +490,13 @@ struct Stack {
   Reply post(const std::string& path, const std::string& body, const std::string& type = "application/json", bool auth = true) {
     return call("POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1:8780\r\nOrigin: https://127.0.0.1:8780\r\n" + (auth ? "Authorization: Bearer " + token + "\r\n" : "") +
                 "Content-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+  }
+  Reply upload(const std::string& name, const std::string& body, bool auth = true) {
+    std::string enc;
+    for (unsigned char c : name) enc += std::isalnum(c) ? std::string(1, static_cast<char>(c)) : std::format("%{:02X}", c);
+    return call("POST /api/upload?name=" + enc + " HTTP/1.1\r\nHost: 127.0.0.1:8780\r\nOrigin: https://127.0.0.1:8780\r\n" +
+                (auth ? "Authorization: Bearer " + token + "\r\n" : "") + "Content-Type: application/octet-stream\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\n\r\n" + body);
   }
   json poll_until(const std::string& id, const std::string& state, double timeout_s = 8) {
     json v;
@@ -596,4 +626,51 @@ TEST_CASE("phone e2e: a risk-gate question is answered on the phone over the wir
   }
   CHECK(s.p.r.voice->texts().empty());
   CHECK(s.g->spoken.empty());
+}
+
+TEST_CASE("phone e2e: photos upload over TLS, are saved byte for byte, and \"open my uploads folder\" opens that folder through the gate") {
+  e2e::Stack s(true);
+  using namespace e2e;
+  s.token = [&] {
+    const PairResult pr = s.pairing->redeem(s.pairing->new_code(), "e2e phone");
+    REQUIRE(pr.ok);
+    return pr.token;
+  }();
+  std::mt19937 rng(42);
+  auto photo = [&](const std::string& head, size_t n) {
+    std::string b = head;
+    while (b.size() < n) b.push_back(static_cast<char>(rng() & 0xFF));
+    return b;
+  };
+  const std::string jpg = photo("\xFF\xD8\xFF\xE0\x00\x10JFIF", 400000), png = photo("\x89PNG\r\n\x1A\n", 90000);
+  CHECK(s.upload("IMG_1.JPG", jpg, false).status == 401);
+  CHECK(!fs::exists(s.up));
+  Reply r = s.upload("IMG_1.JPG", jpg);
+  REQUIRE(r.status == 201);
+  CHECK(r.j["saved"] == "IMG_1.jpg");
+  CHECK(r.j["bytes"] == jpg.size());
+  r = s.upload("Beach day.png", png);
+  REQUIRE(r.status == 201);
+  CHECK(r.j["saved"] == "Beach day.png");
+  CHECK(s.upload("notes.exe", "MZ" + std::string(2000, 'x')).status == 415);
+  auto slurp = [](const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  CHECK(slurp(s.up / "IMG_1.jpg") == jpg);
+  CHECK(slurp(s.up / "Beach day.png") == png);
+  size_t files = 0;
+  for ([[maybe_unused]] const auto& e : fs::directory_iterator(s.up)) ++files;
+  CHECK(files == 2);
+
+  // the phone asks for the folder: a local intent, the (fake) desktop is asked to open it, the answer comes back
+  const std::string id = s.say("open my uploads folder");
+  const json v = s.poll_until(id, "done");
+  CHECK(v["state"] == "done");
+  CHECK(v["answer"] == "Opened your uploads folder.");
+  CHECK(s.p.r.brain->asked_copy().empty());  // no model call
+  std::lock_guard lk(s.opened_mu);
+  REQUIRE(s.opened.size() == 1);
+  CHECK(s.opened[0].first == "desktop_open_app");
+  CHECK(fs::path(json::parse(s.opened[0].second)["target"].get<std::string>()) == s.up);
 }

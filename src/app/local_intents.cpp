@@ -210,6 +210,11 @@ const std::set<std::string> kNext = {"next song", "next track", "skip this song"
 const std::set<std::string> kPrevious = {"previous song", "previous track", "play the previous song", "play the previous track", "last song",
                                          "last track", "go back a song", "play previous song"};
 
+const std::set<std::string> kUploads = {"open my uploads folder", "open the uploads folder", "open uploads folder", "open my uploads", "open the uploads",
+                                        "open max uploads", "open max uploads folder", "open my upload folder", "open the upload folder",
+                                        "show my uploads", "show my uploads folder", "show the uploads folder", "show me my uploads",
+                                        "open the photos i sent", "open my photos i sent", "show the photos i sent", "show my photos i sent"};
+
 bool any_of_words(const std::vector<std::string>& w, std::initializer_list<const char*> set) {
   for (const auto& x : w)
     for (const char* c : set)
@@ -315,6 +320,12 @@ LocalIntent match_local_intent(std::string_view heard) {
   if (kNext.count(phrase)) return key_intent(IntentKind::Media, "nexttrack", "skipped to the next track");
   if (kPrevious.count(phrase)) return key_intent(IntentKind::Media, "prevtrack", "went back to the previous track");
 
+  if (kUploads.count(phrase)) {
+    // The phone remote's photo uploads (docs/PHONE_PLAN.md): the app puts the folder path in "target".
+    LocalIntent i = open_intent(IntentKind::OpenUploads, {"the uploads folder", ""});
+    i.spoken = "Opened your uploads folder.";
+    return i;
+  }
   if (auto sh = match_screen_share(w)) return sh;
   if (w.size() > 8) return {};
 

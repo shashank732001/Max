@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,7 @@ struct AppOptions {
   /// Runs a desktop tool for a local intent (tool name without the "mcp__max__" prefix) through the risk gate.  Empty = no computer
   /// control: local action intents are then left to the model (the time and date answers need no tool).
   std::function<LocalToolResult(const std::string& tool, const nlohmann::ordered_json& input)> local_tool;
+  std::function<std::filesystem::path()> uploads_dir;  // the phone uploads folder ("open my uploads folder"); default <Pictures>\Max uploads
   std::function<LocalClock()> local_clock;         // default: the system clock
   std::function<void(const std::string&)> status;  // "[idle]" lines; default: stdout; set to a no-op for a GUI
   std::function<void(const std::string&)> notify;  // user-visible notes; default: stdout

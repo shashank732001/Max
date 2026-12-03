@@ -67,8 +67,16 @@
       <label for="text" class="sr-only">Instruction for Max</label>
       <input id="text" class="field" type="text" placeholder="Tell Max something" maxlength="2000"
              enterkeyhint="send">
+      <button id="photo" class="photo" type="button" aria-label="Send photos">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.5-2h4L15.5 6h2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z"
+                fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="12" cy="12.5" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+      </button>
       <button id="send" class="btn primary" type="submit">Send</button>
     </form>
+    <input id="photo-input" type="file" accept="image/*" multiple hidden>
 
     <div class="mic-row">
       <button id="stop" class="btn stop" type="button" hidden>Stop</button>

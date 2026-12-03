@@ -261,6 +261,49 @@ input:focus-visible {
 }
 .composer .btn { min-height: 44px; border-radius: 16px; }
 
+/* ---- Photo upload ---- */
+.photo {
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-edge);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.photo svg { width: 24px; height: 24px; }
+.photo:disabled { opacity: 0.5; cursor: default; }
+.upload { align-self: flex-start; max-width: 88%; padding: 12px 14px; border-radius: 18px; }
+.upload-title { font-size: 15px; overflow-wrap: anywhere; }
+.upload-bar {
+  height: 6px;
+  margin: 10px 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.upload-fill {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--accent-a), var(--accent-b));
+  transition: width 200ms linear;
+}
+.upload-note {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.upload-note:empty { display: none; }
+.upload .btn { font-size: 15px; padding: 0 14px; }
+
 /* ---- Mic ---- */
 .mic-row {
   flex: none;
@@ -316,6 +359,7 @@ input:focus-visible {
     scroll-behavior: auto !important;
   }
   .ring.live { transform: none; }
+  .upload-fill { transition: none; }
 }
 
 @media (min-width: 700px) {

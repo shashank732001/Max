@@ -3,6 +3,10 @@
 // next prompt, the switch in config, and a fall-through to the model whenever there is any doubt.
 #include <doctest/doctest.h>
 
+#include <windows.h>
+
+#include <filesystem>
+
 #include "app/local_intents.hpp"
 #include "fakes.hpp"
 #include "tts/voice.hpp"
@@ -431,4 +435,47 @@ TEST_CASE("local intents (app): a failed screen share is spoken here and never r
   CHECK(r.voice->texts() == std::vector<std::string>{"Connecting to the TV.", "I can't see the TV. It needs to be in Show here."});
   CHECK(r.brain->asked_copy().empty());
   CHECK(calls->list.size() == 1);
+}
+
+TEST_CASE("local intents: \"open my uploads folder\" and its phrasings; near misses are left to the model") {
+  const char* yes[] = {"open my uploads folder", "Open the uploads folder.", "open max uploads", "Show my uploads", "open the photos I sent",
+                       "Max, open my uploads folder please", "please open the uploads folder", "can you open my uploads folder",
+                       "open my uploads folder for me", "open the uploads folder, Max"};
+  for (const char* t : yes) {
+    const LocalIntent in = match_local_intent(t);
+    INFO(t);
+    REQUIRE(in.kind == IntentKind::OpenUploads);
+    CHECK(in.tool == "desktop_open_app");
+    CHECK(in.spoken == "Opened your uploads folder.");
+    CHECK(in.is_action());
+  }
+  const char* no[] = {"upload a photo", "open my downloads folder", "open my documents folder", "open my pictures folder", "show my photos",
+                      "open the uploads folder and delete everything", "how do I upload photos", "uploads folder", "delete my uploads",
+                      "open my uploads folder on the phone", "open the photos", "show me my downloads", "send the photos I uploaded"};
+  for (const char* t : no) {
+    INFO(t);
+    CHECK(match_local_intent(t).kind != IntentKind::OpenUploads);
+  }
+}
+
+TEST_CASE("local intents (app): open my uploads folder creates the folder and opens it through the tool callback, with a short spoken reply") {
+  namespace fs = std::filesystem;
+  Rig r;
+  auto calls = std::make_shared<Calls>();
+  use_intents(r, calls);
+  const fs::path dir = fs::temp_directory_path() / ("max_uploads_intent_" + std::to_string(GetCurrentProcessId())) / "Max uploads";
+  std::error_code ec;
+  fs::remove_all(dir.parent_path(), ec);
+  r.opt.uploads_dir = [dir] { return dir; };
+  r.ears->wakes = {"open my uploads folder"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  REQUIRE(calls->list.size() == 1);
+  CHECK(calls->list[0].first == "desktop_open_app");
+  const auto j = nlohmann::json::parse(calls->list[0].second);
+  CHECK(fs::path(j["target"].get<std::string>()) == dir);
+  CHECK(fs::is_directory(dir));
+  CHECK(r.voice->texts() == std::vector<std::string>{"Opened your uploads folder."});
+  CHECK(r.brain->asked_copy().empty());
+  fs::remove_all(dir.parent_path(), ec);
 }

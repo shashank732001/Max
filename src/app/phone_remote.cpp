@@ -25,6 +25,7 @@ std::unique_ptr<PhoneRemote> PhoneRemote::start(const Json& cfg, MaxApp& app, co
     so.voice_on_phone = pc.voice_on_phone && static_cast<bool>(hooks.synthesize);
     ask::PhoneCertOptions co;
     co.dir = data_dir;
+    co.tailscale = pc.tailscale;
     std::unique_ptr<PhoneRemote> r(new PhoneRemote());
     r->cert_ = ask::PhoneCert::load_or_create(co, error);
     if (!r->cert_) {

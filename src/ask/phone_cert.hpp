@@ -25,6 +25,10 @@ struct PhoneCertOptions {
   // Tests only: override what is read from this PC.
   std::optional<std::vector<uint32_t>> ips;  // default: local_private_ipv4s()
   std::wstring host;                         // default: the computer name
+  // [phone] tailscale = true: this PC's Tailscale IPv4 (100.64.0.0/10, from the adapters unless `ips` is given) and its MagicDNS name
+  // also go into the SAN, and the pairing URLs list the Tailscale address first.
+  bool tailscale = false;
+  std::optional<std::wstring> magic_dns;     // tests: the MagicDNS name ("" = none); default: read from tailscale.exe (2 s limit) when an address is present
 };
 
 class PhoneCert {
@@ -49,7 +53,8 @@ class PhoneCert {
   /// What the leaf's SAN holds (host order IPv4 addresses, and "<computer>.local" lower case).
   const std::vector<uint32_t>& ips() const { return ips_; }
   const std::string& dns_name() const { return dns_; }
-  /// "https://<ip>:<port>/" for each address (then https://<computer>.local:<port>/) for the pairing screen.
+  /// "https://<ip>:<port>/" for each address (then https://<computer>.local:<port>/) for the pairing screen.  With Tailscale on, the
+  /// Tailscale address(es) and MagicDNS name come first, labelled "(works away from home, Tailscale)".
   std::vector<std::string> urls(uint16_t port) const;
 
  private:
@@ -59,6 +64,8 @@ class PhoneCert {
   std::vector<uint8_t> ca_der_;
   std::string ca_sha_, leaf_sha_, dns_;
   std::vector<uint32_t> ips_;
+  std::vector<std::string> ts_dns_;  // SAN names ending in .ts.net
+  bool tailscale_ = false;
 };
 
 /// The SAN of a certificate (PCCERT_CONTEXT): IPv4 addresses and DNS names.  False when it has none / cannot be decoded.

@@ -549,6 +549,14 @@ TEST_CASE("phone server: options from [phone]") {
   c.allow = {"8.8.8.0/24"};
   REQUIRE(make_phone_options(c, o, err, &invalid));
   CHECK(!lan_peer_allowed(*parse_ipv4("8.8.8.8"), o.allow));
+  CHECK(!o.tailscale);
+  cfg["phone"] = {{"tailscale", true}};
+  c = PhoneConfig::from_config(cfg);
+  CHECK(c.tailscale);
+  REQUIRE(make_phone_options(c, o, err));
+  CHECK(o.tailscale);
+  c.tailscale = false;
+  c.allow = {"8.8.8.0/24"};
   // set but nothing valid: off, no fallback to the /24
   c.allow = {"garbage", "1.2.3"};
   CHECK(!make_phone_options(c, o, err, &invalid));
@@ -601,6 +609,23 @@ TEST_CASE("phone server: an unexpected Host or a foreign Origin is refused (DNS 
   CHECK(with("192.168.1.7:8780", "null").status == 403);
   CHECK(with("192.168.1.7:8780", "http://192.168.1.7:8780").status == 403);
   CHECK(f.get("/api/status").header("Access-Control-Allow-Origin").empty());  // no CORS, ever
+}
+
+TEST_CASE("phone server: a .ts.net Host is accepted only with [phone] tailscale") {
+  auto status = [](Fixture& f, const std::string& host, const std::string& origin = {}) {
+    std::string r = "GET /api/status HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + f.token + "\r\n";
+    if (!origin.empty()) r += "Origin: " + origin + "\r\n";
+    return f.call(r + "\r\n").status;
+  };
+  Fixture off;
+  CHECK(status(off, "pc.tailnet-1.ts.net:8780") == 403);
+  PhoneServerOptions o = loopback_options();
+  o.tailscale = true;
+  Fixture on(o);
+  CHECK(status(on, "pc.tailnet-1.ts.net:8780") == 200);
+  CHECK(status(on, "pc.tailnet-1.ts.net:8780", "https://pc.tailnet-1.ts.net:8780") == 200);
+  CHECK(status(on, "pc.tailnet-1.ts.net:8780", "https://evil.example.com") == 403);
+  for (const char* h : {"ts.net", "evil.com", "pc.ts.net.evil.com", "pc.tsxnet", "pc.ts.network"}) CHECK_MESSAGE(status(on, h) == 403, h);
 }
 
 // ---------------------------------------------------------------------------------------------------- photo upload

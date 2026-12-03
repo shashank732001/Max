@@ -6,6 +6,7 @@
 #include <wincrypt.h>
 #include <ncrypt.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include "ask/lan.hpp"
@@ -171,6 +172,45 @@ TEST_CASE("phone cert: reused when nothing changed, leaf re-issued (CA kept) whe
   auto d = PhoneCert::load_or_create(f.o, err);
   REQUIRE_MESSAGE(d, err);
   CHECK(d->leaf_sha256() == leaf2);
+}
+
+TEST_CASE("phone cert: the Tailscale address and MagicDNS name go into the SAN; the leaf is re-issued when they appear; URLs list them first") {
+  CertFixture f;
+  std::string err;
+  const uint32_t ts = 0x64640102u;  // 100.100.1.2
+  f.o.magic_dns = L"";
+  auto a = PhoneCert::load_or_create(f.o, err);  // before Tailscale existed
+  REQUIRE_MESSAGE(a, err);
+  const std::string ca_fp = a->ca_sha256(), leaf_fp = a->leaf_sha256();
+  a.reset();
+
+  f.o.tailscale = true;
+  f.o.ips = std::vector<uint32_t>{0xC0A80107u, ts};
+  f.o.magic_dns = L"MaxTest.tail-1.ts.net";
+  auto b = PhoneCert::load_or_create(f.o, err);
+  REQUIRE_MESSAGE(b, err);
+  CHECK(b->ca_sha256() == ca_fp);
+  CHECK(b->leaf_sha256() != leaf_fp);
+  CHECK(std::count(b->ips().begin(), b->ips().end(), ts) == 1);
+  std::vector<uint32_t> ips;
+  std::vector<std::wstring> dns;
+  REQUIRE(cert_san(static_cast<PCCERT_CONTEXT>(b->leaf_context()), ips, dns));
+  CHECK(std::find(ips.begin(), ips.end(), ts) != ips.end());
+  CHECK(std::find(dns.begin(), dns.end(), L"maxtest.tail-1.ts.net") != dns.end());
+  CHECK(b->urls(8780) == std::vector<std::string>{"https://100.100.1.2:8780/  (works away from home, Tailscale)",
+                                                  "https://maxtest.tail-1.ts.net:8780/  (works away from home, Tailscale)", "https://192.168.1.7:8780/",
+                                                  "https://maxtest.local:8780/"});
+  const std::string leaf2 = b->leaf_sha256();
+  b.reset();
+  auto c = PhoneCert::load_or_create(f.o, err);  // unchanged: reused
+  REQUIRE_MESSAGE(c, err);
+  CHECK(c->leaf_sha256() == leaf2);
+  c.reset();
+
+  f.o.tailscale = false;  // flag off: the plain list, no Tailscale entries
+  auto d = PhoneCert::load_or_create(f.o, err);
+  REQUIRE_MESSAGE(d, err);
+  CHECK(d->urls(8780) == std::vector<std::string>{"https://100.100.1.2:8780/", "https://192.168.1.7:8780/", "https://maxtest.local:8780/"});
 }
 
 TEST_CASE("phone cert: destroy removes certificates, keys and thumb files") {

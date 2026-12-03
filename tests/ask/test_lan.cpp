@@ -48,6 +48,23 @@ TEST_CASE("lan: only RFC 1918 addresses are private") {
     CHECK_MESSAGE(!is_private_ipv4(ip(n)), n);
 }
 
+TEST_CASE("lan: 100.64.0.0/10 (Tailscale) is let in only with the flag, and nothing else public is") {
+  const std::vector<Cidr> allow = {*parse_cidr("192.168.1.0/24")};
+  for (const char* p : {"100.64.0.0", "100.100.1.2", "100.127.255.255"}) {
+    CHECK_MESSAGE(is_tailscale_ipv4(ip(p)), p);
+    CHECK_MESSAGE(!lan_peer_allowed(ip(p), allow), p);
+    CHECK_MESSAGE(lan_peer_allowed(ip(p), allow, false, true), p);
+    CHECK_MESSAGE(lan_peer_allowed(ip(p), {}, false, true), p);  // in addition to the allowlist, not through it
+  }
+  for (const char* p : {"100.63.255.255", "100.128.0.1", "8.8.8.8", "169.254.1.1", "127.0.0.1"}) {
+    CHECK_MESSAGE(!is_tailscale_ipv4(ip(p)), p);
+    CHECK_MESSAGE(!lan_peer_allowed(ip(p), allow, false, true), p);
+    CHECK_MESSAGE(!lan_peer_allowed(ip(p), {*parse_cidr("0.0.0.0/0")}, false, true), p);
+  }
+  CHECK(lan_peer_allowed(ip("192.168.1.9"), allow, false, true));   // the normal rule still works
+  CHECK(!lan_peer_allowed(ip("192.168.2.9"), allow, false, true));  // and still limits
+}
+
 TEST_CASE("lan: a peer needs a private address AND an allowlist entry") {
   const std::vector<Cidr> allow = {*parse_cidr("192.168.1.0/24"), *parse_cidr("10.1.2.3")};
   CHECK(lan_peer_allowed(ip("192.168.1.50"), allow));

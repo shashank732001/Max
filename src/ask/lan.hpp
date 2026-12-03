@@ -27,16 +27,22 @@ std::string format_cidr(const Cidr& c);
 /// RFC 1918 only: 10/8, 172.16/12, 192.168/16.  (Loopback, link-local, CGNAT and public addresses are not private here.)
 bool is_private_ipv4(uint32_t ip);
 bool is_loopback_ipv4(uint32_t ip);
+/// 100.64.0.0/10 (CGNAT, which Tailscale uses for its addresses).  Not private in the RFC 1918 sense.
+bool is_tailscale_ipv4(uint32_t ip);
 
 /// May `peer` connect?  Always requires a private address (RFC 1918) and a match in `allow`.  `loopback_ok` (tests only)
-/// additionally lets 127.0.0.0/8 through when it is listed.
-bool lan_peer_allowed(uint32_t peer, const std::vector<Cidr>& allow, bool loopback_ok = false);
+/// additionally lets 127.0.0.0/8 through when it is listed.  `tailscale_ok` (the [phone] tailscale flag) lets 100.64.0.0/10 in as well
+/// (and nothing else beyond the rule above).
+bool lan_peer_allowed(uint32_t peer, const std::vector<Cidr>& allow, bool loopback_ok = false, bool tailscale_ok = false);
 
 /// The same /24 as each given address.
 std::vector<Cidr> same_subnet24(const std::vector<uint32_t>& ips);
 
 /// Private IPv4 addresses of the active Wi-Fi / Ethernet adapters (up, with a default gateway).  Empty when offline.
 std::vector<uint32_t> local_private_ipv4s();
+
+/// This PC's addresses in 100.64.0.0/10 on adapters that are up (Tailscale's).  Empty when Tailscale is not connected.
+std::vector<uint32_t> local_tailscale_ipv4s();
 
 /// Parsed [ask] lan_allow: valid entries and the strings that could not be parsed.
 struct LanAllow {

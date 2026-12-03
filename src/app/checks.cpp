@@ -367,6 +367,12 @@ std::vector<CheckRow> run_checks(const Json& cfg, const std::optional<fs::path>&
                                        pc.port, ask::describe_lan_allow(ask::parse_lan_allow(pc.allow), ask::local_private_ipv4s()), devices,
                                        fp.empty() ? std::string("not created yet (made when Max starts)") : fp.substr(0, 16) + "...",
                                        pc.speak_on_pc ? "yes" : "no", pc.voice_on_phone ? "yes" : "no");
+        if (!pc.tailscale) {
+          text += "; tailscale off";
+        } else {
+          const auto ts = ask::local_tailscale_ipv4s();
+          text += ts.empty() ? std::string("; tailscale on, not connected") : "; tailscale on (" + ask::format_ipv4(ts.front()) + ")";
+        }
         for (const auto& bad : invalid) text += std::format("; ignoring invalid allow entry \"{}\"", bad);
         rows.push_back({"phone remote", true, text});
       }

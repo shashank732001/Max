@@ -249,6 +249,7 @@ lan_allow = []                     # IPv4 addresses / CIDRs allowed to connect, 
 enabled = false                    # true = HTTPS on the LAN (0.0.0.0:port), paired phones only; allow the port in Windows Firewall yourself
 port = 8780
 allow = []                         # IPv4 addresses / CIDRs allowed to connect; empty = the same /24 as this PC. Private (RFC 1918) addresses only
+tailscale = false                  # true = also accept peers from 100.64.0.0/10 (Tailscale) and add this PC's Tailscale address to the certificate; README "Away from home"
 speak_on_pc = false                # true = also speak a phone answer on this PC
 voice_on_phone = true              # make the answer audio for the phone (it can still mute it)
 confirm_timeout_s = 60             # how long a risk-gate question waits for Yes / No on the phone (5-600); no answer = No

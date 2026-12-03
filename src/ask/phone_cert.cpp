@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -328,7 +329,7 @@ PCCERT_CONTEXT make_ca(HCERTSTORE store, const PhoneCertOptions& o, const std::w
 }
 
 PCCERT_CONTEXT make_leaf(HCERTSTORE store, const PhoneCertOptions& o, PCCERT_CONTEXT ca, const std::wstring& host, const std::vector<uint32_t>& ips,
-                         std::string& error) {
+                         const std::wstring& extra_dns, std::string& error) {
   Key signer;
   if (!open_key(signer, o.ca_key_name)) {
     error = "cannot open the CA key";
@@ -366,6 +367,12 @@ PCCERT_CONTEXT make_leaf(HCERTSTORE store, const PhoneCertOptions& o, PCCERT_CON
   d.dwAltNameChoice = CERT_ALT_NAME_DNS_NAME;
   d.pwszDNSName = const_cast<LPWSTR>(dns.c_str());
   ents.push_back(d);
+  CERT_ALT_NAME_ENTRY d2{};
+  if (!extra_dns.empty()) {
+    d2.dwAltNameChoice = CERT_ALT_NAME_DNS_NAME;
+    d2.pwszDNSName = const_cast<LPWSTR>(extra_dns.c_str());
+    ents.push_back(d2);
+  }
   CERT_ALT_NAME_INFO san{static_cast<DWORD>(ents.size()), ents.data()};
   ExtList ex;
   if (!ex.add(szOID_BASIC_CONSTRAINTS2, true, X509_BASIC_CONSTRAINTS2, &bc) || !ex.add(szOID_KEY_USAGE, true, X509_KEY_USAGE, &ku) ||
@@ -391,7 +398,7 @@ PCCERT_CONTEXT make_leaf(HCERTSTORE store, const PhoneCertOptions& o, PCCERT_CON
   return is.stored;
 }
 
-bool leaf_ok(PCCERT_CONTEXT leaf, PCCERT_CONTEXT ca, const std::vector<uint32_t>& want_ips, const std::wstring& want_dns) {
+bool leaf_ok(PCCERT_CONTEXT leaf, PCCERT_CONTEXT ca, const std::vector<uint32_t>& want_ips, const std::vector<std::wstring>& want_dns) {
   if (!valid_for_days(leaf, 30) || !key_opens(leaf)) return false;
   if (!CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT, const_cast<CERT_CONTEXT*>(leaf),
                                          CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, const_cast<CERT_CONTEXT*>(ca), 0, nullptr))
@@ -401,7 +408,74 @@ bool leaf_ok(PCCERT_CONTEXT leaf, PCCERT_CONTEXT ca, const std::vector<uint32_t>
   if (!cert_san(leaf, have, dns)) return false;
   for (uint32_t ip : want_ips)
     if (std::find(have.begin(), have.end(), ip) == have.end()) return false;
-  return std::find(dns.begin(), dns.end(), want_dns) != dns.end();
+  for (const auto& w : want_dns)
+    if (std::find(dns.begin(), dns.end(), w) == dns.end()) return false;
+  return true;
+}
+
+/// This PC's MagicDNS name from `tailscale status --json` (Self.DNSName), lower case without the trailing dot.  Empty when the CLI is
+/// missing, slow (2 s) or says nothing useful.  Never required.
+std::wstring read_magic_dns() {
+  const wchar_t* exe = L"C:\\Program Files\\Tailscale\\tailscale.exe";
+  if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return {};
+  SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+  HANDLE rd = nullptr, wr = nullptr;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = wr;
+  si.hStdError = nul;
+  si.hStdInput = nul;
+  std::wstring cmd = std::wstring(L"\"") + exe + L"\" status --json";
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(wr);
+  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+  std::string out;
+  if (ok) {
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    for (;;) {
+      DWORD avail = 0;
+      if (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+        char buf[4096];
+        DWORD n = 0;
+        if (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) out.append(buf, n);
+        if (out.size() > (1u << 20)) break;
+        continue;
+      }
+      if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {  // exited: take what is left
+        DWORD n = 0;
+        char buf[4096];
+        while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail && ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) out.append(buf, n);
+        break;
+      }
+      if (GetTickCount64() > deadline) {
+        TerminateProcess(pi.hProcess, 1);  // our own short-lived child
+        out.clear();
+        break;
+      }
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  CloseHandle(rd);
+  // shortcut: no JSON library here; find "DNSName" after "Self" by hand.  Upgrade if the CLI output ever changes shape.
+  const size_t self = out.find("\"Self\"");
+  const size_t key = self == std::string::npos ? self : out.find("\"DNSName\"", self);
+  if (key == std::string::npos) return {};
+  const size_t q1 = out.find('"', out.find(':', key) + 1);
+  const size_t q2 = q1 == std::string::npos ? q1 : out.find('"', q1 + 1);
+  if (q2 == std::string::npos) return {};
+  std::string name = out.substr(q1 + 1, q2 - q1 - 1);
+  while (!name.empty() && name.back() == '.') name.pop_back();
+  if (name.size() < 8 || name.compare(name.size() - 7, 7, ".ts.net") != 0) return {};
+  for (char c : name)
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return {};
+  for (auto& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return std::wstring(name.begin(), name.end());
 }
 
 void remove_cert(HCERTSTORE store, const std::filesystem::path& thumb_file, const std::wstring& friendly) {
@@ -440,7 +514,14 @@ PhoneCert::~PhoneCert() {
 
 std::vector<std::string> PhoneCert::urls(uint16_t port) const {
   std::vector<std::string> out;
-  for (uint32_t ip : ips_) out.push_back(std::format("https://{}:{}/", format_ipv4(ip), port));
+  const char* label = "  (works away from home, Tailscale)";
+  if (tailscale_) {
+    for (uint32_t ip : ips_)
+      if (is_tailscale_ipv4(ip)) out.push_back(std::format("https://{}:{}/{}", format_ipv4(ip), port, label));
+    for (const auto& n : ts_dns_) out.push_back(std::format("https://{}:{}/{}", n, port, label));
+  }
+  for (uint32_t ip : ips_)
+    if (!(tailscale_ && is_tailscale_ipv4(ip))) out.push_back(std::format("https://{}:{}/", format_ipv4(ip), port));
   out.push_back(std::format("https://{}:{}/", dns_, port));
   return out;
 }
@@ -457,10 +538,18 @@ std::shared_ptr<PhoneCert> PhoneCert::load_or_create(const PhoneCertOptions& o, 
   } closer{store};
 
   std::vector<uint32_t> ips = o.ips ? *o.ips : local_private_ipv4s();
+  if (o.tailscale && !o.ips) {
+    const auto ts = local_tailscale_ipv4s();
+    ips.insert(ips.end(), ts.begin(), ts.end());
+  }
   std::sort(ips.begin(), ips.end());
   ips.erase(std::unique(ips.begin(), ips.end()), ips.end());
   const std::wstring host = o.host.empty() ? computer_name() : o.host;
   const std::wstring dns = lower(host) + L".local";
+  std::wstring magic;  // only asked for when a Tailscale address is present (the CLI is slow to start)
+  if (o.tailscale && std::any_of(ips.begin(), ips.end(), is_tailscale_ipv4)) magic = o.magic_dns ? lower(*o.magic_dns) : read_magic_dns();
+  std::vector<std::wstring> want_dns{dns};
+  if (!magic.empty()) want_dns.push_back(magic);
   const auto ca_thumb = o.dir / o.ca_thumb_file, leaf_thumb = o.dir / o.leaf_thumb_file;
 
   PCCERT_CONTEXT ca = find_cert(store, ca_thumb, o.ca_friendly);
@@ -476,12 +565,12 @@ std::shared_ptr<PhoneCert> PhoneCert::load_or_create(const PhoneCertOptions& o, 
     if (!ca) return nullptr;
   }
   PCCERT_CONTEXT leaf = find_cert(store, leaf_thumb, o.leaf_friendly);
-  if (leaf && !leaf_ok(leaf, ca, ips, dns)) {
+  if (leaf && !leaf_ok(leaf, ca, ips, want_dns)) {
     CertDeleteCertificateFromStore(leaf);  // frees it
     leaf = nullptr;
   }
   if (!leaf) {
-    leaf = make_leaf(store, o, ca, host, ips, error);
+    leaf = make_leaf(store, o, ca, host, ips, magic, error);
     if (!leaf) {
       CertFreeCertificateContext(ca);
       return nullptr;
@@ -495,6 +584,9 @@ std::shared_ptr<PhoneCert> PhoneCert::load_or_create(const PhoneCertOptions& o, 
   out->leaf_sha_ = sha256_hex(leaf->pbCertEncoded, leaf->cbCertEncoded);
   std::vector<std::wstring> names;
   cert_san(leaf, out->ips_, names);
+  out->tailscale_ = o.tailscale;
+  for (const auto& n : names)
+    if (n.size() > 7 && n.compare(n.size() - 7, 7, L".ts.net") == 0) out->ts_dns_.push_back(narrow(n));
   out->dns_ = narrow(dns);
   auto thumb = [](PCCERT_CONTEXT c) {
     BYTE th[20];

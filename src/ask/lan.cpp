@@ -65,7 +65,10 @@ bool is_private_ipv4(uint32_t ip) {
 
 bool is_loopback_ipv4(uint32_t ip) { return (ip >> 24) == 127; }
 
-bool lan_peer_allowed(uint32_t peer, const std::vector<Cidr>& allow, bool loopback_ok) {
+bool is_tailscale_ipv4(uint32_t ip) { return (ip >> 22) == ((100u << 2) | 1u); }  // 100.64.0.0/10
+
+bool lan_peer_allowed(uint32_t peer, const std::vector<Cidr>& allow, bool loopback_ok, bool tailscale_ok) {
+  if (tailscale_ok && is_tailscale_ipv4(peer)) return true;
   if (!is_private_ipv4(peer) && !(loopback_ok && is_loopback_ipv4(peer))) return false;
   return std::any_of(allow.begin(), allow.end(), [&](const Cidr& c) { return c.contains(peer); });
 }
@@ -79,7 +82,10 @@ std::vector<Cidr> same_subnet24(const std::vector<uint32_t>& ips) {
   return out;
 }
 
-std::vector<uint32_t> local_private_ipv4s() {
+namespace {
+/// IPv4 unicast addresses of the adapters that are up and pass `adapter_ok`, filtered by `ip_ok`.
+template <class A, class I>
+std::vector<uint32_t> adapter_ipv4s(A adapter_ok, I ip_ok) {
   std::vector<uint32_t> out;
   ULONG size = 16 * 1024;
   std::vector<char> buf;
@@ -91,15 +97,29 @@ std::vector<uint32_t> local_private_ipv4s() {
   }
   if (rc != NO_ERROR) return out;
   for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); a; a = a->Next) {
-    if (a->OperStatus != IfOperStatusUp || (a->IfType != IF_TYPE_IEEE80211 && a->IfType != IF_TYPE_ETHERNET_CSMACD)) continue;
-    if (!a->FirstGatewayAddress) continue;  // not the connection to the network (skips virtual switches without a router)
+    if (a->OperStatus != IfOperStatusUp || !adapter_ok(*a)) continue;
     for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
       if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
       const uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr.s_addr);
-      if (is_private_ipv4(ip) && std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
+      if (ip_ok(ip) && std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
     }
   }
   return out;
+}
+}  // namespace
+
+std::vector<uint32_t> local_private_ipv4s() {
+  return adapter_ipv4s(
+      [](const IP_ADAPTER_ADDRESSES& a) {
+        // up Wi-Fi / Ethernet with a default gateway (skips virtual switches without a router)
+        return (a.IfType == IF_TYPE_IEEE80211 || a.IfType == IF_TYPE_ETHERNET_CSMACD) && a.FirstGatewayAddress;
+      },
+      is_private_ipv4);
+}
+
+// shortcut: any up adapter's address in 100.64/10 counts (the Tailscale adapter is the usual one); no name check.
+std::vector<uint32_t> local_tailscale_ipv4s() {
+  return adapter_ipv4s([](const IP_ADAPTER_ADDRESSES&) { return true; }, is_tailscale_ipv4);
 }
 
 LanAllow parse_lan_allow(const std::vector<std::string>& raw) {

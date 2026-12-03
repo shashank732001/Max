@@ -180,7 +180,7 @@ json parse_object(const std::string& body) {
 
 /// DNS-rebinding / CSRF guard: Host must name this PC the way a phone would (IPv4 literal, localhost, "name" or "name.local", never a
 /// public domain an attacker's page could re-point here), and an Origin header, when sent, must be this very origin.
-bool host_origin_ok(const HttpHead& h) {
+bool host_origin_ok(const HttpHead& h, bool tailscale) {
   const auto it = h.headers.find("host");
   if (it == h.headers.end()) return false;
   std::string host = lower(it->second);
@@ -193,7 +193,8 @@ bool host_origin_ok(const HttpHead& h) {
   if (host.empty() || !std::all_of(host.begin(), host.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-'; })) return false;
   const bool ipv4 = std::all_of(host.begin(), host.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; }) && std::count(host.begin(), host.end(), '.') == 3;
   const bool local = host.find('.') == std::string::npos || (host.size() > 6 && host.compare(host.size() - 6, 6, ".local") == 0);
-  if (!ipv4 && !local) return false;
+  const bool ts_name = tailscale && host.size() > 7 && host.compare(host.size() - 7, 7, ".ts.net") == 0;
+  if (!ipv4 && !local && !ts_name) return false;
   const auto o = h.headers.find("origin");
   return o == h.headers.end() || lower(o->second) == "https://" + lower(it->second);
 }
@@ -478,6 +479,7 @@ PhoneConfig PhoneConfig::from_config(const Json& cfg) {
   const Json s = section(cfg, "phone");
   if (s.contains("enabled") && s["enabled"].is_boolean()) c.enabled = s["enabled"].get<bool>();
   if (s.contains("port") && s["port"].is_number_integer()) c.port = s["port"].get<int>();
+  if (s.contains("tailscale") && s["tailscale"].is_boolean()) c.tailscale = s["tailscale"].get<bool>();
   if (s.contains("speak_on_pc") && s["speak_on_pc"].is_boolean()) c.speak_on_pc = s["speak_on_pc"].get<bool>();
   if (s.contains("voice_on_phone") && s["voice_on_phone"].is_boolean()) c.voice_on_phone = s["voice_on_phone"].get<bool>();
   if (s.contains("confirm_timeout_s") && s["confirm_timeout_s"].is_number()) c.confirm_timeout_s = std::clamp(s["confirm_timeout_s"].get<double>(), 5.0, 600.0);
@@ -507,6 +509,7 @@ bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::stri
   out.port = static_cast<uint16_t>(c.port);
   out.allow = a.entries;
   out.voice_on_phone = c.voice_on_phone;
+  out.tailscale = c.tailscale;
   return true;
 }
 
@@ -585,7 +588,7 @@ void PhoneServer::stop() {
 }
 
 bool PhoneServer::peer_allowed(uint32_t ip) {
-  if (!opts_.allow.empty()) return lan_peer_allowed(ip, opts_.allow, opts_.loopback_ok);
+  if (!opts_.allow.empty()) return lan_peer_allowed(ip, opts_.allow, opts_.loopback_ok, opts_.tailscale);
   std::vector<Cidr> list;
   {
     std::lock_guard lk(mu_);
@@ -595,7 +598,7 @@ bool PhoneServer::peer_allowed(uint32_t ip) {
     }
     list = default_allow_;
   }
-  return lan_peer_allowed(ip, list, opts_.loopback_ok);
+  return lan_peer_allowed(ip, list, opts_.loopback_ok, opts_.tailscale);
 }
 
 void PhoneServer::accept_loop() {
@@ -680,7 +683,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload) && dev;  // an authorised poll or upload does not count
           if (!long_poll && !rate_.allow(ip, now_s())) {
             response = err(429, "too many requests from this address");
-          } else if (!host_origin_ok(head)) {
+          } else if (!host_origin_ok(head, opts_.tailscale)) {
             response = err(403, "unexpected Host or Origin");
           } else if (rt.kind == Kind::NotFound) {
             response = err(404, "not found");

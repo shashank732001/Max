@@ -95,6 +95,24 @@ answer audio; fall back to `speechSynthesis` when the server has none), confirm 
 First run: pairing screen (code + device name), token kept in `localStorage`. `apple-mobile-web-app-capable`, icons, safe
 areas, no service worker. Plain HTML/CSS/JS, no build step, no CDN.
 
+## Away from home
+
+Decision: Tailscale (a private WireGuard network between the PC and the iPhone), not a public endpoint: Max is never exposed to
+the internet, no router ports, no public DNS. The owner installs Tailscale on both devices and runs the firewall rule; Max installs
+and changes nothing.
+
+- `[phone] tailscale` (code default false, not in `config_defaults()`). On: peers from 100.64.0.0/10 are allowed in addition to
+  the normal allowlist (`lan_peer_allowed(..., tailscale_ok)`); the RFC 1918 rule for all other peers and the refusal of public
+  addresses are unchanged. Host may also end in `.ts.net`.
+- The leaf SAN also holds this PC's Tailscale IPv4 (`local_tailscale_ipv4s()`: an up adapter's address in 100.64/10) and, when
+  `C:\Program Files\Tailscale\tailscale.exe status --json` answers within 2 s, its MagicDNS name (optional, never required). The
+  "re-issue the leaf when the SAN lacks a wanted name" check includes both. Addresses are read in `load_or_create`, i.e. at Max
+  start: a Tailscale address that appears while Max runs is picked up at the next start (the peer allowlist itself is re-read
+  every 30 s, but the certificate is not re-made under a running server). The CA is kept, so the phone needs no new profile.
+- `PhoneCert::urls` lists the Tailscale address (and MagicDNS name) first, labelled "works away from home".
+- Another address is another web origin: the phone pairs once more and gets its own token and home-screen icon.
+- `--check` phone row: "tailscale on (100.x.y.z)", "tailscale on, not connected" or "tailscale off".
+
 ## Work split (parallel)
 
 1. Server/API + certificate + pairing store: `src/ask/phone_server.*`, `phone_pair.*`, `phone_cert.*` (may extend `tls.*`),

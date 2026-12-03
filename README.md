@@ -343,23 +343,56 @@ as if you had said it aloud, answer shown as text and optionally played on the p
   photos I sent") to open that folder in Explorer. It goes through the same risk gate as the other quick commands, by voice or
   from the phone.
 
+### Away from home (Tailscale)
+
+Max is never opened to the internet (no router ports, no public DNS). To reach it away from home, use
+[Tailscale](https://tailscale.com), a private WireGuard network between your PC and your iPhone.
+
+1. Install Tailscale on the PC and on the iPhone and sign in to the same account on both (your action; Max installs nothing).
+2. Set `[phone] tailscale = true` and restart Max:
+
+   ```
+   [phone]
+   tailscale = true           # also accept peers from 100.64.0.0/10 (Tailscale only); default false
+   ```
+
+   With it on, Max accepts peers from `100.64.0.0/10` in addition to your normal `allow` list (nothing else public, ever), adds
+   this PC's Tailscale address (and its MagicDNS name, if `C:\Program Files\Tailscale\tailscale.exe` answers within 2 s) to the
+   server certificate, and accepts `*.ts.net` as the Host. The certificate is re-made when the Tailscale address appears, at the
+   next Max start (not while Max runs); your phone keeps trusting the same Max local CA.
+3. Add the firewall rule (you run it in an elevated prompt, once; use the path of your copy of `MaxApp.exe`):
+
+   ```
+   netsh advfirewall firewall add rule name="Max phone (Tailscale)" dir=in action=allow protocol=TCP localport=8780 profile=any program="C:\path\to\Max\MaxApp.exe" remoteip=100.64.0.0/10
+   ```
+
+   Remove with `netsh advfirewall firewall delete rule name="Max phone (Tailscale)"`.
+4. On the phone (Tailscale app connected, VPN on) open `https://<tailscale-ip>:8780/`. The Pair a phone dialog lists it first,
+   marked "works away from home". The Max local CA is already trusted, so there is no new certificate to install.
+5. Pair once more. A different address is a different web origin to Safari, so it has its own token and its own home-screen
+   icon. It also works at home while Tailscale is on, so this one icon can replace the home-Wi-Fi one.
+
+The PC must be awake (not asleep or hibernating) and Tailscale's iPhone app must be connected. `max.exe --check` shows
+"tailscale on (100.x.y.z)", "tailscale on, not connected" or "tailscale off" in the phone remote row.
+
 Security properties:
 
-- Only private (RFC 1918) addresses, and only those in `allow` (default: this PC's /24), are accepted, checked before TLS.
+- Only private (RFC 1918) addresses, and only those in `allow` (default: this PC's /24), are accepted, checked before TLS (plus
+  100.64.0.0/10 when `tailscale = true`).
   HTTPS only (TLS 1.2+). The CA and server keys are non-exportable keys in your Windows key store; `/ca.cer` serves only the
   public CA certificate. The CA is used for nothing else, but anyone who trusts it on a device trusts Max's server cert only
   for names/addresses in that cert: remove the profile from the phone when you no longer use the feature.
 - A pairing code exists only while you have **Pair a phone** open (no code = pairing always fails); 5 wrong tries across all
   addresses kill it. The token (32 random bytes) is kept only as a SHA-256 in `data\phone_devices.json`, compared in constant
   time, sent only as an `Authorization: Bearer` header (no cookies); nothing logs tokens, codes or the text of an instruction.
-- Requests with an unexpected `Host` (anything but an IP address, `name` or `name.local`) or a foreign `Origin` are refused
+- Requests with an unexpected `Host` (anything but an IP address, `name`, `name.local`, or `*.ts.net` with `tailscale = true`) or a foreign `Origin` are refused
   (DNS rebinding / CSRF); there are no CORS headers. The page has a strict Content-Security-Policy and no inline script.
 - The risk gate is unchanged: a phone instruction goes through the same brain, tools and gate. A gate question is asked on the
   phone (Yes / No) instead of aloud; no answer in `confirm_timeout_s` is a No. The most dangerous actions (the spoken "repeat
   two words" challenge) cannot be approved from the phone. A stolen paired phone can approve what you could approve by voice
   (not those): use Forget paired phones.
 - Limits: one phone instruction at a time (a second gets 409, and it cannot overlap a voice turn), 8 KB JSON, 30 s of audio,
-  8 connections, 60 requests/min per address (authorised uploads and long polls do not count), long polls 25 s. Not reachable from outside the home network by design.
+  8 connections, 60 requests/min per address (authorised uploads and long polls do not count), long polls 25 s. Not reachable from outside the home network unless you turn on Tailscale (above).
 
 ## Memory and the remembered passphrase
 

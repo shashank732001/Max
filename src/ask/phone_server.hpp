@@ -29,6 +29,7 @@ struct PhoneConfig {
   int port = 8780;
   std::vector<std::string> allow;  // like [ask] lan_allow: IPv4 / CIDR, RFC 1918 only; empty = this PC's /24
   bool speak_on_pc = false;        // the app's business: speak a phone turn aloud on the PC
+  bool tailscale = false;          // also accept peers from 100.64.0.0/10 (Tailscale), put the Tailscale address in the certificate
   bool voice_on_phone = true;      // /api/status "voice"; the app decides whether to make answer audio
   double confirm_timeout_s = 60;   // how long a risk-gate question waits for the phone's Yes / No (5..600); none = No
   static PhoneConfig from_config(const Json& cfg);
@@ -40,6 +41,7 @@ struct PhoneServerOptions {
   uint32_t bind_ip = 0;          // host order; 0 = 0.0.0.0.  Only tests set this (127.0.0.1)
   std::vector<Cidr> allow;       // empty = the same /24 as this PC's active Wi-Fi / Ethernet address
   bool loopback_ok = false;      // tests only
+  bool tailscale = false;        // [phone] tailscale: peers from 100.64.0.0/10 are allowed too, Host may be *.ts.net
   bool voice_on_phone = true;
   std::function<bool()> ready;   // /api/status "ready" and 503 on say/listen; empty = always ready
   int max_connections = 8;

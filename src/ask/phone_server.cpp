@@ -277,7 +277,8 @@ std::string do_upload(TlsStream& tls, std::string& buf, const HttpHead& head, co
     if (into) into->append(chunk.data(), static_cast<size_t>(n));
     return true;
   };
-  const uint64_t need = std::min<uint64_t>(total, kSniffBytes);
+  const std::string raw_name = query_value(rt.query, "name");
+  const uint64_t need = std::min<uint64_t>(total, check_bytes(raw_name));
   while (first.size() < need) {
     if (!read_more(&first)) {
       dropped = true;
@@ -285,8 +286,8 @@ std::string do_upload(TlsStream& tls, std::string& buf, const HttpHead& head, co
       return {};
     }
   }
-  const ImageType type = sniff_image(std::string_view(first).substr(0, kSniffBytes));
-  if (type == ImageType::None) return fail(415, "that does not look like a photo (JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP)", "not a photo");
+  const UploadType up = classify_upload(raw_name, std::string_view(first).substr(0, need), total);
+  if (up.kind == UploadKind::Refused) return fail(415, "that kind of file is not allowed (photos, PDF, Office documents, RTF or plain text)", "type not allowed");
 
   namespace fs = std::filesystem;
   const fs::path dir = o.upload_dir.empty() ? default_uploads_dir() : o.upload_dir;
@@ -329,8 +330,9 @@ std::string do_upload(TlsStream& tls, std::string& buf, const HttpHead& head, co
   }
   if (disk_error || !FlushFileBuffers(part.h)) return fail(507, "Max could not write the file (is the disk full?)", "write failed");
   part.close();
+  if (up.kind == UploadKind::Document && !mark_of_the_web(part.path)) log_info("phone", "upload of {} bytes saved without Mark-of-the-Web", total);
 
-  const std::string name = safe_upload_name(query_value(rt.query, "name"), type, utc_stamp());
+  const std::string name = up.kind == UploadKind::Photo ? safe_upload_name(raw_name, up.image, utc_stamp()) : safe_document_name(raw_name, utc_stamp());
   for (int n = 1; n < 10000; ++n) {
     const std::string cand = numbered_name(name, n);
     const fs::path final_path = dir / widen(cand);

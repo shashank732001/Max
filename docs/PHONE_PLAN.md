@@ -60,8 +60,24 @@ no-referrer`, `Cache-Control: no-store` on `/api`. Limits: headers 8 KB, JSON bo
   OneDrive-redirected Pictures works; folder created on first use). Written to a hidden `.part` file next to it, then renamed
   with no-overwrite semantics; a name that exists gets ` (2)`, ` (3)`, ... before the extension; a failed or aborted upload
   leaves nothing behind.
-- Only photos: the first bytes must be JPEG, PNG, HEIC/HEIF/AVIF (`ftyp` brands), GIF, WebP, TIFF/DNG or BMP, otherwise
-  415 and nothing is kept. The extension is normalised to match the detected type when missing or wrong.
+- Allowed types, decided by the first bytes and the extension together (`src/ask/phone_upload.cpp`, `classify_upload`),
+  otherwise 415 and nothing is kept:
+  - Photos: JPEG, PNG, HEIC/HEIF/AVIF (`ftyp` brands), GIF, WebP, TIFF/DNG or BMP, by content. The extension is normalised
+    to the detected type when missing or wrong (as before).
+  - PDF: `%PDF-` and extension `pdf`.
+  - Office Open XML, iWork and ODF/EPUB: ZIP magic `PK\x03\x04` and extension `docx`, `xlsx`, `pptx`, `pages`, `numbers`,
+    `key`, `odt`, `ods`, `odp` or `epub`. A plain `.zip` or any other zip-based extension (`.jar`, `.apk`, `.msix`, ...) is refused.
+  - Legacy Office: OLE magic `D0 CF 11 E0 A1 B1 1A E1` and extension `doc`, `xls` or `ppt` (`.msi` is OLE too, so refused).
+  - RTF: `{\rtf` and extension `rtf`.
+  - Plain text: extension `txt`, `csv`, `md`, `json` or `log`, and the first 64 KB has no NUL byte and is valid UTF-8 (a BOM is
+    fine; a sequence cut at the 64 KB mark is tolerated).
+  - Video is not accepted.
+  - Blocked whatever the bytes: magic `MZ` or `#!`, and a last extension (case-insensitive, trailing dots and spaces ignored
+    first, as Windows does) in exe dll com scr msi msix appx bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta lnk url reg jar cpl
+    inf scf sys drv ocx iso img vhd vhdx html htm svg xml mht chm.
+  - Documents keep their own extension (no guessing), and a document is saved with Mark-of-the-Web: the `Zone.Identifier`
+    stream `[ZoneTransfer]` / `ZoneId=3`, so Office and Windows open it in Protected View. Photos get no mark. If the stream
+    cannot be written (no NTFS streams), Max logs it at INFO and keeps the file.
 - File name sanitised: base name only, no path separators, no `..`, no control or `<>:"/\|?*` characters, no reserved
   device names (CON, NUL, COM1, ...), at most 120 characters; empty -> `photo-<UTC timestamp>`.
 - Limits: 200 MB per file (413), refuse with 507 when the disk would keep less than 1 GB free, streamed to disk (never held

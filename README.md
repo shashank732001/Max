@@ -324,14 +324,18 @@ as if you had said it aloud, answer shown as text and optionally played on the p
 5. **Add to Home Screen** (Share > Add to Home Screen), open it, type the code and a name for the phone. The token stays in the
    phone; the code is dead after that. **Forget paired phones** (settings panel) revokes every phone at once.
 
-**Photo upload.** The page has an upload button that sends photos from the phone to this PC (only paired phones can upload).
+**Photo and document upload.** The page has an upload button that sends photos and documents from the phone to this PC (only paired phones can upload).
 
 - Files are saved byte for byte, with no re-compression, in `Pictures\Max uploads` (the Pictures folder Windows reports, so a
   OneDrive-redirected one works; created on first use). A name that is already there is never overwritten: the new file becomes
   `name (2).jpg`, `name (3).jpg`, and so on.
-- Photos only: JPEG, PNG, HEIC/HEIF, AVIF, GIF, WebP, TIFF/DNG and BMP, recognised by their content, not their name (anything
-  else is refused). Up to 200 MB per file, at most 2 uploads at a time, and Max refuses when the disk would keep less than 1 GB
-  free. Uploads are written straight to disk (never held in memory); a stalled upload (20 s without data) or one that takes
+- Allowed: photos (JPEG, PNG, HEIC/HEIF, AVIF, GIF, WebP, TIFF/DNG, BMP); PDF; Word, Excel and PowerPoint (`docx`, `xlsx`,
+  `pptx`, `doc`, `xls`, `ppt`), Pages, Numbers and Keynote, OpenDocument (`odt`, `ods`, `odp`) and EPUB; RTF; and plain text
+  (`txt`, `csv`, `md`, `json`, `log`, UTF-8). Max checks the content and the extension together, so a renamed file is refused.
+  Video and everything else is refused. Executables, scripts, web and markup files (exe, msi, bat, ps1, jar, zip, html, svg
+  and similar) are always refused, whatever they contain.
+- Documents are saved with Windows' Mark-of-the-Web, so Office and Windows open them in Protected View. Photos are not marked.
+  Up to 200 MB per file, at most 2 uploads at a time, and Max refuses when the disk would keep less than 1 GB free. Uploads are written straight to disk (never held in memory); a stalled upload (20 s without data) or one that takes
   more than 15 minutes is dropped, and an unfinished file is deleted. Max logs the size and result of each upload, never the name.
 - Original quality: Safari may convert HEIC photos to JPEG when it hands them to a web page, depending on your iOS settings
   (Settings > Photos > Transfer to Mac or PC); Max saves whatever it receives.

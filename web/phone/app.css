@@ -262,24 +262,34 @@ input:focus-visible {
 .composer .btn { min-height: 44px; border-radius: 16px; }
 
 /* ---- Photo upload ---- */
-.photo {
+.pc-btn {
+  margin-left: auto;
   flex: none;
-  width: 44px;
-  min-width: 44px;
   min-height: 44px;
-  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border-radius: 22px;
   border: 1px solid var(--glass-edge);
   background: rgba(255, 255, 255, 0.08);
   color: var(--text);
-  display: grid;
-  place-items: center;
-  padding: 0;
+  font: inherit;
+  font-size: 15px;
   cursor: pointer;
   touch-action: manipulation;
 }
-.photo svg { width: 24px; height: 24px; }
-.photo:disabled { opacity: 0.5; cursor: default; }
-.upload { align-self: flex-start; max-width: 88%; padding: 12px 14px; border-radius: 18px; }
+.pc-btn svg { width: 20px; height: 20px; }
+.pc-btn:disabled { opacity: 0.5; cursor: default; }
+.top .icon-btn { margin-left: 0; }
+.upload-sheet {
+  position: absolute;
+  z-index: 5;
+  left: max(env(safe-area-inset-left), 16px);
+  right: max(env(safe-area-inset-right), 16px);
+  top: calc(max(env(safe-area-inset-top), 12px) + 72px);
+}
+.upload { background: #171A2B; padding: 12px 14px; border-radius: 18px; }
 .upload-title { font-size: 15px; overflow-wrap: anywhere; }
 .upload-bar {
   height: 6px;

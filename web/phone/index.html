@@ -42,6 +42,14 @@
       <h1>Max</h1>
       <span id="dot" class="dot" role="img" aria-label="Status: checking"></span>
       <span id="status-text" class="muted small">Checking</span>
+      <button id="send-pc" class="pc-btn" type="button" aria-label="Send a photo or file to your PC">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Send to PC</span>
+      </button>
+      <input id="file-input" type="file" multiple hidden>
       <button id="speaker" class="icon-btn" type="button" aria-pressed="false" aria-label="Speak Max's answers">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
@@ -50,6 +58,7 @@
         </svg>
       </button>
     </header>
+    <div id="upload-sheet" class="upload-sheet" hidden></div>
 
     <div id="chat" class="chat" role="log" aria-live="polite"></div>
 
@@ -67,16 +76,8 @@
       <label for="text" class="sr-only">Instruction for Max</label>
       <input id="text" class="field" type="text" placeholder="Tell Max something" maxlength="2000"
              enterkeyhint="send">
-      <button id="photo" class="photo" type="button" aria-label="Send photos">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.5-2h4L15.5 6h2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z"
-                fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-          <circle cx="12" cy="12.5" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/>
-        </svg>
-      </button>
       <button id="send" class="btn primary" type="submit">Send</button>
     </form>
-    <input id="photo-input" type="file" accept="image/*" multiple hidden>
 
     <div class="mic-row">
       <button id="stop" class="btn stop" type="button" hidden>Stop</button>
@@ -95,6 +96,7 @@
   </section>
 
   <audio id="player" preload="none"></audio>
+  <script src="/audio-utils.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

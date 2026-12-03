@@ -6,6 +6,8 @@
   const SPEAKER_KEY = 'max.phone.speaker';
   const RATE = 16000;          // what the server expects: PCM16 LE mono
   const MAX_SECONDS = 30;
+  const MIN_MS = 300;          // shorter recordings are not sent
+  const RELEASE_RACE_MS = 1500; // released this long after pressing while getUserMedia was pending = permission prompt
   const TAP_MS = 350;          // shorter press = tap-to-toggle instead of hold-to-talk
   const TERMINAL = { done: 1, error: 1, cancelled: 1, unknown: 1 };
 
@@ -18,7 +20,7 @@
     confirmYes: $('confirm-yes'), confirmNo: $('confirm-no'),
     notice: $('notice'), composer: $('composer'), text: $('text'), send: $('send'),
     stop: $('stop'), mic: $('mic'), ring: $('ring'), player: $('player'),
-    photo: $('photo'), photoInput: $('photo-input'),
+    sendPc: $('send-pc'), fileInput: $('file-input'), sheet: $('upload-sheet'),
   };
 
   // localStorage can throw (private window, blocked site data): never let it break the page.
@@ -34,6 +36,7 @@
   let turn = null;      // { id, version, bubble } while an instruction runs
   let mic = null;       // recording state, see micStart()
   let audioCtx = null;
+  const toPcm16 = MaxAudio.toPcm16;
   let confirmId = '';
   let noticeTimer = 0;
   let answerUrl = '';
@@ -400,117 +403,154 @@
   function ensureCtx() {
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error('no-audio-api');
-      audioCtx = new AC();   // created inside the gesture, as iOS requires
+      if (!AC) return null;
+      audioCtx = new AC();   // created inside the gesture; used for the level ring and for decoding
     }
-    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => { /* retried below */ });
+    try {
+      const p = audioCtx.resume();
+      if (p && p.catch) p.catch(() => { /* not needed for decoding */ });
+    } catch (e) { /* ignore */ }
     return audioCtx;
+  }
+
+  function pickMime() {
+    if (typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const list = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+    for (const t of list) { try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (e) { /* next */ } }
+    return '';
+  }
+
+  function stopTracks(m) {
+    if (m.stream) m.stream.getTracks().forEach((t) => t.stop());
+  }
+
+  function micAbort(m, msg) {
+    stopMeter(m);
+    stopTracks(m);
+    if (mic === m) { mic = null; setMicUI(false); }
+    if (msg) notify(msg);
   }
 
   function micStart(held) {
     unlockAudio();
-    let ctx;
-    try {
-      ctx = ensureCtx();
-    } catch (e) {
+    if (!window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       notify('This browser cannot record audio.');
       return;
     }
+    try { ensureCtx(); } catch (e) { /* level ring and decoding fall back below */ }
     const m = {
-      state: 'starting', held, mode: 'hold', t0: Date.now(), ctx, rate: ctx.sampleRate,
-      chunks: [], count: 0, max: MAX_SECONDS * ctx.sampleRate, level: 0,
-      stream: null, src: null, proc: null, mute: null,
+      state: 'starting', held, mode: held ? 'hold' : 'toggle', t0: Date.now(), released: false,
+      stream: null, rec: null, chunks: [], mime: '', rt0: 0, timer: 0, meter: 0, src: null, an: null,
     };
     mic = m;
     setMicUI(true);
-    beginCapture(m).then(
-      () => onCaptureStarted(m),
-      (e) => {
-        if (m.stream) m.stream.getTracks().forEach((t) => t.stop());
-        if (mic === m) { mic = null; setMicUI(false); }
-        notify(micError(e));
-      });
+    beginCapture(m).catch((e) => micAbort(m, micError(e)));
   }
 
   async function beginCapture(m) {
-    m.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
-    });
-    const ctx = m.ctx;
-    m.src = ctx.createMediaStreamSource(m.stream);
-    m.proc = ctx.createScriptProcessor(4096, 1, 1);
-    m.mute = ctx.createGain();
-    m.mute.gain.value = 0;   // keeps the processor pulling audio without playing it back
-    m.proc.onaudioprocess = (e) => onAudio(m, e.inputBuffer.getChannelData(0));
-    m.src.connect(m.proc);
-    m.proc.connect(m.mute);
-    m.mute.connect(ctx.destination);
-    if (ctx.state !== 'running') await ctx.resume();
-  }
-
-  function onCaptureStarted(m) {
-    if (mic !== m || m.state !== 'starting') return;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    m.stream = stream;
+    if (mic !== m) { stopTracks(m); return; }
+    // Released while the permission prompt was open: don't record a surprise, tell the user.
+    if (m.released && Date.now() - m.t0 > RELEASE_RACE_MS) {
+      return micAbort(m, 'Microphone ready — hold the button and speak');
+    }
+    m.mime = pickMime();
+    m.rec = m.mime ? new MediaRecorder(stream, { mimeType: m.mime }) : new MediaRecorder(stream);
+    m.rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) m.chunks.push(ev.data); };
+    m.rec.onstop = () => onRecorded(m);
+    m.rec.start(250);
+    m.rt0 = Date.now();
     m.state = 'recording';
-    if (!m.held) {
-      if (Date.now() - m.t0 >= TAP_MS) finishRecording();
-      else m.mode = 'toggle';
-    }
+    m.timer = setTimeout(finishRecording, MAX_SECONDS * 1000);
+    startMeter(m);
+    if (!m.held) m.mode = 'toggle';
   }
 
-  function onAudio(m, data) {
-    if (m.state === 'sending') return;
-    const take = Math.min(m.max - m.count, data.length);
-    if (take > 0) {
-      m.chunks.push(new Float32Array(data.subarray(0, take)));   // copy: the buffer is reused
-      m.count += take;
-    }
-    let sum = 0;
-    for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-    m.level = Math.min(1, Math.sqrt(sum / data.length) * 5);
-    setRing(m.level);
-    if (m.count >= m.max) setTimeout(finishRecording, 0);
+  // Live level ring. Purely cosmetic: recording never depends on it.
+  function startMeter(m) {
+    let data = null;
+    try {
+      if (audioCtx) {
+        m.src = audioCtx.createMediaStreamSource(m.stream);
+        m.an = audioCtx.createAnalyser();
+        m.an.fftSize = 512;
+        m.src.connect(m.an);
+        data = new Uint8Array(m.an.fftSize);
+      }
+    } catch (e) { data = null; }
+    let tick = 0;
+    m.meter = setInterval(() => {
+      let lvl;
+      if (data) {
+        m.an.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
+        lvl = Math.min(1, Math.sqrt(sum / data.length) * 5);
+      } else {
+        lvl = 0.35 + 0.25 * Math.sin(++tick / 3);
+      }
+      setRing(lvl);
+    }, 80);
+  }
+
+  function stopMeter(m) {
+    clearTimeout(m.timer);
+    clearInterval(m.meter);
+    try { if (m.src) m.src.disconnect(); } catch (e) { /* ignore */ }
+    m.src = null;
   }
 
   function finishRecording() {
     const m = mic;
     if (!m || m.state !== 'recording') return;
     m.state = 'sending';
-    try {
-      m.proc.onaudioprocess = null;
-      m.src.disconnect();
-      m.proc.disconnect();
-      m.mute.disconnect();
-    } catch (e) { /* already gone */ }
-    m.stream.getTracks().forEach((t) => t.stop());   // release the mic after each recording
+    stopMeter(m);
     setMicUI(false);
-    const pcm = toPcm16(m);
-    sendAudio(pcm).finally(() => { if (mic === m) mic = null; });
+    try { m.rec.stop(); } catch (e) { onRecorded(m); }   // onstop delivers the last chunk
   }
 
-  // Box-average downsample to 16 kHz (simple low-pass), then PCM16 little-endian.
-  function toPcm16(m) {
-    const n = m.count;
-    const src = new Float32Array(n);
-    let off = 0;
-    for (const c of m.chunks) { src.set(c, off); off += c.length; }
-    const ratio = m.rate / RATE;
-    const outLen = Math.floor(n / ratio);
-    const dv = new DataView(new ArrayBuffer(outLen * 2));
-    for (let i = 0; i < outLen; i++) {
-      const a = Math.floor(i * ratio);
-      const b = Math.min(n, Math.max(a + 1, Math.floor((i + 1) * ratio)));
-      let s = 0;
-      for (let j = a; j < b; j++) s += src[j];
-      s /= (b - a);
-      const v = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
-      dv.setInt16(i * 2, v, true);
+  function decodeBlob(ab) {
+    return new Promise((resolve, reject) => {
+      let ctx = audioCtx;
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return reject(new Error('no-audio-api'));
+        ctx = audioCtx = new AC();
+      }
+      // Older Safari only has the callback form; newer ones also return a promise.
+      const p = ctx.decodeAudioData(ab, resolve, reject);
+      if (p && p.then) p.then(resolve, reject);
+    });
+  }
+
+  async function onRecorded(m) {
+    if (m.done) return;
+    m.done = true;
+    stopTracks(m);
+    try {
+      const short = m.mode === 'toggle' ? "Tap again when you're done" : 'Hold the button while you speak';
+      const blob = new Blob(m.chunks, { type: (m.rec && m.rec.mimeType) || m.mime || 'audio/mp4' });
+      if (Date.now() - m.rt0 < MIN_MS || blob.size === 0) return notify(short);
+      let buf;
+      try {
+        buf = await decodeBlob(await blob.arrayBuffer());
+      } catch (e) {
+        return notify("Couldn't read the recording");
+      }
+      const chans = [];
+      for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
+      const pcm = toPcm16(MaxAudio.mixToMono(chans), buf.sampleRate, RATE);
+      if (pcm.byteLength < RATE * 2 * 0.25) return notify(short);
+      await sendAudio(pcm);
+    } finally {
+      if (mic === m) mic = null;
     }
-    return dv.buffer;
   }
 
   function micError(e) {
     return e && e.name === 'NotAllowedError'
-      ? 'Microphone is off. Allow it for Safari in Settings.'
+      ? 'Microphone is off. Allow it for Safari in Settings › Safari › Microphone'
       : 'Could not start the microphone.';
   }
 
@@ -539,7 +579,8 @@
     const m = mic;
     if (!m) return;
     m.held = false;
-    if (m.state === 'recording' && m.mode === 'hold') {
+    if (m.state === 'starting') m.released = true;
+    else if (m.state === 'recording' && m.mode === 'hold') {
       if (Date.now() - m.t0 >= TAP_MS) finishRecording();
       else m.mode = 'toggle';
     }
@@ -555,15 +596,15 @@
     else if (!mic) micStart(false);
   });
 
-  // ---- Photo upload ----
+  // ---- Send to PC (photos and files) ----
   // One file at a time over XHR (fetch has no upload progress). The body is the File itself: original bytes.
 
-  const PHOTO_RETRIES = 3;      // on 429, wait 2 s and retry each file this many times
-  let photoRun = null;          // { cancelled, xhr } while a batch runs
+  const UPLOAD_RETRIES = 3;      // on 429, wait 2 s and retry each file this many times
+  let uploadRun = null;          // { cancelled, xhr } while a batch runs
 
-  function photoReason(status) {
+  function uploadReason(status) {
     if (status === 413) return 'too large (over 200 MB)';
-    if (status === 415) return 'not a photo';
+    if (status === 415) return "this type of file can't be sent (apps and scripts are blocked)";
     if (status === 507) return 'PC is low on disk space';
     if (status === 429) return 'Max is busy, try again later';
     if (status === 0) return 'network error';
@@ -574,7 +615,7 @@
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       run.xhr = xhr;
-      xhr.open('POST', '/api/upload?name=' + encodeURIComponent(file.name || 'photo'));
+      xhr.open('POST', '/api/upload?name=' + encodeURIComponent(file.name || 'file'));
       xhr.setRequestHeader('Authorization', 'Bearer ' + token);
       xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
       xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded); };
@@ -582,9 +623,9 @@
         run.xhr = null;
         if (xhr.status === 401) { forgetToken(); return reject(new ApiError(401, 'Pairing expired')); }
         if (xhr.status === 201) return resolve();
-        reject(new ApiError(xhr.status, photoReason(xhr.status)));
+        reject(new ApiError(xhr.status, uploadReason(xhr.status)));
       };
-      xhr.onerror = () => { run.xhr = null; reject(new ApiError(0, photoReason(0))); };
+      xhr.onerror = () => { run.xhr = null; reject(new ApiError(0, uploadReason(0))); };
       xhr.onabort = () => { run.xhr = null; reject(new ApiError(-1, 'cancelled')); };
       xhr.send(file);
     });
@@ -611,13 +652,14 @@
     cancel.type = 'button';
     cancel.textContent = 'Cancel';
     cancel.addEventListener('click', () => {
+      if (run.finished) { el.sheet.hidden = true; return; }
       run.cancelled = true;
       cancel.disabled = true;
       if (run.xhr) run.xhr.abort();
     });
     root.append(title, bar, note, cancel);
-    el.chat.appendChild(root);
-    el.chat.scrollTop = el.chat.scrollHeight;
+    el.sheet.replaceChildren(root);
+    el.sheet.hidden = false;
     return { root, title, bar, fill, note, cancel };
   }
 
@@ -628,9 +670,9 @@
     ui.bar.setAttribute('aria-valuenow', String(Math.round(p * 100)));
   }
 
-  function photoWord(n) { return n === 1 ? 'photo' : 'photos'; }
+  function fileWord(n) { return n === 1 ? 'file' : 'files'; }
 
-  async function sendPhotos(files) {
+  async function sendFiles(files) {
     const run = { cancelled: false, xhr: null };
     const ui = addUploadCard(run);
     const n = files.length;
@@ -641,12 +683,12 @@
     const lines = [];           // "name: reason" for each failure
     let stopped = '';           // why the rest were not sent
     let i = 0;
-    photoRun = run;
-    el.photo.disabled = true;
+    uploadRun = run;
+    el.sendPc.disabled = true;
 
     for (; i < n; i++) {
       const f = files[i];
-      const name = f.name || 'photo';
+      const name = f.name || 'file';
       const label = 'Sending ' + (i + 1) + ' of ' + n + ' — ' + name;
       let attempt = 0;
       for (;;) {
@@ -657,7 +699,7 @@
           break;
         } catch (e) {
           if (run.cancelled) break;
-          if (e.status === 429 && attempt < PHOTO_RETRIES) {
+          if (e.status === 429 && attempt < UPLOAD_RETRIES) {
             attempt++;
             await sleep(2000);
             if (run.cancelled) break;
@@ -677,33 +719,34 @@
     // Count what was never tried.
     const notSent = n - saved - failCount;
     if (run.cancelled) {
-      paintUpload(ui, 'Stopped. Saved ' + saved + ' of ' + n + ' ' + photoWord(n) + '.', 1);
+      paintUpload(ui, 'Stopped. Saved ' + saved + ' of ' + n + ' ' + fileWord(n) + '.', 1);
     } else if (stopped === 'pairing expired') {
       paintUpload(ui, 'Pairing expired. Pair again to continue.', doneBytes / total);
     } else if (failCount === 0 && notSent === 0) {
-      paintUpload(ui, 'Saved ' + saved + ' ' + photoWord(saved) + ' to Max uploads on your PC', 1);
+      paintUpload(ui, 'Saved ' + saved + ' ' + fileWord(saved) + ' to Max uploads on your PC', 1);
     } else {
       if (notSent > 0) lines.push(notSent + ' not sent: ' + stopped);
       paintUpload(ui, 'Saved ' + saved + ', ' + failCount + ' failed', doneBytes / total);
     }
     if (lines.length) ui.note.textContent = lines.join('\n');
-    ui.cancel.remove();
-    photoRun = null;
-    el.photo.disabled = false;
-    el.chat.scrollTop = el.chat.scrollHeight;
-    if (document.hidden && (failCount || notSent)) notify('Some photos did not upload. Check the chat.');
+    run.finished = true;
+    ui.cancel.textContent = 'Close';
+    ui.cancel.disabled = false;
+    uploadRun = null;
+    el.sendPc.disabled = false;
+    if (document.hidden && (failCount || notSent)) notify('Some files did not upload.');
   }
 
-  el.photo.addEventListener('click', () => {
-    if (photoRun || !token) return;
-    el.photoInput.click();
+  el.sendPc.addEventListener('click', () => {
+    if (uploadRun || !token) return;
+    el.fileInput.click();
   });
 
-  el.photoInput.addEventListener('change', () => {
-    // Copy the picked files, then clear the input so the same photos can be chosen again.
-    const files = Array.from(el.photoInput.files || []);
-    el.photoInput.value = '';
-    if (files.length && !photoRun) sendPhotos(files);
+  el.fileInput.addEventListener('change', () => {
+    // Copy the picked files, then clear the input so the same files can be chosen again.
+    const files = Array.from(el.fileInput.files || []);
+    el.fileInput.value = '';
+    if (files.length && !uploadRun) sendFiles(files);
   });
 
   // ---- Start-up ----

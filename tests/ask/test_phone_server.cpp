@@ -712,7 +712,8 @@ TEST_CASE("phone upload: a photo is saved byte for byte; 201 says where") {
   CHECK(slurp(r.up / "My Photo.png") == png);
   CHECK(!(GetFileAttributesW((r.up / "IMG_0001.jpg").c_str()) & FILE_ATTRIBUTE_HIDDEN));  // the temp was hidden, the result is not
   // the extension follows the content; no name at all gets a time stamp
-  CHECK(r.put("evil.exe", fake_image(100, 'g')).j["saved"] == "evil.gif");
+  CHECK(r.put("evil.dat", fake_image(100, 'g')).j["saved"] == "evil.gif");
+  CHECK(r.put("evil.exe", fake_image(100, 'g')).status == 415);  // a blocked name is refused whatever the bytes
   const Reply anon = r.put("", fake_image(100));
   REQUIRE(anon.status == 201);
   CHECK(anon.j["saved"].get<std::string>().rfind("photo-", 0) == 0);
@@ -724,6 +725,48 @@ TEST_CASE("phone upload: not a photo is 415 and nothing is kept") {
   CHECK(r.put("a.jpg", "<!DOCTYPE html><html><script>alert(1)</script></html>").status == 415);
   CHECK(r.put("a.jpg", std::string(5000, 'x')).status == 415);
   CHECK(r.put("a.jpg", "PK\x03\x04" + std::string(5000, 'x')).j["error"].is_string());
+  CHECK(r.no_files());
+}
+
+TEST_CASE("phone upload: documents are saved byte for byte, marked with Mark-of-the-Web; photos are not marked") {
+  UpRig r;
+  const std::string pdf = "%PDF-1.7\n" + std::string(3000, 'p');
+  const std::string docx = std::string("PK\x03\x04", 4) + std::string(3000, 'd');
+  const std::string xls = std::string("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) + std::string(3000, 'o');
+  const std::string rtf = "{\\rtf1\\ansi hello}";
+  const std::string csv = "a,b\n1,\xC3\xA9\n";
+  CHECK(r.put("Report.pdf", pdf).j["saved"] == "Report.pdf");
+  CHECK(r.put("notes.docx", docx).j["saved"] == "notes.docx");
+  CHECK(r.put("old.xls", xls).j["saved"] == "old.xls");
+  CHECK(r.put("letter.rtf", rtf).j["saved"] == "letter.rtf");
+  CHECK(r.put("data.csv", csv).j["saved"] == "data.csv");
+  CHECK(r.put("IMG_0001.JPG", fake_image(500)).j["saved"] == "IMG_0001.jpg");
+  CHECK(slurp(r.up / "Report.pdf") == pdf);
+  CHECK(slurp(r.up / "notes.docx") == docx);
+  CHECK(slurp(r.up / "data.csv") == csv);
+  auto zone_of = [&](const char* name) {
+    std::ifstream in(fs::path((r.up / name).native() + L":Zone.Identifier"), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  CHECK(zone_of("Report.pdf") == "[ZoneTransfer]\r\nZoneId=3\r\n");
+  CHECK(zone_of("notes.docx") == "[ZoneTransfer]\r\nZoneId=3\r\n");
+  CHECK(zone_of("IMG_0001.jpg").empty());
+}
+
+TEST_CASE("phone upload: executables, scripts, markup, zips and mismatched documents are 415 and nothing is kept") {
+  UpRig r;
+  const std::string zeros(3000, '\0');
+  CHECK(r.put("a.zip", std::string("PK\x03\x04", 4) + std::string(3000, 'x')).status == 415);
+  CHECK(r.put("a.jar", std::string("PK\x03\x04", 4) + std::string(3000, 'x')).status == 415);
+  CHECK(r.put("setup.msi", std::string("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) + std::string(3000, 'x')).status == 415);
+  CHECK(r.put("report.pdf", "MZ\x90" + zeros).status == 415);
+  CHECK(r.put("a.html", "<!DOCTYPE html><html><script>alert(1)</script></html>").status == 415);
+  CHECK(r.put("a.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").status == 415);
+  CHECK(r.put("notes.txt", std::string("hello\0world", 11)).status == 415);
+  CHECK(r.put("a.exe.", "%PDF-1.4 " + zeros).status == 415);
+  CHECK(r.put("a.EXE", "%PDF-1.4 " + zeros).status == 415);
+  CHECK(r.put("a.docx", "%PDF-1.4 " + zeros).status == 415);
+  CHECK(r.put("a.ps1", "hello").status == 415);
   CHECK(r.no_files());
 }
 

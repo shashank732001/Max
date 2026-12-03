@@ -43,6 +43,7 @@ class PhoneBridgeImpl final : public ask::PhoneBridge, public std::enable_shared
   bool confirm(const std::string& id, const std::string& confirm_id, bool yes) override;
   void cancel(const std::string& id) override;
   std::optional<std::vector<uint8_t>> answer_audio(const std::string& id) override;
+  std::optional<std::vector<uint8_t>> speak(const std::string& text) override;
   std::string transcribe(const std::vector<float>& samples16k) override;
 
   /// Wake every waiter and refuse new work (shutdown); the running turn is cancelled.

@@ -31,6 +31,7 @@ struct PhoneConfig {
   bool speak_on_pc = false;        // the app's business: speak a phone turn aloud on the PC
   bool tailscale = false;          // also accept peers from 100.64.0.0/10 (Tailscale), put the Tailscale address in the certificate
   bool voice_on_phone = true;      // /api/status "voice"; the app decides whether to make answer audio
+  int siri_quick_ms = 7000;        // [phone] siri_quick_ms: POST /api/ask and /api/ask/result never block longer (Siri gives up after ~10 s)
   double confirm_timeout_s = 60;   // how long a risk-gate question waits for the phone's Yes / No (5..600); none = No
   static PhoneConfig from_config(const Json& cfg);
   bool port_valid() const { return port >= 1 && port <= 65535; }
@@ -52,6 +53,7 @@ struct PhoneServerOptions {
   double rate_window_s = 60;
   int pair_rate_max = 5;         // POST /api/pair per address per window
   int max_wait_ms = 25000;       // longest long poll
+  int quick_ms = 7000;           // /api/ask and /api/ask/result: the longest one request blocks before "On it." (0 = ask_wait_ms)
   int ask_wait_ms = 50000;       // POST /api/ask (Siri Shortcut): longest wait; iOS gives up on a silent request after ~60 s
   // POST /api/upload (docs/PHONE_PLAN.md "Photo upload"): streamed to disk, own limits and timeouts.
   std::filesystem::path upload_dir;            // empty = <Pictures>\Max uploads; tests give a temp folder
@@ -65,6 +67,8 @@ struct PhoneServerOptions {
 /// Options from [phone]: false and `error` when `allow` is set but nothing in it parses (stay off rather than fall back to /24).
 /// `invalid` gets the unparsable entries (log them).
 bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::string& error, std::vector<std::string>* invalid = nullptr);
+
+struct SiriState;  // per-device last Siri turn + cached short spoken replies (phone_server.cpp)
 
 class PhoneServer {
  public:
@@ -99,6 +103,7 @@ class PhoneServer {
   std::condition_variable cv_;
   int active_ = 0;
   std::atomic<int> uploads_{0};
+  std::shared_ptr<SiriState> siri_;
   bool wsa_ = false;
   std::vector<Cidr> default_allow_;
   double default_allow_at_ = -1e9;

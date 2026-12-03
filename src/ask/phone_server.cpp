@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <cstring>
 #include <format>
+#include <map>
+#include <optional>
 
 #include <nlohmann/json.hpp>
 
@@ -19,6 +22,18 @@
 namespace max::ask {
 
 using nlohmann::json;
+
+/// What /api/ask/result needs: each device's most recent Siri turn (and whether its final answer already went out in /api/ask),
+/// and the short spoken replies made so far.
+struct SiriState {
+  std::mutex mu;
+  struct Last {
+    std::string tid;
+    bool delivered = false;
+  };
+  std::map<std::string, Last> last;                     // by device id
+  std::map<std::string, std::vector<uint8_t>> speech;   // text -> WAV
+};
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -89,7 +104,7 @@ std::string json_text(const json& j) { return j.dump(-1, ' ', false, json::error
 std::string json_response(int status, const json& j) { return respond(status, "application/json", json_text(j), true); }
 std::string err(int status, std::string_view msg, std::string_view extra = {}) { return respond(status, "application/json", json_text({{"error", std::string(msg)}}), true, extra); }
 
-enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Ask, AskConfirm, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
+enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Ask, AskConfirm, AskResult, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
 struct Routed {
   Kind kind = Kind::NotFound;
   std::string path;     // without the query
@@ -121,6 +136,7 @@ Routed classify(const HttpHead& h) {
   else if (p == "/api/say") pick(Kind::Say, "POST");
   else if (p == "/api/ask") pick(Kind::Ask, "POST");
   else if (p == "/api/ask/confirm") pick(Kind::AskConfirm, "POST");
+  else if (p == "/api/ask/result") pick(Kind::AskResult, "POST");
   else if (p == "/api/listen") pick(Kind::Listen, "POST");
   else if (p == "/api/upload") pick(Kind::Upload, "POST");
   else if (p == "/api/confirm") pick(Kind::Confirm, "POST");
@@ -358,6 +374,7 @@ struct Ctx {
   PhoneCert& cert;
   const PhoneServerOptions& opts;
   const std::atomic<bool>& stopping;
+  SiriState& siri;
 };
 
 /// A refused submit: "already running" style reasons are 409, everything else (not ready, locked, shutting down) 503.
@@ -404,12 +421,62 @@ bool wants_voice(const json& j) {
   return t == "true" || t == "yes";
 }
 
+/// 0.1 s of silence (8 kHz mono PCM16): Play Sound never errors on it.
+std::vector<uint8_t> silent_wav() {
+  constexpr uint32_t n = 1600;
+  std::vector<uint8_t> w(44 + n, 0);
+  auto put = [&](size_t o, uint32_t v, int bytes) {
+    for (int i = 0; i < bytes; ++i) w[o + i] = static_cast<uint8_t>(v >> (8 * i));
+  };
+  std::memcpy(&w[0], "RIFF", 4);
+  put(4, 36 + n, 4);
+  std::memcpy(&w[8], "WAVEfmt ", 8);
+  put(16, 16, 4);
+  put(20, 1, 2);     // PCM
+  put(22, 1, 2);     // mono
+  put(24, 8000, 4);
+  put(28, 16000, 4);
+  put(32, 2, 2);
+  put(34, 16, 2);
+  std::memcpy(&w[36], "data", 4);
+  put(40, n, 4);
+  return w;
+}
+
+/// Max's voice saying `text` (made once, then cached); a silent WAV when the TTS cannot.
+std::vector<uint8_t> speech_wav(Ctx& c, const std::string& text) {
+  {
+    std::lock_guard lk(c.siri.mu);
+    const auto it = c.siri.speech.find(text);
+    if (it != c.siri.speech.end()) return it->second;
+  }
+  std::optional<std::vector<uint8_t>> w = c.bridge.speak(text);
+  if (!w || w->empty()) return silent_wav();  // not cached: a later call may succeed
+  std::lock_guard lk(c.siri.mu);
+  return c.siri.speech[text] = *w;
+}
+
+std::string wav_reply(const std::vector<uint8_t>& wav, const std::string& state, const std::string& tid, const std::string& answer) {
+  return respond(200, "audio/wav", std::string_view(reinterpret_cast<const char*>(wav.data()), wav.size()), true,
+                 "X-Max-State: " + state + "\r\nX-Max-Turn: " + tid + "\r\nX-Max-Answer: " + header_encode(answer, 1000) + "\r\n");
+}
+
+void siri_mark(Ctx& c, const std::string& dev_id, const std::string& tid, bool delivered) {
+  std::lock_guard lk(c.siri.mu);
+  c.siri.last[dev_id] = {tid, delivered};
+}
+
 /// Wait (in the bridge's 1 s poll slices, so stop() stays fast) until the turn is finished or needs a confirmation, then reply.
+/// The wait is capped by quick_ms (Siri gives up on a Shortcut action after ~10 s): a turn still running gets a short "On it." and
+/// Max keeps working; POST /api/ask/result fetches the answer later.
 /// `ignore_cid`: a confirmation just answered, still shown by the bridge until the turn moves on.
 /// `voice`: a finished turn with audio is answered with the WAV itself (X-Max-State / X-Max-Answer headers); else the JSON.
-std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std::string& ignore_cid, bool voice = false) {
-  // synthesis counts against ask_wait_ms: keep a fifth of it in reserve for the voice reply
-  const double deadline = now_s() + c.opts.ask_wait_ms / (voice ? 1250.0 : 1000.0);
+/// `is_result`: called from /api/ask/result (the running text differs).
+std::string ask_reply(Ctx& c, const std::string& dev_id, const std::string& tid, uint64_t since, const std::string& ignore_cid, bool voice = false,
+                      bool is_result = false) {
+  const int budget = c.opts.quick_ms > 0 ? std::min(c.opts.ask_wait_ms, c.opts.quick_ms) : c.opts.ask_wait_ms;
+  // synthesis counts against the budget: keep a fifth of it in reserve for the voice reply
+  const double deadline = now_s() + budget / (voice ? 1250.0 : 1000.0);
   uint64_t version = since;
   PhoneTurnView v;
   for (;;) {
@@ -419,13 +486,14 @@ std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std:
     if ((v.state == "confirm" && v.confirm_id != ignore_cid) || v.state == "done" || v.state == "error" || v.state == "cancelled" || v.state == "unknown") break;
     if (c.stopping || deadline - now_s() <= 0) break;
   }
+  const bool final_state = v.state == "done" || v.state == "error" || v.state == "cancelled" || v.state == "unknown";
+  siri_mark(c, dev_id, tid, final_state);
   if (v.state == "done") {
     json j = {{"state", "done"}, {"answer", v.answer.empty() ? std::string("Done.") : v.answer}, {"turn_id", tid}};
     if (v.has_audio) {  // Max's own voice for "Play Sound"; made now if needed, omitted when synthesis fails
       const auto wav = c.bridge.answer_audio(tid);
       if (wav && !wav->empty()) {
-        if (voice) return respond(200, "audio/wav", std::string_view(reinterpret_cast<const char*>(wav->data()), wav->size()), true,
-                                  "X-Max-State: done\r\nX-Max-Answer: " + header_encode(str_of(j, "answer"), 1000) + "\r\n");
+        if (voice) return wav_reply(*wav, "done", tid, str_of(j, "answer"));
         j["audio_path"] = "/api/turn/" + tid + "/audio";
       }
     }
@@ -436,7 +504,15 @@ std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std:
   if (v.state == "error") return json_response(200, {{"state", "error"}, {"answer", v.error.empty() ? std::string("Something went wrong.") : v.error}});
   if (v.state == "cancelled") return json_response(200, {{"state", "error"}, {"answer", "That was cancelled."}});
   if (v.state == "unknown") return json_response(200, {{"state", "error"}, {"answer", "Max lost track of that request."}});
-  return json_response(200, {{"state", "running"}, {"answer", "Still working on it. I'll show the result in the Max app."}, {"turn_id", tid}});
+  const std::string say = is_result ? "Still working on it. I'll show the result in the Max app." : "On it.";
+  if (voice) return wav_reply(speech_wav(c, say), "running", tid, say);
+  return json_response(200, {{"state", "running"}, {"answer", say}, {"turn_id", tid}});
+}
+
+/// /api/ask/result with nothing to deliver: a silent WAV (voice) or {"state":"none"}, so the Shortcut can always call it.
+std::string nothing_reply(bool voice) {
+  if (voice) return wav_reply(silent_wav(), "none", "", "");
+  return json_response(200, {{"state", "none"}, {"answer", ""}});
 }
 
 /// "yes"/"no" as a boolean or as dictated text ("Yes." is fine).
@@ -502,7 +578,8 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::str
           return ask_err(r.first, r.second);
         }
         log_info("phone", "Siri instruction of {} bytes from \"{}\" queued", ab.text.size(), dev->name);
-        return ask_reply(c, *id, 0, {}, wants_voice(parse_object(body)));
+        siri_mark(c, dev->id, *id, false);
+        return ask_reply(c, dev->id, *id, 0, {}, wants_voice(parse_object(body)));
       }
       case Kind::AskConfirm: {
         const json j = parse_object(body);
@@ -513,7 +590,18 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::str
         uint64_t v0 = 0;
         c.bridge.poll(tid, 0, 0, v0);
         if (!c.bridge.confirm(tid, cid, *yes)) return ask_err(404, "There is no question waiting for an answer.");
-        return ask_reply(c, tid, v0, cid, wants_voice(j));
+        return ask_reply(c, dev->id, tid, v0, cid, wants_voice(j));
+      }
+      case Kind::AskResult: {
+        const bool voice = wants_voice(parse_object(body));
+        std::string tid;
+        {
+          std::lock_guard lk(c.siri.mu);
+          const auto it = c.siri.last.find(dev->id);
+          if (it != c.siri.last.end() && !it->second.delivered) tid = it->second.tid;
+        }
+        if (tid.empty()) return nothing_reply(voice);
+        return ask_reply(c, dev->id, tid, 0, {}, voice, true);
       }
       case Kind::Listen: {
         const auto ct = head.headers.find("content-type");
@@ -592,6 +680,7 @@ PhoneConfig PhoneConfig::from_config(const Json& cfg) {
   if (s.contains("tailscale") && s["tailscale"].is_boolean()) c.tailscale = s["tailscale"].get<bool>();
   if (s.contains("speak_on_pc") && s["speak_on_pc"].is_boolean()) c.speak_on_pc = s["speak_on_pc"].get<bool>();
   if (s.contains("voice_on_phone") && s["voice_on_phone"].is_boolean()) c.voice_on_phone = s["voice_on_phone"].get<bool>();
+  if (s.contains("siri_quick_ms") && s["siri_quick_ms"].is_number()) c.siri_quick_ms = std::clamp(static_cast<int>(s["siri_quick_ms"].get<double>()), 1000, 9000);
   if (s.contains("confirm_timeout_s") && s["confirm_timeout_s"].is_number()) c.confirm_timeout_s = std::clamp(s["confirm_timeout_s"].get<double>(), 5.0, 600.0);
   // Ill-typed allow values are kept as (invalid) text, never dropped: an emptied list would mean "this PC's /24".
   if (s.contains("allow")) {
@@ -620,6 +709,7 @@ bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::stri
   out.allow = a.entries;
   out.voice_on_phone = c.voice_on_phone;
   out.tailscale = c.tailscale;
+  out.quick_ms = c.siri_quick_ms;
   return true;
 }
 
@@ -630,7 +720,8 @@ PhoneServer::PhoneServer(PhoneBridge& bridge, PhonePairing& pairing, std::shared
       opts_(std::move(opts)),
       rate_(opts_.rate_max, opts_.rate_window_s),
       pair_rate_(opts_.pair_rate_max, opts_.rate_window_s),
-      log_limit_(1, 30.0) {}
+      log_limit_(1, 30.0),
+      siri_(std::make_shared<SiriState>()) {}
 
 PhoneServer::~PhoneServer() { stop(); }
 
@@ -790,7 +881,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           const bool needs_auth = rt.kind != Kind::Static && rt.kind != Kind::CaCer && rt.kind != Kind::Pair && rt.kind != Kind::NotFound && rt.kind != Kind::BadMethod;
           std::optional<PhoneDevice> dev;
           if (needs_auth) dev = pairing_.verify(bearer_token(head));
-          const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload || rt.kind == Kind::Ask || rt.kind == Kind::AskConfirm) && dev;  // an authorised poll or upload does not count
+          const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload || rt.kind == Kind::Ask || rt.kind == Kind::AskConfirm || rt.kind == Kind::AskResult) && dev;  // an authorised poll or upload does not count
           if (!long_poll && !rate_.allow(ip, now_s())) {
             response = err(429, "too many requests from this address");
           } else if (!host_origin_ok(head, opts_.tailscale)) {
@@ -826,7 +917,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
               }
               if (!dropped) body = buf.substr(head.head_size, head.content_length);
             }
-            if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_}, rt, head, body, dev, ip);
+            if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_, *siri_}, rt, head, body, dev, ip);
           }
         }
       }

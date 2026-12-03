@@ -350,17 +350,25 @@ talk to Max is a Siri Shortcut: it dictates your request, sends it to Max and sp
 (next to Send to PC): the sheet shows the address, a **Copy key** button (this phone's token) and these steps.
 
 1. Open Shortcuts > + > name it "Max".
-2. Add "Dictate Text" (Stop Listening: After Pause).
+2. Add "Dictate Text" (Prompt: "What should Max do?", Stop Listening: After Pause).
 3. Add "Get Contents of URL": URL = `https://<address>:8780/api/ask`; Method POST; Headers: Authorization = Bearer `<paste key>`; Request Body JSON: "text" = Dictated Text, and a second field of type Boolean "voice" = true.
-4. Add "Play Sound": Contents of URL. Max's own voice plays, also with the phone locked.
-5. Fallback without voice: leave out the "voice" field and use "Get Dictionary Value" key "answer" from Contents of URL, then "Speak Text".
-6. Note: with "voice" the reply is the WAV only when the turn finished with audio; otherwise (confirmation, still running, error, no voice) it is JSON, so "Play Sound" has nothing to play. Keep the Speak Text fallback for those.
-7. Optional (confirmations, JSON replies only, so without "voice"): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then "Get Contents of URL" POST `https://<address>:8780/api/ask/confirm` with JSON turn_id, confirm_id (from the first result) and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".
-8. Say "Hey Siri, Max", speak your request, and Siri speaks Max's answer. Tailscale must be connected when away from home.
+4. Add "Play Sound": Contents of URL.
+5. Add a second "Get Contents of URL": URL = `https://<address>:8780/api/ask/result`; Method POST; the same Authorization header; Request Body JSON: Boolean "voice" = true.
+6. Add a second "Play Sound": Contents of URL (the second one).
+7. Say "Hey Siri, Max", speak your request. Tailscale must be connected when away from home.
 
-`POST /api/ask {"text"}` waits up to 50 s (iOS drops a silent request after about 60 s) and answers `{"state":"done","answer":...,"turn_id":...}` (plus `"audio_path"` when Max's
+Max answers within a few seconds (`[phone] siri_quick_ms`, default 7000, clamped 1000-9000: Siri reports "I ran into a problem" when one
+action keeps it waiting about 10 s). For a longer task the first request returns Max's voice saying "On it." at once while Max keeps
+working, and `/api/ask/result` (step 5) waits up to the same time for this phone's latest Siri turn and plays the result; when you
+already heard the answer it returns a short silent clip. If the task is still running you hear "Still working on it. I'll show the
+result in the Max app." Without "voice" both routes return JSON (`{"state":"running","answer":"On it.","turn_id"}`, `{"state":"none","answer":""}`).
+Confirmations are JSON-only: for those add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then "Get Contents of
+URL" POST `https://<address>:8780/api/ask/confirm` with JSON turn_id, confirm_id (from the first result) and yes = Dictated Text, then
+"Get Dictionary Value" "answer" and "Speak Text". Fallback without voice: use "Get Dictionary Value" key "answer", then "Speak Text".
+
+`POST /api/ask {"text"}` waits up to `siri_quick_ms` (7 s) and answers `{"state":"done","answer":...,"turn_id":...}` (plus `"audio_path"` when Max's
 voice was made; with `"voice": true` that case is the `audio/wav` itself, headers `X-Max-State: done` and `X-Max-Answer: <URL-encoded answer>`), `{"state":"confirm","question":...,"say":"<question> Say yes or no.",...}`, `{"state":"error","answer":...}` or
-`{"state":"running","answer":"Still working on it..."}` (the result is then in the Max app). Failures (400, 401 excepted, 409, 503)
+`{"state":"running","answer":"On it.","turn_id"}` (Max keeps working; `/api/ask/result` or the Max app has the result). Failures (400, 401 excepted, 409, 503)
 carry an `"answer"` sentence too. The key is a bearer token: anyone with it can control Max, so keep it only in your Shortcut
 ("Forget paired phones" revokes it). Confirmations use the same risk gate and the same Yes/No channel as the app (see Security).
 

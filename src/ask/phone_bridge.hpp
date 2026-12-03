@@ -35,6 +35,8 @@ class PhoneBridge {
   virtual void cancel(const std::string& id) = 0;
   /// WAV (RIFF, PCM16) of Max's spoken answer, if voice for phone is on and synthesis worked.
   virtual std::optional<std::vector<uint8_t>> answer_audio(const std::string& id) = 0;
+  /// WAV of Max's voice saying `text` (same TTS as answer_audio); nullopt when it cannot.  Used for the short "On it." replies.
+  virtual std::optional<std::vector<uint8_t>> speak(const std::string& /*text*/) { return std::nullopt; }
   /// 16 kHz mono float samples -> text with the command speech model ("" = nothing heard).
   virtual std::string transcribe(const std::vector<float>& samples16k) = 0;
 };

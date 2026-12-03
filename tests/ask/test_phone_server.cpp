@@ -50,6 +50,8 @@ struct FakeBridge : PhoneBridge {
   std::vector<std::string> cancels;
   bool have_question = true;
   std::optional<std::vector<uint8_t>> wav;
+  std::optional<std::vector<uint8_t>> speech;  // what speak() returns ("On it.")
+  int speaks = 0;
   std::optional<std::string> submit(const std::string& text, const std::string& device, std::string& why) override {
     std::lock_guard lk(mu);
     if (!busy_why.empty()) {
@@ -97,6 +99,11 @@ struct FakeBridge : PhoneBridge {
   std::optional<std::vector<uint8_t>> answer_audio(const std::string& id) override {
     std::lock_guard lk(mu);
     return id == "t1" ? wav : std::nullopt;
+  }
+  std::optional<std::vector<uint8_t>> speak(const std::string&) override {
+    std::lock_guard lk(mu);
+    ++speaks;
+    return speech;
   }
   std::string transcribe(const std::vector<float>& s) override {
     std::lock_guard lk(mu);
@@ -515,7 +522,82 @@ TEST_CASE("phone server: /api/ask waits for the answer (done, error, cancelled, 
   const auto t0 = std::chrono::steady_clock::now();
   r = f.post("/api/ask", body);
   CHECK(since(t0) < 3.0);
+  CHECK(r.j == json{{"state", "running"}, {"answer", "On it."}, {"turn_id", "t1"}});
+}
+
+TEST_CASE("phone server: Siri quick reply (On it.), then /api/ask/result brings the answer; per-device; nothing twice") {
+  PhoneServerOptions o = loopback_options();
+  o.quick_ms = 300;  // the Siri budget (7 s in real life)
+  o.ask_wait_ms = 5000;
+  Fixture f(o);
+  const PairResult other = f.pairing.redeem(f.pairing.new_code(), "Other phone");
+  REQUIRE(other.ok);
+  const auto ask = [&](bool voice) { return f.post("/api/ask", json{{"text", "open chrome"}, {"voice", voice}}.dump()); };
+  const auto result = [&](bool voice, const std::string& tok) { return f.call(req("POST", "/api/ask/result", json{{"voice", voice}}.dump(), tok)); };
+  const auto finish = [&] {
+    std::lock_guard lk(f.bridge.mu);
+    f.bridge.state = "done";
+    f.bridge.version = 2;
+    f.bridge.wav = std::vector<uint8_t>{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E'};
+  };
+
+  // nothing asked yet: the Shortcut can still call result
+  Reply r = result(true, f.token);
+  REQUIRE(r.status == 200);
+  CHECK(r.header("Content-Type") == "audio/wav");
+  CHECK(r.header("X-Max-State") == "none");
+  CHECK(r.body.compare(0, 4, "RIFF") == 0);
+  CHECK(result(false, f.token).j == json{{"state", "none"}, {"answer", ""}});
+
+  // slow turn: JSON, then voice with the TTS wav (cached after the first use), then a silent WAV when TTS cannot
+  auto t0 = std::chrono::steady_clock::now();
+  r = ask(false);
+  CHECK(since(t0) < 2.0);
+  CHECK(r.j == json{{"state", "running"}, {"answer", "On it."}, {"turn_id", "t1"}});
+  f.bridge.speech = std::vector<uint8_t>{'R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'A', 'V', 'E'};
+  for (int i = 0; i < 2; ++i) {
+    r = ask(true);
+    REQUIRE(r.status == 200);
+    CHECK(r.header("Content-Type") == "audio/wav");
+    CHECK(r.header("X-Max-State") == "running");
+    CHECK(r.header("X-Max-Turn") == "t1");
+    CHECK(r.body == std::string("RIFFWAVE", 12));
+  }
+  CHECK(f.bridge.speaks == 1);
+
+  // another device never gets this turn's result
+  CHECK(result(false, other.token).j["state"] == "none");
+
+  // still running when the wait ends
+  t0 = std::chrono::steady_clock::now();
+  r = result(false, f.token);
+  CHECK(since(t0) < 2.0);
   CHECK(r.j == json{{"state", "running"}, {"answer", "Still working on it. I'll show the result in the Max app."}, {"turn_id", "t1"}});
+
+  // the turn finishes: result returns the final answer (voice WAV), once
+  finish();
+  r = result(true, f.token);
+  CHECK(r.header("X-Max-State") == "done");
+  CHECK(r.header("X-Max-Answer") == "a");
+  CHECK(r.header("Content-Length") == "12");
+  r = result(true, f.token);
+  CHECK(r.header("X-Max-State") == "none");
+  CHECK(r.body.size() > 44);  // a valid tiny silent WAV
+  CHECK(result(false, f.token).j["state"] == "none");
+
+  // an answer already delivered by /api/ask leaves nothing for result
+  r = ask(true);
+  CHECK(r.header("X-Max-State") == "done");
+  CHECK(result(true, f.token).header("X-Max-State") == "none");
+
+  // no TTS at all: running reply is a silent WAV, not an error
+  Fixture g(o);  // fresh fake: running, no TTS
+  r = g.post("/api/ask", json{{"text", "x"}, {"voice", true}}.dump());
+  CHECK(r.header("Content-Type") == "audio/wav");
+  CHECK(r.header("X-Max-State") == "running");
+  CHECK(r.body.compare(0, 4, "RIFF") == 0);
+  CHECK(g.call(req("POST", "/api/ask/result", "{}", g.token)).j["state"] == "running");  // no voice: JSON
+  CHECK(g.call(req("POST", "/api/ask/result", "{}", "")).status == 401);
 }
 
 TEST_CASE("phone server: voice:true answers with the WAV itself, JSON in every other case") {
@@ -541,7 +623,7 @@ TEST_CASE("phone server: voice:true answers with the WAV itself, JSON in every o
   CHECK(ask({{"voice", false}}).j["audio_path"] == "/api/turn/t1/audio");
   f.bridge.state = "confirm";
   r = f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"confirm_id", "c1"}, {"yes", true}, {"voice", true}}.dump());
-  CHECK(r.header("Content-Type") == "application/json");
+  CHECK(r.header("X-Max-State") == "running");  // the answered question still shows: the quick "On it." (silent WAV, no TTS in the fake)
   f.bridge.state = "confirm";
   r = ask({{"voice", true}});
   CHECK(r.j["state"] == "confirm");

@@ -219,6 +219,17 @@ std::optional<std::vector<uint8_t>> PhoneBridgeImpl::answer_audio(const std::str
   return t->audio;
 }
 
+std::optional<std::vector<uint8_t>> PhoneBridgeImpl::speak(const std::string& text) {
+  if (!opt_.voice_on_phone || !opt_.synthesize) return std::nullopt;
+  std::lock_guard synth(synth_mu_);
+  try {
+    return opt_.synthesize(text);
+  } catch (const std::exception& e) {
+    log_warn("phone", "could not make the short reply audio: {}", e.what());
+    return std::nullopt;
+  }
+}
+
 std::string PhoneBridgeImpl::transcribe(const std::vector<float>& samples16k) {
   if (!opt_.transcribe || samples16k.empty()) return {};
   try {

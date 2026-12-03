@@ -831,15 +831,13 @@
   function siriSteps(origin) {
     return [
       'Open Shortcuts \u203A + \u203A name it "Max".',
-      'Add "Dictate Text" (Stop Listening: After Pause).',
+      'Add "Dictate Text" (Prompt: "What should Max do?", Stop Listening: After Pause).',
       'Add "Get Contents of URL": URL = ' + origin + '/api/ask; Method POST; Headers: Authorization = Bearer <paste key>; ' +
         'Request Body JSON: "text" = Dictated Text, and a second field of type Boolean "voice" = true.',
-      'Add "Play Sound": Contents of URL. Max\'s own voice plays, also with the phone locked.',
-      'Fallback without voice: leave out the "voice" field, add "Get Dictionary Value" key "answer" from Contents of URL, then "Speak Text".',
-      'Optional (confirmations, without "voice"): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then ' +
-        '"Get Contents of URL" POST ' + origin + '/api/ask/confirm with JSON turn_id, confirm_id (from the first result) ' +
-        'and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".',
-      'Say "Hey Siri, Max", speak your request, and Siri speaks Max\'s answer. Tailscale must be connected when away from home.',
+      'Add "Play Sound": Contents of URL. Max answers within a few seconds; for a longer task you hear "On it." here.',
+      'Add a second "Get Contents of URL": URL = ' + origin + '/api/ask/result; Method POST; the same Authorization header; Request Body JSON: Boolean "voice" = true.',
+      'Add a second "Play Sound": Contents of URL (the second one). It plays the result once the task is done, and is silent when you already heard the answer.',
+      'Say "Hey Siri, Max", speak your request. Tailscale must be connected when away from home.',
       'Siri never asks for microphone permission. The app asks once each time you open it; to reduce that, set Settings › Apps › Safari › Microphone › Allow (iOS may still ask after a full close).',
     ];
   }

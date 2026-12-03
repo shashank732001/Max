@@ -116,17 +116,22 @@ and changes nothing.
 ## Siri Shortcut (hands-free, app closed)
 
 An iOS home-screen web app cannot keep the mic or JS running in the background, so hands-free use is a Siri Shortcut ("Hey Siri,
-Max": Dictate Text, Get Contents of URL, Speak Text). Two synchronous routes, same auth / Host / Origin / limits as the other `/api` routes:
+Max": Dictate Text, Get Contents of URL, Play Sound, Get Contents of URL (result), Play Sound). Three synchronous routes, same auth / Host / Origin / limits as the other `/api` routes:
 
 - `POST /api/ask {"text"}` submits like `/api/say`, then waits in the bridge's 1 s poll slices (so `stop()` stays fast) until the turn is done /
-  error / cancelled or needs a confirmation, at most `ask_wait_ms` (50 s; iOS drops a silent request after about 60 s). 200 with `{"state":"done","answer","turn_id"}` (+ `"audio_path":
+  error / cancelled or needs a confirmation, at most `min(ask_wait_ms, quick_ms)` (`[phone] siri_quick_ms`, default 7 s, clamped 1-9 s: Siri reports a problem when one Shortcut action blocks ~10 s, though the Shortcut keeps running). 200 with `{"state":"done","answer","turn_id"}` (+ `"audio_path":
   "/api/turn/<id>/audio"` when answer audio exists; it is synthesized before replying, omitted if that fails), `{"state":"confirm","question",
-  "turn_id","confirm_id","say"}`, `{"state":"error","answer"}` (error and cancelled) or `{"state":"running","answer":"Still working on it. ..."}`.
+  "turn_id","confirm_id","say"}`, `{"state":"error","answer"}` (error and cancelled) or, when the budget ends first, `{"state":"running","answer":"On it.","turn_id"}` (with `"voice"`: a WAV of "On it." made once through the bridge's `speak()` and cached, a tiny silent WAV if TTS cannot; headers `X-Max-State: running`, `X-Max-Turn`). Max keeps working on the turn.
   400 / 409 / 503 carry both `"error"` and a speakable `"answer"`.
   Optional `"voice": true` (or "true"/"yes") on `/api/ask` and `/api/ask/confirm`: a turn that ends done with audio is answered with the
   WAV itself (`audio/wav`, `X-Max-State: done`, `X-Max-Answer` URL-encoded, 1000 bytes at most), so the Shortcut needs one request
   (Get Contents of URL, then Play Sound). Everything else stays JSON (the bridge cannot synthesize an arbitrary sentence). A fifth of
   `ask_wait_ms` is held back for the synthesis. Every 400 is logged at INFO with its fixed reason only, never URL, token or body.
+- `POST /api/ask/result {"voice":true}` (Bearer): waits up to the same budget for THIS device's most recent Siri turn (tracked per device id in the
+  server) and returns its final answer in the `/api/ask` shapes. Nothing to deliver (no turn, or its final answer already went out in `/api/ask` or an
+  earlier result call) = a 0.1 s silent WAV (`X-Max-State: none`) or `{"state":"none","answer":""}`, so Play Sound never errors. Still running =
+  "Still working on it. I'll show the result in the Max app." Confirm state = the gate question as JSON (`/api/ask/confirm` as before).
+  Another device's turn is never returned.
 - `POST /api/ask/confirm {"turn_id","confirm_id","yes"}` (`yes` boolean or the dictated string "yes" / "no", else 400) answers the gate like
   `/api/confirm`, then waits and replies in the same shapes (the just-answered question is not reported again).
 - Authorised ask calls are treated like long polls: they do not count toward the 60/min limit (bad tokens still do) and hold one connection

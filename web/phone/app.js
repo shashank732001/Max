@@ -462,8 +462,27 @@
     return '';
   }
 
+  // One MediaStream per app launch: iOS re-prompts on every new getUserMedia in a home-screen app, so reuse it for
+  // every recording and release it when the page is hidden (privacy, mic indicator off).
+  let micStream = null;
+
+  function releaseStream() {
+    if (micStream) micStream.getTracks().forEach((t) => t.stop());
+    micStream = null;
+  }
+
+  async function getStream() {
+    if (!micStream || !micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+      releaseStream();
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    micStream.getTracks().forEach((t) => { t.enabled = true; });
+    return micStream;
+  }
+
+  // Between recordings the shared stream stays open but silent (no audio is captured).
   function stopTracks(m) {
-    if (m.stream) m.stream.getTracks().forEach((t) => t.stop());
+    if (m.stream) m.stream.getTracks().forEach((t) => { t.enabled = false; });
   }
 
   function micAbort(m, msg) {
@@ -490,8 +509,10 @@
   }
 
   async function beginCapture(m) {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await getStream();
     m.stream = stream;
+    if (m.cancelled) return micAbort(m);
+    if (document.hidden) { releaseStream(); return micAbort(m); }
     if (mic !== m) { stopTracks(m); return; }
     // Released while the permission prompt was open: don't record a surprise, tell the user.
     if (m.released && Date.now() - m.t0 > RELEASE_RACE_MS) {
@@ -570,6 +591,8 @@
     if (m.done) return;
     m.done = true;
     stopTracks(m);
+    if (mic === m) mic = null;   // free the button now: decoding and the upload can take seconds
+    if (m.cancelled) return;
     try {
       const short = m.mode === 'toggle' ? "Tap again when you're done" : 'Hold the button while you speak';
       const blob = new Blob(m.chunks, { type: (m.rec && m.rec.mimeType) || m.mime || 'audio/mp4' });
@@ -585,14 +608,14 @@
       const pcm = toPcm16(MaxAudio.mixToMono(chans), buf.sampleRate, RATE);
       if (pcm.byteLength < RATE * 2 * 0.25) return notify(short);
       await sendAudio(pcm);
-    } finally {
-      if (mic === m) mic = null;
+    } catch (e) {
+      notify("Couldn't send the recording");
     }
   }
 
   function micError(e) {
     return e && e.name === 'NotAllowedError'
-      ? 'Microphone is off. Allow it for Safari in Settings › Safari › Microphone'
+      ? 'Microphone is off. Allow it in Settings › Apps › Safari › Microphone'
       : 'Could not start the microphone.';
   }
 
@@ -628,6 +651,16 @@
     }
   }
 
+  // Sliding well off the button while holding cancels: nothing is sent.
+  el.mic.addEventListener('pointermove', (ev) => {
+    const m = mic;
+    if (!m || !m.held || m.cancelled) return;
+    const r = el.mic.getBoundingClientRect(), pad = 40;
+    if (ev.clientX >= r.left - pad && ev.clientX <= r.right + pad && ev.clientY >= r.top - pad && ev.clientY <= r.bottom + pad) return;
+    m.cancelled = true;
+    notify('Cancelled');
+    if (m.state === 'recording') finishRecording();   // onRecorded drops it
+  });
   el.mic.addEventListener('pointerup', onMicUp);
   el.mic.addEventListener('pointercancel', onMicUp);
   el.mic.addEventListener('contextmenu', (ev) => ev.preventDefault());
@@ -810,6 +843,7 @@
         '"Get Contents of URL" POST ' + origin + '/api/ask/confirm with JSON turn_id, confirm_id (from the first result) ' +
         'and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".',
       'Say "Hey Siri, Max", speak your request, and Siri speaks Max\'s answer. Tailscale must be connected when away from home.',
+      'Siri never asks for microphone permission. The app asks once each time you open it; to reduce that, set Settings › Apps › Safari › Microphone › Allow (iOS may still ask after a full close).',
     ];
   }
 
@@ -849,8 +883,9 @@
 
   // ---- Start-up ----
 
+  window.addEventListener('pagehide', releaseStream);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden) return releaseStream();
     refreshStatus();
     if (pendingSpeech && speakerIsOn()) {
       const p = pendingSpeech;

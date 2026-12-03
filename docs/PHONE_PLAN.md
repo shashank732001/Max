@@ -140,3 +140,14 @@ Max": Dictate Text, Get Contents of URL, Speak Text). Two synchronous routes, sa
    channel, answer audio WAV, GUI "Pair a phone" / "Forget paired phones", `--check` row; tests `tests/app/test_phone_bridge.cpp`.
 4. Security + end-to-end: review of all of the above, `tests/ask/phone_e2e` (client over TLS on loopback against a fake
    bridge), `docs/GATE_REVIEW.md` entry for the phone confirmation channel, README section, `config.example.toml`.
+
+## iOS microphone permission
+
+Problem: the home-screen app asks for the mic every time it is launched from a closed state.
+
+- iOS does not persist getUserMedia grants for home-screen (standalone) web apps. WebKit bugs [215884](https://bugs.webkit.org/show_bug.cgi?id=215884) (standalone re-prompts; 14.5 reduced per-page prompts but the grant is still not kept across sessions; fix would be in Safari's standalone implementation, no delegate exposed) and [280394](https://lists.webkit.org/pipermail/webkit-unassigned/2024-September/1186699.html) (request to persist, no "always allow" for Home Screen apps) are still open. Apple forum reports: [788518](https://developer.apple.com/forums/thread/788518), [797987](https://developer.apple.com/forums/thread/797987).
+- Safari tabs behave better: Settings > Apps > Safari > Microphone (Allow) and per-site Website Settings (aA menu) apply to Safari tabs. Whether they cover the standalone app is not documented; reports say only the blanket Safari setting helps ("Allow" for all sites), so it is worth setting but not guaranteed.
+- Navigator permissions API: Safari supports `permissions.query({name:'microphone'})` only in newer versions and it cannot grant anything; not used (there is no pre-prompt UI to skip).
+- Not verified on a device (no iPhone here): re-prompting when stopping tracks and calling getUserMedia again within one session, and the indicator behaviour of `track.enabled=false`. WebKit keeps capture (and the orange dot) active while a track is live, even if disabled.
+- Fix in app.js: one MediaStream per launch, reused for every recording (new MediaRecorder each time); between recordings tracks are disabled; the stream is stopped on `visibilitychange` (hidden) and `pagehide`, so the next launch/foreground press asks at most once and the indicator is off in the background.
+- Siri ("Hey Siri, Max") uses the Shortcuts Dictate Text action and never asks for the app's mic permission. The Siri sheet says so.

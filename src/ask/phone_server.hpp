@@ -52,6 +52,7 @@ struct PhoneServerOptions {
   double rate_window_s = 60;
   int pair_rate_max = 5;         // POST /api/pair per address per window
   int max_wait_ms = 25000;       // longest long poll
+  int ask_wait_ms = 50000;       // POST /api/ask (Siri Shortcut): longest wait; iOS gives up on a silent request after ~60 s
   // POST /api/upload (docs/PHONE_PLAN.md "Photo upload"): streamed to disk, own limits and timeouts.
   std::filesystem::path upload_dir;            // empty = <Pictures>\Max uploads; tests give a temp folder
   uint64_t upload_max_bytes = 200ull << 20;    // 413 above this

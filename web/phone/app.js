@@ -41,6 +41,7 @@
   let noticeTimer = 0;
   let answerUrl = '';
   let silentUrl = '';
+  let pendingSpeech = null;   // an answer that could not be played yet (page hidden): { id, text, hasAudio }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -233,6 +234,7 @@
     const t = { id, version: 0, bubble };
     turn = t;
     setBusy(true);
+    startKeepAlive();
     follow(t);
   }
 
@@ -282,6 +284,7 @@
     hideConfirm();
     setBusy(false);
     if (v.state === 'done' && speakerIsOn()) speakAnswer(t.id, v.answer, v.has_audio);
+    else stopPlayback();
   }
 
   // ---- Risk-gate confirm card ----
@@ -360,12 +363,46 @@
   function unlockAudio() {
     try {
       if (!silentUrl) silentUrl = URL.createObjectURL(wavFromPcm(new Int16Array(RATE / 10), RATE));
+      el.player.loop = false;
       el.player.src = silentUrl;
       el.player.play().catch(() => { /* still locked: the speech fallback covers it */ });
     } catch (e) { /* ignore */ }
   }
 
+  // Lock-screen / background playback (best effort): while a turn runs, loop silence on the unlocked <audio> element so iOS keeps the
+  // page alive, then swap in the answer audio on that same element, even when the page is hidden.
+  function setSession(artist, state) {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      if (typeof MediaMetadata === 'function') navigator.mediaSession.metadata = new MediaMetadata({ title: 'Max', artist });
+      navigator.mediaSession.playbackState = state;
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearSession() {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+    } catch (e) { /* ignore */ }
+  }
+
+  function startKeepAlive() {
+    if (!speakerIsOn() || !silentUrl) return;
+    try {
+      el.player.loop = true;
+      el.player.src = silentUrl;
+      el.player.play().catch(() => { /* not unlocked: no keep-alive, the answer still plays when the page is visible */ });
+      setSession('Thinking\u2026', 'playing');
+    } catch (e) { /* ignore */ }
+  }
+
+  el.player.addEventListener('ended', () => { if (!el.player.loop) clearSession(); });
+
   function stopPlayback() {
+    pendingSpeech = null;
+    clearSession();
+    try { el.player.loop = false; } catch (e) { /* ignore */ }
     try { el.player.pause(); } catch (e) { /* ignore */ }
     try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
   }
@@ -378,13 +415,18 @@
         if (!speakerIsOn()) return;
         if (answerUrl) URL.revokeObjectURL(answerUrl);
         answerUrl = URL.createObjectURL(blob);
+        el.player.loop = false;
         el.player.src = answerUrl;
+        setSession((text || '').slice(0, 60), 'playing');
         await el.player.play();
         return;
       } catch (e) {
         if (e.status === 401) return;
       }
     }
+    // speechSynthesis cannot run in the background: wait until the page is visible again.
+    if (document.hidden) { pendingSpeech = { id, text, hasAudio }; return; }
+    clearSession();
     speakText(text);
   }
 
@@ -749,10 +791,72 @@
     if (files.length && !uploadRun) sendFiles(files);
   });
 
+  // ---- Siri setup ----
+  const siri = { btn: $('siri-btn'), sheet: $('siri-sheet'), url: $('siri-url'), key: $('siri-key'), copy: $('siri-copy'),
+                 copied: $('siri-copied'), steps: $('siri-steps'), close: $('siri-close') };
+
+  function siriSteps(origin) {
+    return [
+      'Open Shortcuts \u203A + \u203A name it "Max".',
+      'Add "Dictate Text" (Stop Listening: After Pause).',
+      'Add "Get Contents of URL": URL = ' + origin + '/api/ask; Method POST; Headers: Authorization = Bearer <paste key>; ' +
+        'Request Body JSON: key "text" = Dictated Text.',
+      'Add "Get Dictionary Value": key "answer" from Contents of URL.',
+      'Add "Speak Text": Dictionary Value.',
+      'Optional, Max\'s own voice: instead of "Speak Text", add "Get Dictionary Value" key "audio_path", then "Get Contents of URL" ' +
+        'GET ' + origin + ' + audio_path (same Authorization header), then "Play Sound" on the result. It plays with the phone locked. ' +
+        'Keep "Speak Text" as the simple fallback.',
+      'Optional (confirmations): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then ' +
+        '"Get Contents of URL" POST ' + origin + '/api/ask/confirm with JSON turn_id, confirm_id (from the first result) ' +
+        'and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".',
+      'Say "Hey Siri, Max", speak your request, and Siri speaks Max\'s answer. Tailscale must be connected when away from home.',
+    ];
+  }
+
+  siri.btn.addEventListener('click', () => {
+    siri.url.value = location.origin + '/api/ask';
+    siri.copied.hidden = true;
+    siri.steps.replaceChildren(...siriSteps(location.origin).map((t) => {
+      const li = document.createElement('li');
+      li.textContent = t;
+      return li;
+    }));
+    siri.sheet.hidden = false;
+  });
+  siri.close.addEventListener('click', () => {
+    siri.sheet.hidden = true;
+    siri.key.value = '';
+    siri.key.className = 'sr-only';
+    siri.key.setAttribute('aria-hidden', 'true');
+    siri.key.tabIndex = -1;
+  });
+  siri.copy.addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(token); ok = true; } catch (e) { /* fall back to selecting */ }
+    if (!ok) {
+      siri.key.value = token;
+      siri.key.className = 'field';
+      siri.key.removeAttribute('aria-hidden');
+      siri.key.removeAttribute('tabindex');
+      siri.key.focus();
+      siri.key.select();
+      siri.key.setSelectionRange(0, token.length);
+      try { ok = document.execCommand('copy'); } catch (e) { /* user copies by hand */ }
+    }
+    siri.copied.textContent = ok ? 'Key copied.' : 'Select the key above and copy it.';
+    siri.copied.hidden = false;
+  });
+
   // ---- Start-up ----
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshStatus();
+    if (document.hidden) return;
+    refreshStatus();
+    if (pendingSpeech && speakerIsOn()) {
+      const p = pendingSpeech;
+      pendingSpeech = null;
+      speakAnswer(p.id, p.text, p.hasAudio);
+    }
   });
   setInterval(refreshStatus, 30000);
 

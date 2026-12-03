@@ -89,7 +89,7 @@ std::string json_text(const json& j) { return j.dump(-1, ' ', false, json::error
 std::string json_response(int status, const json& j) { return respond(status, "application/json", json_text(j), true); }
 std::string err(int status, std::string_view msg, std::string_view extra = {}) { return respond(status, "application/json", json_text({{"error", std::string(msg)}}), true, extra); }
 
-enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
+enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Ask, AskConfirm, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
 struct Routed {
   Kind kind = Kind::NotFound;
   std::string path;     // without the query
@@ -119,6 +119,8 @@ Routed classify(const HttpHead& h) {
   else if (p == "/api/pair") pick(Kind::Pair, "POST");
   else if (p == "/api/status") pick(Kind::Status, "GET");
   else if (p == "/api/say") pick(Kind::Say, "POST");
+  else if (p == "/api/ask") pick(Kind::Ask, "POST");
+  else if (p == "/api/ask/confirm") pick(Kind::AskConfirm, "POST");
   else if (p == "/api/listen") pick(Kind::Listen, "POST");
   else if (p == "/api/upload") pick(Kind::Upload, "POST");
   else if (p == "/api/confirm") pick(Kind::Confirm, "POST");
@@ -359,11 +361,60 @@ struct Ctx {
 };
 
 /// A refused submit: "already running" style reasons are 409, everything else (not ready, locked, shutting down) 503.
-std::string submit_failed(const std::string& why) {
+std::pair<int, std::string> submit_refusal(const std::string& why) {
   const std::string w = lower(why);
   const bool busy = w.find("already") != std::string::npos || w.find("running") != std::string::npos || w.find("queued") != std::string::npos ||
                     w.find("busy") != std::string::npos;
-  return err(busy ? 409 : 503, why.empty() ? (busy ? "Max is already working on a phone instruction." : "Max is not ready.") : why);
+  return {busy ? 409 : 503, why.empty() ? (busy ? "Max is already working on a phone instruction." : "Max is not ready.") : why};
+}
+std::string submit_failed(const std::string& why) {
+  const auto r = submit_refusal(why);
+  return err(r.first, r.second);
+}
+
+/// Siri Shortcuts speak "answer" whatever the status, so every /api/ask failure carries one.
+std::string ask_err(int status, const std::string& msg) { return respond(status, "application/json", json_text({{"error", msg}, {"answer", msg}}), true); }
+
+/// Wait (in the bridge's 1 s poll slices, so stop() stays fast) until the turn is finished or needs a confirmation, then reply.
+/// `ignore_cid`: a confirmation just answered, still shown by the bridge until the turn moves on.
+std::string ask_reply(Ctx& c, const std::string& tid, uint64_t since, const std::string& ignore_cid) {
+  const double deadline = now_s() + c.opts.ask_wait_ms / 1000.0;
+  uint64_t version = since;
+  PhoneTurnView v;
+  for (;;) {
+    const int left = static_cast<int>((deadline - now_s()) * 1000);
+    v = c.bridge.poll(tid, since, std::clamp(left, 0, 1000), version);
+    since = version;
+    if ((v.state == "confirm" && v.confirm_id != ignore_cid) || v.state == "done" || v.state == "error" || v.state == "cancelled" || v.state == "unknown") break;
+    if (c.stopping || deadline - now_s() <= 0) break;
+  }
+  if (v.state == "done") {
+    json j = {{"state", "done"}, {"answer", v.answer.empty() ? std::string("Done.") : v.answer}, {"turn_id", tid}};
+    if (v.has_audio) {  // Max's own voice for "Play Sound"; made now if needed, omitted when synthesis fails
+      const auto wav = c.bridge.answer_audio(tid);
+      if (wav && !wav->empty()) j["audio_path"] = "/api/turn/" + tid + "/audio";
+    }
+    return json_response(200, j);
+  }
+  if (v.state == "confirm" && v.confirm_id != ignore_cid)
+    return json_response(200, {{"state", "confirm"}, {"question", v.confirm_question}, {"turn_id", tid}, {"confirm_id", v.confirm_id}, {"say", v.confirm_question + " Say yes or no."}});
+  if (v.state == "error") return json_response(200, {{"state", "error"}, {"answer", v.error.empty() ? std::string("Something went wrong.") : v.error}});
+  if (v.state == "cancelled") return json_response(200, {{"state", "error"}, {"answer", "That was cancelled."}});
+  if (v.state == "unknown") return json_response(200, {{"state", "error"}, {"answer", "Max lost track of that request."}});
+  return json_response(200, {{"state", "running"}, {"answer", "Still working on it. I'll show the result in the Max app."}, {"turn_id", tid}});
+}
+
+/// "yes"/"no" as a boolean or as dictated text ("Yes." is fine).
+std::optional<bool> parse_yes(const json& y) {
+  if (y.is_boolean()) return y.get<bool>();
+  if (!y.is_string()) return std::nullopt;
+  std::string t = lower(y.get<std::string>());
+  while (!t.empty() && (std::isspace(static_cast<unsigned char>(t.back())) || t.back() == '.' || t.back() == '!' || t.back() == ',')) t.pop_back();
+  const size_t a = t.find_first_not_of(" \t\r\n");
+  t = a ==std::string::npos ? std::string() : t.substr(a);
+  if (t == "yes") return true;
+  if (t == "no") return false;
+  return std::nullopt;
 }
 
 std::string start_turn(Ctx& c, const std::string& text, const PhoneDevice& dev, const char* via, const std::string& heard_for_listen) {
@@ -404,6 +455,30 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::str
         const AskBody ab = parse_ask_body(body);
         if (!ab.ok) return err(400, ab.error);
         return start_turn(c, ab.text, *dev, "typed", {});
+      }
+      case Kind::Ask: {
+        const AskBody ab = parse_ask_body(body);
+        if (!ab.ok) return ask_err(400, ab.error);
+        if (c.opts.ready && !c.opts.ready()) return ask_err(503, "Max is not ready. Is the vault unlocked?");
+        std::string why;
+        const auto id = c.bridge.submit(ab.text, dev->name, why);
+        if (!id) {
+          const auto r = submit_refusal(why);
+          return ask_err(r.first, r.second);
+        }
+        log_info("phone", "Siri instruction of {} bytes from \"{}\" queued", ab.text.size(), dev->name);
+        return ask_reply(c, *id, 0, {});
+      }
+      case Kind::AskConfirm: {
+        const json j = parse_object(body);
+        const auto yes = j.is_null() || !j.contains("yes") ? std::nullopt : parse_yes(j["yes"]);
+        if (!yes) return ask_err(400, "Say yes or no.");
+        const std::string tid = str_of(j, "turn_id"), cid = str_of(j, "confirm_id");
+        if (!valid_turn_id(tid) || cid.empty() || cid.size() > 64) return ask_err(400, "I need the turn and confirmation numbers.");
+        uint64_t v0 = 0;
+        c.bridge.poll(tid, 0, 0, v0);
+        if (!c.bridge.confirm(tid, cid, *yes)) return ask_err(404, "There is no question waiting for an answer.");
+        return ask_reply(c, tid, v0, cid);
       }
       case Kind::Listen: {
         const auto ct = head.headers.find("content-type");
@@ -680,7 +755,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           const bool needs_auth = rt.kind != Kind::Static && rt.kind != Kind::CaCer && rt.kind != Kind::Pair && rt.kind != Kind::NotFound && rt.kind != Kind::BadMethod;
           std::optional<PhoneDevice> dev;
           if (needs_auth) dev = pairing_.verify(bearer_token(head));
-          const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload) && dev;  // an authorised poll or upload does not count
+          const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload || rt.kind == Kind::Ask || rt.kind == Kind::AskConfirm) && dev;  // an authorised poll or upload does not count
           if (!long_poll && !rate_.allow(ip, now_s())) {
             response = err(429, "too many requests from this address");
           } else if (!host_origin_ok(head, opts_.tailscale)) {

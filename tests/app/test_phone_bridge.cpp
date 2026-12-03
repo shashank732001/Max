@@ -577,6 +577,17 @@ TEST_CASE("phone e2e: TLS, assets, certificate chain, pairing, say, listen, audi
   CHECK(s.post("/api/listen", std::string(3201, '\0'), "audio/L16; rate=16000").status == 400);   // odd sample count
   CHECK(s.call("POST /api/listen HTTP/1.1\r\nHost: 127.0.0.1:8780\r\nAuthorization: Bearer " + s.token +
                "\r\nContent-Type: audio/L16; rate=16000\r\nContent-Length: 2097152\r\n\r\n").status == 413);  // refused before the body is read
+  // Siri route: one synchronous call through the real bridge returns the answer text and Max's own voice
+  r = s.post("/api/ask", json{{"text", "what time is it"}}.dump());
+  REQUIRE(r.status == 200);
+  CHECK(r.j["state"] == "done");
+  CHECK(r.j["answer"] == "It is noon.");
+  REQUIRE(r.j.contains("audio_path"));
+  r = s.get(r.j["audio_path"].get<std::string>());
+  CHECK(r.status == 200);
+  CHECK(r.header("Content-Type") == "audio/wav");
+  CHECK(!r.header("Content-Length").empty());
+  CHECK(s.post("/api/ask", json{{"text", "hi"}}.dump(), "application/json", false).status == 401);
   // one at a time (409), cancel
   s.p.r.brain->first_delay_ms = 5000;
   id = s.say("do something slow");

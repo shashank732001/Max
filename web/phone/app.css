@@ -375,3 +375,12 @@ input:focus-visible {
 @media (min-width: 700px) {
   .screen { max-width: 640px; margin: 0 auto; }
 }
+
+/* ---- Siri setup sheet ---- */
+.siri-btn { margin-left: 0; padding: 0 12px; }
+.siri { max-height: 80vh; overflow-y: auto; }
+.siri-card { padding: 14px 16px; background: #171A2B; }
+.siri-card h2 { margin: 0 0 6px; font-size: 18px; }
+.siri-card .btn { margin-top: 10px; width: 100%; }
+.siri-steps { margin: 12px 0; padding-left: 20px; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.siri-steps li { margin-bottom: 6px; }

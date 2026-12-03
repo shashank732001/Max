@@ -113,6 +113,24 @@ and changes nothing.
 - Another address is another web origin: the phone pairs once more and gets its own token and home-screen icon.
 - `--check` phone row: "tailscale on (100.x.y.z)", "tailscale on, not connected" or "tailscale off".
 
+## Siri Shortcut (hands-free, app closed)
+
+An iOS home-screen web app cannot keep the mic or JS running in the background, so hands-free use is a Siri Shortcut ("Hey Siri,
+Max": Dictate Text, Get Contents of URL, Speak Text). Two synchronous routes, same auth / Host / Origin / limits as the other `/api` routes:
+
+- `POST /api/ask {"text"}` submits like `/api/say`, then waits in the bridge's 1 s poll slices (so `stop()` stays fast) until the turn is done /
+  error / cancelled or needs a confirmation, at most `ask_wait_ms` (50 s; iOS drops a silent request after about 60 s). 200 with `{"state":"done","answer","turn_id"}` (+ `"audio_path":
+  "/api/turn/<id>/audio"` when answer audio exists; it is synthesized before replying, omitted if that fails), `{"state":"confirm","question",
+  "turn_id","confirm_id","say"}`, `{"state":"error","answer"}` (error and cancelled) or `{"state":"running","answer":"Still working on it. ..."}`.
+  400 / 409 / 503 carry both `"error"` and a speakable `"answer"`.
+- `POST /api/ask/confirm {"turn_id","confirm_id","yes"}` (`yes` boolean or the dictated string "yes" / "no", else 400) answers the gate like
+  `/api/confirm`, then waits and replies in the same shapes (the just-answered question is not reported again).
+- Authorised ask calls are treated like long polls: they do not count toward the 60/min limit (bad tokens still do) and hold one connection
+  for the wait; the read timeouts do not apply to the wait.
+- Audio: the WAV stays available while the turn is among the bridge's last 4 turns, with `Content-Type: audio/wav` and `Content-Length`.
+- The page's "Siri" sheet shows the address, a Copy key button and the Shortcut steps. Background playback of replies from the page itself is
+  best effort: a looped silent clip on the unlocked `<audio>` element plus Media Session metadata while a turn runs, then the answer WAV on that element.
+
 ## Work split (parallel)
 
 1. Server/API + certificate + pairing store: `src/ask/phone_server.*`, `phone_pair.*`, `phone_cert.*` (may extend `tls.*`),

@@ -241,5 +241,9 @@ case (the new behaviour is behind a C++-only flag or matches no corpus row); the
     * The request needs the phone's bearer token (paired with a code shown on this PC); the channel adds no way to approve anything without it. A
       phone turn is subject to the same `begin_turn()` taint reset, the same audit entries (`asked`, `result`, `reply` = "yes" / "no") and the same
       tool registry as a voice turn.
+    * The Siri Shortcut routes (`POST /api/ask`, `POST /api/ask/confirm`) use this same phone confirmation channel: the gate question is returned as
+      `state = "confirm"` and answered with a yes / no ("yes" / "no" text or a boolean) from a paired device (bearer token); it ends in the same
+      `PhoneBridge::confirm`. REPEAT-tier questions are still not approvable (the bridge never supplies the challenge words), and no answer within
+      `[phone] confirm_timeout_s` is a No (the turn ends as declined, never an allow). An anything-else answer is a 400 and answers nothing.
     Divergence from voice: none in decisions; the confirmation is not spoken and no chime plays on the PC. A stolen paired phone can approve what
     its owner could approve by voice (CONFIRM tier, not REPEAT): "Forget paired phones" in the settings panel revokes every token.

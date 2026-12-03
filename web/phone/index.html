@@ -49,6 +49,7 @@
         </svg>
         <span>Send to PC</span>
       </button>
+      <button id="siri-btn" class="pc-btn siri-btn" type="button" aria-label="Set up Siri"><span>Siri</span></button>
       <input id="file-input" type="file" multiple hidden>
       <button id="speaker" class="icon-btn" type="button" aria-pressed="false" aria-label="Speak Max's answers">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -59,6 +60,22 @@
       </button>
     </header>
     <div id="upload-sheet" class="upload-sheet" hidden></div>
+
+    <section id="siri-sheet" class="upload-sheet siri" role="dialog" aria-labelledby="siri-title" hidden>
+      <div class="card glass siri-card">
+        <h2 id="siri-title">Talk to Max with Siri</h2>
+        <p class="muted">Works with the app closed and the phone locked.</p>
+        <label for="siri-url">Address</label>
+        <input id="siri-url" class="field" type="text" readonly>
+        <button id="siri-copy" class="btn" type="button">Copy key</button>
+        <input id="siri-key" class="sr-only" type="text" readonly tabindex="-1" aria-hidden="true">
+        <p id="siri-copied" class="muted small" role="status" hidden></p>
+        <p class="error">Anyone with this key can control Max &mdash; keep it only in your Shortcut</p>
+        <ol id="siri-steps" class="siri-steps"></ol>
+        <p class="muted small">Spoken replies keep playing when you lock the phone if you sent from the app with the speaker on; for fully hands-free use Siri.</p>
+        <button id="siri-close" class="btn primary" type="button">Close</button>
+      </div>
+    </section>
 
     <div id="chat" class="chat" role="log" aria-live="polite"></div>
 

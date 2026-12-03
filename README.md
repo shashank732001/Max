@@ -343,6 +343,30 @@ as if you had said it aloud, answer shown as text and optionally played on the p
   photos I sent") to open that folder in Explorer. It goes through the same risk gate as the other quick commands, by voice or
   from the phone.
 
+### Talk to Max with Siri (app closed or phone locked)
+
+An iPhone home-screen web app cannot keep the microphone or its JavaScript running in the background, so the hands-free way to
+talk to Max is a Siri Shortcut: it dictates your request, sends it to Max and speaks the answer. In the phone page tap **Siri**
+(next to Send to PC): the sheet shows the address, a **Copy key** button (this phone's token) and these steps.
+
+1. Open Shortcuts > + > name it "Max".
+2. Add "Dictate Text" (Stop Listening: After Pause).
+3. Add "Get Contents of URL": URL = `https://<address>:8780/api/ask`; Method POST; Headers: Authorization = Bearer `<paste key>`; Request Body JSON: key "text" = Dictated Text.
+4. Add "Get Dictionary Value": key "answer" from Contents of URL.
+5. Add "Speak Text": Dictionary Value.
+6. Optional, Max's own voice: instead of "Speak Text", add "Get Dictionary Value" key "audio_path", then "Get Contents of URL" GET `https://<address>:8780` + audio_path (same Authorization header), then "Play Sound" on the result. It plays with the phone locked. Keep "Speak Text" as the simple fallback.
+7. Optional (confirmations): add "Get Dictionary Value" "state"; "If" state is "confirm": "Dictate Text", then "Get Contents of URL" POST `https://<address>:8780/api/ask/confirm` with JSON turn_id, confirm_id (from the first result) and yes = Dictated Text, then "Get Dictionary Value" "answer" and "Speak Text".
+8. Say "Hey Siri, Max", speak your request, and Siri speaks Max's answer. Tailscale must be connected when away from home.
+
+`POST /api/ask {"text"}` waits up to 50 s (iOS drops a silent request after about 60 s) and answers `{"state":"done","answer":...,"turn_id":...}` (plus `"audio_path"` when Max's
+voice was made), `{"state":"confirm","question":...,"say":"<question> Say yes or no.",...}`, `{"state":"error","answer":...}` or
+`{"state":"running","answer":"Still working on it..."}` (the result is then in the Max app). Failures (400, 401 excepted, 409, 503)
+carry an `"answer"` sentence too. The key is a bearer token: anyone with it can control Max, so keep it only in your Shortcut
+("Forget paired phones" revokes it). Confirmations use the same risk gate and the same Yes/No channel as the app (see Security).
+
+From the app itself, spoken replies keep playing after you lock the phone when you sent the instruction in the app with the
+speaker on (best effort on iOS: a silent loop keeps the page's audio session alive until the answer arrives).
+
 ### Away from home (Tailscale)
 
 Max is never opened to the internet (no router ports, no public DNS). To reach it away from home, use

@@ -482,6 +482,125 @@ TEST_CASE("phone server: confirm, cancel, audio") {
   CHECK(f.get("/api/turn/zz/audio").status == 404);
 }
 
+TEST_CASE("phone server: /api/ask waits for the answer (done, error, cancelled, confirm, still running)") {
+  PhoneServerOptions o = loopback_options();
+  o.ask_wait_ms = 400;
+  Fixture f(o);
+  const std::string body = json{{"text", "what time is it"}}.dump();
+  f.bridge.state = "done";
+  Reply r = f.post("/api/ask", body);
+  REQUIRE(r.status == 200);
+  CHECK(r.j == json{{"state", "done"}, {"answer", "a"}, {"turn_id", "t1"}});  // no audio made: no audio_path
+  f.bridge.wav = std::vector<uint8_t>{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E'};
+  r = f.post("/api/ask", body);
+  CHECK(r.j["audio_path"] == "/api/turn/t1/audio");
+  const Reply audio = f.get(r.j["audio_path"].get<std::string>());  // what the Shortcut fetches next: Content-Type and Content-Length set
+  CHECK(audio.status == 200);
+  CHECK(audio.header("Content-Type") == "audio/wav");
+  CHECK(audio.header("Content-Length") == "12");
+  f.bridge.wav.reset();
+  REQUIRE(f.bridge.submitted.size() == 2);
+  CHECK(f.bridge.submitted[0] == "what time is it");
+  f.bridge.state = "error";
+  r = f.post("/api/ask", body);
+  CHECK(r.j["state"] == "error");
+  CHECK(r.j["answer"].is_string());
+  f.bridge.state = "cancelled";
+  CHECK(f.post("/api/ask", body).j["state"] == "error");
+  f.bridge.state = "confirm";
+  r = f.post("/api/ask", body);
+  REQUIRE(r.status == 200);
+  CHECK(r.j == json{{"state", "confirm"}, {"question", "Delete it?"}, {"turn_id", "t1"}, {"confirm_id", "c1"}, {"say", "Delete it? Say yes or no."}});
+  f.bridge.state = "running";
+  const auto t0 = std::chrono::steady_clock::now();
+  r = f.post("/api/ask", body);
+  CHECK(since(t0) < 3.0);
+  CHECK(r.j == json{{"state", "running"}, {"answer", "Still working on it. I'll show the result in the Max app."}, {"turn_id", "t1"}});
+}
+
+TEST_CASE("phone server: /api/ask/confirm takes a boolean or dictated yes/no and then waits like /api/ask") {
+  PhoneServerOptions o = loopback_options();
+  o.ask_wait_ms = 400;
+  Fixture f(o);
+  f.bridge.state = "done";  // the turn has moved on once the answer is in
+  auto ask = [&](const json& yes) { return f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"confirm_id", "c1"}, {"yes", yes}}.dump()); };
+  Reply r = ask(true);
+  REQUIRE(r.status == 200);
+  CHECK(r.j["state"] == "done");
+  CHECK(r.j["answer"] == "a");
+  CHECK(!r.j.contains("audio_path"));
+  f.bridge.wav = std::vector<uint8_t>{'R', 'I', 'F', 'F'};
+  CHECK(ask(true).j["audio_path"] == "/api/turn/t1/audio");
+  f.bridge.wav.reset();
+  CHECK(ask("Yes.").status == 200);
+  CHECK(ask("no").status == 200);
+  CHECK(ask(false).status == 200);
+  REQUIRE(f.bridge.confirms.size() == 5);
+  CHECK(f.bridge.confirms[0].second == true);
+  CHECK(f.bridge.confirms[2].second == true);
+  CHECK(f.bridge.confirms[3].second == false);
+  CHECK(f.bridge.confirms[4].second == false);
+  for (const json& bad : {json("maybe"), json(1), json(nullptr), json("")}) {
+    r = ask(bad);
+    CHECK(r.status == 400);
+    CHECK(r.j["answer"].is_string());
+  }
+  CHECK(f.bridge.confirms.size() == 5);
+  r = f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"confirm_id", "zzz"}, {"yes", true}}.dump());
+  CHECK(r.status == 404);
+  CHECK(r.j["answer"].is_string());
+  CHECK(f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"yes", true}}.dump()).status == 400);
+  CHECK(f.post("/api/ask/confirm", json{{"turn_id", "t1"}, {"confirm_id", "c1"}, {"yes", true}}.dump(), false).status == 401);
+  // the same question still showing right after the answer is not reported as a new confirmation; it times out as "running"
+  f.bridge.state = "confirm";
+  CHECK(ask(true).j["state"] == "running");
+}
+
+TEST_CASE("phone server: /api/ask needs the token (nothing submitted), refuses when busy or not ready, bad bodies are 400 with an answer") {
+  bool ready = true;
+  PhoneServerOptions o = loopback_options();
+  o.ask_wait_ms = 300;
+  o.ready = [&] { return ready; };
+  Fixture f(o);
+  const std::string body = json{{"text", "hi"}}.dump();
+  CHECK(f.post("/api/ask", body, false).status == 401);
+  CHECK(f.bridge.submitted.empty());
+  CHECK(f.call(req("GET", "/api/ask", {}, f.token)).status == 405);
+  f.bridge.busy_why = "Max is already working on a phone instruction.";
+  Reply r = f.post("/api/ask", body);
+  CHECK(r.status == 409);
+  CHECK(r.j["answer"] == f.bridge.busy_why);
+  f.bridge.busy_why.clear();
+  ready = false;
+  r = f.post("/api/ask", body);
+  CHECK(r.status == 503);
+  CHECK(r.j["answer"].is_string());
+  ready = true;
+  for (const std::string& b : {std::string("garbage"), json{{"text", ""}}.dump(), json{{"text", std::string(2001, 'x')}}.dump()}) {
+    r = f.post("/api/ask", b);
+    CHECK_MESSAGE(r.status == 400, b.substr(0, 20));
+    CHECK(r.j["answer"].is_string());
+  }
+  CHECK(f.bridge.submitted.empty());
+}
+
+TEST_CASE("phone server: authorised /api/ask calls are long polls (not rate limited); stop() ends a wait") {
+  PhoneServerOptions o = loopback_options();
+  o.rate_max = 2;
+  o.ask_wait_ms = 100;
+  Fixture f(o);
+  for (int i = 0; i < 5; ++i) CHECK_MESSAGE(f.post("/api/ask", json{{"text", "hi"}}.dump()).status == 200, i);
+
+  PhoneServerOptions o2 = loopback_options();
+  Fixture g(o2);  // default 50 s wait, the fake bridge never finishes
+  std::thread asker([&] { g.post("/api/ask", json{{"text", "hi"}}.dump()); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  const auto t0 = std::chrono::steady_clock::now();
+  g.server->stop();
+  CHECK(since(t0) < 5.0);
+  asker.join();
+}
+
 TEST_CASE("phone server: 60 requests a minute per address, bad tokens count, authorised polls do not") {
   PhoneServerOptions o = loopback_options();
   o.rate_max = 6;

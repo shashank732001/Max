@@ -6,11 +6,18 @@
   --muted: #B4BACD;
   --glass: rgba(255, 255, 255, 0.07);
   --glass-edge: rgba(255, 255, 255, 0.16);
+  --sheet: #171A2B;
   --danger: #FF7B8A;
   --ok: #4FE39A;
   --warn: #F5C451;
   --focus: #A9B6FF;
-  --radius: 18px;
+  --radius: 20px;
+  --gutter: 12px;
+  /* Overridable so a test can simulate a notch without a device. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
 }
 
 * { box-sizing: border-box; }
@@ -35,46 +42,59 @@ html, body {
   height: 70vmax;
   border-radius: 50%;
   filter: blur(70px);
-  opacity: 0.42;
+  opacity: 0.4;
   pointer-events: none;
   z-index: 0;
 }
 .g1 { top: -25vmax; left: -20vmax; background: radial-gradient(circle, var(--accent-a), transparent 65%); }
 .g2 { bottom: -30vmax; right: -25vmax; background: radial-gradient(circle, var(--accent-b), transparent 65%); }
 
+/* One full-screen column. The status bar is translucent, so the top inset is real padding. */
 .screen {
   position: fixed;
   inset: 0;
+  height: 100vh;
+  height: 100dvh;
   z-index: 1;
   display: flex;
   flex-direction: column;
+  gap: 10px;
   padding:
-    max(env(safe-area-inset-top), 12px)
-    max(env(safe-area-inset-right), 16px)
-    max(env(safe-area-inset-bottom), 12px)
-    max(env(safe-area-inset-left), 16px);
-  gap: 12px;
+    calc(var(--safe-t) + 8px)
+    calc(var(--safe-r) + var(--gutter))
+    calc(var(--safe-b) + 10px)
+    calc(var(--safe-l) + var(--gutter));
+  min-width: 0;
 }
 
 .glass {
   background: var(--glass);
   border: 1px solid var(--glass-edge);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: 0.2px; }
+.card { border-radius: var(--radius); }
+
+h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.2px; }
+h2 { margin: 0; }
 p { margin: 0; }
 .muted { color: var(--muted); }
 .small { font-size: 14px; }
-.help { color: var(--muted); font-size: 14px; margin-top: 14px; }
-.error { color: var(--danger); font-size: 15px; margin-top: 10px; }
+.help { color: var(--muted); font-size: 14px; margin-top: 14px; line-height: 1.4; }
+.error { color: var(--danger); font-size: 15px; margin-top: 10px; line-height: 1.4; }
 .notice {
   color: var(--warn);
   font-size: 15px;
+  line-height: 1.35;
   text-align: center;
-  padding: 0 8px;
+  align-self: center;
+  max-width: 100%;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(10, 12, 22, 0.75);
+  overflow-wrap: anywhere;
 }
 
 .sr-only {
@@ -92,7 +112,6 @@ p { margin: 0; }
   width: 100%;
   max-width: 380px;
   padding: 24px 20px;
-  border-radius: var(--radius);
 }
 .pair-card h1 { margin-bottom: 8px; }
 .pair-card label {
@@ -102,6 +121,7 @@ p { margin: 0; }
   font-size: 14px;
 }
 #pair-form { display: flex; flex-direction: column; }
+#pair-form .btn { width: 100%; margin-top: 18px; min-height: 52px; }
 .code {
   font-size: 28px;
   letter-spacing: 8px;
@@ -119,7 +139,7 @@ p { margin: 0; }
   background: rgba(8, 10, 20, 0.55);
   color: var(--text);
   font: inherit;
-  font-size: 16px; /* 16px stops iOS zooming on focus */
+  font-size: 17px; /* 16px or more stops iOS zooming on focus */
   -webkit-appearance: none;
   appearance: none;
 }
@@ -143,7 +163,13 @@ p { margin: 0; }
   background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
   color: #fff;
 }
-.btn.stop { border-color: rgba(255, 123, 138, 0.5); color: var(--danger); }
+.btn.stop {
+  align-self: center;
+  min-width: 120px;
+  border-color: rgba(255, 123, 138, 0.5);
+  background: rgba(255, 123, 138, 0.12);
+  color: var(--danger);
+}
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 button:focus-visible,
@@ -152,14 +178,15 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
+/* Round 44x44 icon buttons for the top bar. */
 .icon-btn {
-  margin-left: auto;
+  flex: none;
   width: 44px;
   height: 44px;
   border-radius: 50%;
   border: 1px solid var(--glass-edge);
   background: rgba(255, 255, 255, 0.08);
-  color: var(--muted);
+  color: var(--text);
   display: grid;
   place-items: center;
   padding: 0;
@@ -167,16 +194,44 @@ input:focus-visible {
   touch-action: manipulation;
 }
 .icon-btn svg { width: 22px; height: 22px; }
-.icon-btn[aria-pressed="true"] { color: var(--text); background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); }
+.icon-btn:disabled { opacity: 0.5; cursor: default; }
+.icon-btn[aria-pressed="true"] { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
+.icon-btn[aria-pressed="false"] { color: var(--muted); }
 .icon-btn[aria-pressed="false"] #speaker-waves { opacity: 0.35; }
 
-/* ---- Header ---- */
+/* ---- Top bar ---- */
 .top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--radius);
+}
+.brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px 10px 16px;
-  border-radius: var(--radius);
+  min-width: 0;
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+#status-text {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex: none;
 }
 .dot {
@@ -202,16 +257,30 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 2px;
+  padding: 6px 4px;
+  /* Soft edges where messages scroll under the top bar and the composer. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+.chat:empty::before {
+  content: "Ask Max anything, or hold the mic to talk.";
+  margin: auto;
+  padding: 0 24px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 16px;
+  line-height: 1.4;
 }
 .bubble {
-  max-width: 82%;
+  max-width: 80%;
   padding: 10px 14px;
-  border-radius: 18px;
-  line-height: 1.35;
+  border-radius: 20px;
+  font-size: 17px;
+  line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   border: 1px solid var(--glass-edge);
+  background: var(--glass);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -224,11 +293,11 @@ input:focus-visible {
 }
 .bubble.max {
   align-self: flex-start;
-  background: var(--glass);
   border-bottom-left-radius: 6px;
 }
 .bubble.sys {
   align-self: center;
+  max-width: 90%;
   color: var(--muted);
   font-size: 14px;
   background: transparent;
@@ -239,61 +308,132 @@ input:focus-visible {
 .bubble .meta { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
 .bubble.pending::after { content: "\2026"; color: var(--muted); }
 
-/* ---- Confirm card ---- */
-.confirm { border-radius: var(--radius); padding: 14px; flex: none; }
-.confirm p { margin-bottom: 12px; font-size: 17px; }
+/* ---- Bottom dock: confirm card, notice, Stop, composer ---- */
+.dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.confirm { padding: 14px; }
+.confirm p { margin-bottom: 12px; font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
 .row { display: flex; gap: 10px; }
 .row .btn { flex: 1; }
 
-/* ---- Composer ---- */
 .composer {
   display: flex;
+  align-items: center;
   gap: 8px;
-  padding: 8px;
-  border-radius: 22px;
-  flex: none;
+  padding: 6px;
+  border-radius: 26px;
 }
 .composer .field {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  min-height: 48px;
   border: none;
   background: transparent;
   box-shadow: none;
-  min-height: 44px;
+  padding: 10px 12px;
 }
-.composer .btn { min-height: 44px; border-radius: 16px; }
-
-/* ---- Photo upload ---- */
-.pc-btn {
-  margin-left: auto;
+.composer:focus-within { border-color: rgba(169, 182, 255, 0.55); }
+.composer .field:focus-visible { outline: none; }
+.composer .send {
   flex: none;
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 14px;
-  border-radius: 22px;
-  border: 1px solid var(--glass-edge);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
-  font: inherit;
-  font-size: 15px;
-  cursor: pointer;
-  touch-action: manipulation;
+  min-height: 48px;
+  min-width: 68px;
+  padding: 0 16px;
+  border-radius: 20px;
 }
-.pc-btn svg { width: 20px; height: 20px; }
-.pc-btn:disabled { opacity: 0.5; cursor: default; }
-.top .icon-btn { margin-left: 0; }
-.upload-sheet {
+
+/* ---- Mic (hold to talk) ---- */
+.mic-wrap {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+}
+.ring {
   position: absolute;
-  z-index: 5;
-  left: max(env(safe-area-inset-left), 16px);
-  right: max(env(safe-area-inset-right), 16px);
-  top: calc(max(env(safe-area-inset-top), 12px) + 72px);
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--accent-a);
+  opacity: 0;
+  transform: scale(1);
+  pointer-events: none;
 }
-.upload { background: #171A2B; padding: 12px 14px; border-radius: 18px; }
-.upload-title { font-size: 15px; overflow-wrap: anywhere; }
+.ring.live {
+  opacity: calc(0.25 + var(--lvl, 0) * 0.75);
+  transform: scale(calc(1 + var(--lvl, 0) * 0.45));
+  transition: transform 90ms linear, opacity 90ms linear;
+}
+.mic {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
+  color: #fff;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  box-shadow: 0 6px 18px rgba(79, 95, 232, 0.45);
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: pointer;
+}
+.mic svg { width: 22px; height: 22px; }
+.mic.recording { background: linear-gradient(135deg, #E8546A, #E07A4F); box-shadow: 0 6px 18px rgba(232, 84, 106, 0.45); }
+.mic:disabled { opacity: 0.5; }
+
+/* ---- Bottom sheets: Send to PC progress and Siri setup ---- */
+.upload-sheet {
+  position: fixed;
+  z-index: 5;
+  left: max(calc(var(--safe-l) + 10px), calc(50vw - 330px));
+  right: max(calc(var(--safe-r) + 10px), calc(50vw - 330px));
+  bottom: 0;
+  max-height: 82vh;
+  max-height: 82dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: calc(var(--safe-b) + 10px);
+  animation: sheet-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sheet-in {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.upload,
+.siri-card {
+  background: var(--sheet);
+  border: 1px solid var(--glass-edge);
+  border-radius: 26px 26px 22px 22px;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.45);
+  padding: 10px 18px 18px;
+}
+/* Grab handle. Pure CSS, so the JS builds the same markup as before. */
+.upload::before,
+.siri-card::before {
+  content: "";
+  display: block;
+  width: 40px;
+  height: 5px;
+  margin: 0 auto 14px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.upload-title { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .upload-bar {
   height: 6px;
-  margin: 10px 0;
+  margin: 12px 0;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.12);
   overflow: hidden;
@@ -307,59 +447,29 @@ input:focus-visible {
 .upload-note {
   color: var(--muted);
   font-size: 14px;
-  line-height: 1.35;
+  line-height: 1.4;
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
 .upload-note:empty { display: none; }
-.upload .btn { font-size: 15px; padding: 0 14px; }
+.upload > .btn,
+.siri-card > .btn { width: 100%; margin-top: 12px; }
 
-/* ---- Mic ---- */
-.mic-row {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding-top: 4px;
-  min-height: 108px;
+.siri-card h2 { margin: 0 0 6px; font-size: 20px; font-weight: 700; }
+.siri-card label {
+  display: block;
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 14px;
 }
-.mic-wrap { position: relative; width: 92px; height: 92px; display: grid; place-items: center; }
-.ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 3px solid var(--accent-a);
-  opacity: 0;
-  transform: scale(1);
-  pointer-events: none;
+.siri-steps {
+  margin: 12px 0;
+  padding-left: 22px;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-.ring.live {
-  opacity: calc(0.25 + var(--lvl, 0) * 0.75);
-  transform: scale(calc(1 + var(--lvl, 0) * 0.45));
-  transition: transform 90ms linear, opacity 90ms linear;
-}
-.mic {
-  position: relative;
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
-  color: #fff;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  box-shadow: 0 10px 30px rgba(79, 95, 232, 0.45);
-  touch-action: none;
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  user-select: none;
-  cursor: pointer;
-}
-.mic svg { width: 34px; height: 34px; }
-.mic.recording { background: linear-gradient(135deg, #E8546A, #E07A4F); box-shadow: 0 10px 30px rgba(232, 84, 106, 0.45); }
-.mic:disabled { opacity: 0.5; }
+.siri-steps li { margin-bottom: 8px; }
 
 /* ---- Motion and contrast ---- */
 @media (prefers-reduced-motion: reduce) {
@@ -372,15 +482,14 @@ input:focus-visible {
   .upload-fill { transition: none; }
 }
 
+/* Wide windows (iPad, desktop browser): keep the phone column centred. */
 @media (min-width: 700px) {
-  .screen { max-width: 640px; margin: 0 auto; }
+  .screen { left: 50%; right: auto; width: 640px; margin-left: -320px; }
 }
 
-/* ---- Siri setup sheet ---- */
-.siri-btn { margin-left: 0; padding: 0 12px; }
-.siri { max-height: 80vh; overflow-y: auto; }
-.siri-card { padding: 14px 16px; background: #171A2B; }
-.siri-card h2 { margin: 0 0 6px; font-size: 18px; }
-.siri-card .btn { margin-top: 10px; width: 100%; }
-.siri-steps { margin: 12px 0; padding-left: 20px; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
-.siri-steps li { margin-bottom: 6px; }
+/* Small phones (iPhone SE, 375x667): tighter gaps, nothing clipped. */
+@media (max-height: 700px) {
+  .screen { gap: 8px; }
+  .chat { gap: 8px; }
+  .top { min-height: 56px; }
+}

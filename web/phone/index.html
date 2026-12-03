@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#0B0D17">
   <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -39,26 +39,36 @@
   <!-- Main screen -->
   <section id="main" class="screen" hidden>
     <header class="top glass">
-      <h1>Max</h1>
-      <span id="dot" class="dot" role="img" aria-label="Status: checking"></span>
-      <span id="status-text" class="muted small">Checking</span>
-      <button id="send-pc" class="pc-btn" type="button" aria-label="Send a photo or file to your PC">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2"
-                stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>Send to PC</span>
-      </button>
-      <button id="siri-btn" class="pc-btn siri-btn" type="button" aria-label="Set up Siri"><span>Siri</span></button>
-      <input id="file-input" type="file" multiple hidden>
-      <button id="speaker" class="icon-btn" type="button" aria-pressed="false" aria-label="Speak Max's answers">
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
-          <path id="speaker-waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none"
-                stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-        </svg>
-      </button>
+      <div class="brand">
+        <span id="dot" class="dot" role="img" aria-label="Status: checking"></span>
+        <div class="brand-text">
+          <h1>Max</h1>
+          <span id="status-text" class="muted">Checking</span>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="siri-btn" class="icon-btn" type="button" aria-label="Set up Siri">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button id="send-pc" class="icon-btn" type="button" aria-label="Send a photo or file to your PC">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="speaker" class="icon-btn" type="button" aria-pressed="false" aria-label="Speak Max's answers">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
+            <path id="speaker-waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none"
+                  stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
     </header>
+    <input id="file-input" type="file" multiple hidden>
     <div id="upload-sheet" class="upload-sheet" hidden></div>
 
     <section id="siri-sheet" class="upload-sheet siri" role="dialog" aria-labelledby="siri-title" hidden>
@@ -79,36 +89,36 @@
 
     <div id="chat" class="chat" role="log" aria-live="polite"></div>
 
-    <div id="confirm" class="card glass confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
-      <p id="confirm-q"></p>
-      <div class="row">
-        <button id="confirm-no" class="btn" type="button">No</button>
-        <button id="confirm-yes" class="btn primary" type="button">Yes</button>
+    <div class="dock">
+      <div id="confirm" class="card glass confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
+        <p id="confirm-q"></p>
+        <div class="row">
+          <button id="confirm-no" class="btn" type="button">No</button>
+          <button id="confirm-yes" class="btn primary" type="button">Yes</button>
+        </div>
       </div>
-    </div>
 
-    <p id="notice" class="notice" role="status" hidden></p>
+      <p id="notice" class="notice" role="status" hidden></p>
 
-    <form id="composer" class="composer glass" autocomplete="off">
-      <label for="text" class="sr-only">Instruction for Max</label>
-      <input id="text" class="field" type="text" placeholder="Tell Max something" maxlength="2000"
-             enterkeyhint="send">
-      <button id="send" class="btn primary" type="submit">Send</button>
-    </form>
-
-    <div class="mic-row">
       <button id="stop" class="btn stop" type="button" hidden>Stop</button>
-      <div class="mic-wrap">
-        <span id="ring" class="ring" aria-hidden="true"></span>
-        <button id="mic" class="mic" type="button"
-                aria-label="Hold to talk. Or tap to start, tap again to stop.">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/>
-            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
+
+      <form id="composer" class="composer glass" autocomplete="off">
+        <label for="text" class="sr-only">Instruction for Max</label>
+        <input id="text" class="field" type="text" placeholder="Tell Max something" maxlength="2000"
+               enterkeyhint="send">
+        <div class="mic-wrap">
+          <span id="ring" class="ring" aria-hidden="true"></span>
+          <button id="mic" class="mic" type="button"
+                  aria-label="Hold to talk. Or tap to start, tap again to stop.">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/>
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <button id="send" class="btn primary send" type="submit">Send</button>
+      </form>
     </div>
   </section>
 

@@ -574,7 +574,7 @@ void MaxApp::cycle() {
     ann = take_announcement();
     if (!ann) remote = take_remote();
   }
-  DuckScope duck_scope((remote && !remote->speak) ? nullptr : opt_.duck.get());  // a phone turn that is not spoken leaves the owner's media alone
+  DuckScope duck_scope(remote ? nullptr : opt_.duck.get());  // a phone/Siri turn never touches the owner's media; only the microphone does
   try {
     if (ann) run_announcement(*ann);
     else if (remote) run_remote_turn(std::move(*remote));

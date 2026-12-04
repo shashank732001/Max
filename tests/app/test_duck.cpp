@@ -442,3 +442,29 @@ TEST_CASE("app: media stays ducked through the model's turn and the follow-up wi
   r.stop();
   CHECK(d->ev() == std::vector<std::string>{"duck", "restore"});  // one pair for the whole conversation, follow-up included
 }
+
+TEST_CASE("app: a phone turn (spoken or not) never ducks the owner's media, a later microphone turn still does") {
+  Rig r;
+  auto d = std::make_shared<FakeDucker>();
+  r.opt.duck = d;
+  r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Ok."}; };
+  r.start();
+  for (bool speak : {true, false}) {
+    sleep_ms(200);  // let the app park in its wake wait: a turn posted mid-cycle also queues a hotkey-style "" wake (a mic wake, which ducks)
+    std::atomic<bool> done{false};
+    max::app::RemoteTurn t;
+    t.text = "tell me a joke";
+    t.speak = speak;
+    t.on_done = [&](bool) { done = true; };
+    std::string why;
+    REQUIRE(r.app->post_remote_turn(std::move(t), why));
+    REQUIRE(wait_until([&] { return done.load(); }));
+  }
+  CHECK(d->ev().empty());
+  { std::lock_guard lk(r.ears->mu); r.ears->wakes.push_back("what time is it"); }
+  r.ears->cv.notify_all();
+  REQUIRE(wait_until([&] { return d->ev().size() >= 2; }));
+  r.stop();
+  CHECK(d->ev() == std::vector<std::string>{"duck", "restore"});
+  CHECK(d->depth == 0);
+}

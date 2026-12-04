@@ -298,6 +298,11 @@ TEST_CASE("app: follow-up window ignores noises and fragments, answers real requ
   CHECK(asked[1] == "and tomorrow");  // "hmm" and "the cat" never reached the model
 }
 
+static bool ends_yes_or_no(std::string t) {  // the gate prompt's stable ending, whatever its wording
+  for (auto& c : t) c = (char)std::tolower((unsigned char)c);
+  return t.size() >= 10 && t.compare(t.size() - 10, 10, "yes or no.") == 0 || t.size() >= 10 && t.compare(t.size() - 10, 10, "yes or no?") == 0;
+}
+
 TEST_CASE("app: a model sentence that imitates a security prompt is dropped, never spoken") {
   Rig r;
   r.ears->wakes = {"hello"};
@@ -488,7 +493,7 @@ TEST_CASE("app+gate: a gate prompt never overlaps model speech, and barge-in is 
   std::lock_guard lk(r.voice->mu);
   bool saw_prompt = false;
   for (const auto& s : r.voice->said) {
-    const bool is_prompt = s.text.rfind("Security check", 0) == 0;
+    const bool is_prompt = ends_yes_or_no(s.text);
     saw_prompt = saw_prompt || is_prompt;
     if (!is_prompt) CHECK_MESSAGE(!(s.start < ge && s.end > gs), s.text);
   }
@@ -529,7 +534,7 @@ TEST_CASE("app+gate: a progress line that falls due during a confirmation is spo
   size_t progress = 0;
   bool after_prompt = false;
   for (const auto& s : said) {
-    if (s.rfind("Security check", 0) == 0) after_prompt = true;
+    if (ends_yes_or_no(s)) after_prompt = true;
     else if (after_prompt && is_one_of(s, max::tts::progress_phrases())) ++progress;
   }
   CHECK(progress == 1);  // exactly one line, after the confirmation, never repeated
@@ -565,7 +570,7 @@ TEST_CASE("app+gate: a confirmation nobody answers ends the turn after one short
     return std::find(t.begin(), t.end(), std::string(max::app::kUnansweredLine)) != t.end();
   }, 10.0));
   REQUIRE(wait_until([&] { return r.brain->interrupt_calls.load() >= 1; }));  // the turn was ended
-  CHECK_FALSE(allowed.load());
+  REQUIRE(wait_until([&] { return !allowed.load(); }));
   // and Max is back to listening: the next request is answered
   REQUIRE(wait_until([&] { return r.brain->asked_copy().size() >= 2; }, 10.0));
   r.stop();

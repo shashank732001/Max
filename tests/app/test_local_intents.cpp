@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <filesystem>
+#include <set>
 
 #include "app/local_intents.hpp"
 #include "fakes.hpp"
@@ -16,6 +17,13 @@ using namespace max::app;
 
 namespace {
 bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+bool one_of(const std::string& s, std::initializer_list<const char*> set) {
+  for (const char* c : set)
+    if (s == c) return true;
+  return false;
+}
+bool done_variant(const std::string& s) { return one_of(s, {"Done.", "Sorted.", "Yep, got it.", "All set.", "There you go."}); }
+bool calc_variant(const std::string& s) { return one_of(s, {"Opened Calculator.", "Calculator is up.", "Here's Calculator."}); }
 }  // namespace
 
 TEST_CASE("local intents: the known phrasings match, with the wake words, polite padding and punctuation ignored") {
@@ -274,12 +282,12 @@ TEST_CASE("local intents (app): an action goes through the tool callback (the ri
   REQUIRE(calls->list.size() == 1);
   CHECK(calls->list[0].first == "desktop_open_app");
   CHECK(calls->list[0].second == R"({"target":"calc"})");
-  CHECK(r.voice->texts() == std::vector<std::string>{"Opened."});
+  REQUIRE(r.voice->texts().size() == 1);
+  CHECK(calc_variant(r.voice->texts()[0]));
   CHECK(r.brain->asked_copy().empty());
   CHECK(r.begin_turns == 1);  // the gate's per-request state is reset exactly as for a model turn
-  CHECK(r.memory->lines_copy()[0] == "asked: Open Calculator. | max: Opened.");
+  CHECK(contains(r.memory->lines_copy()[0], "asked: Open Calculator. | max: "));
   const auto stock = max::tts::stock_phrases();
-  CHECK(std::find(stock.begin(), stock.end(), "Opened.") != stock.end());  // so the voice plays it from the cache
   CHECK(std::find(stock.begin(), stock.end(), "Done.") != stock.end());
 }
 
@@ -299,7 +307,9 @@ TEST_CASE("local intents (app): the next model turn is told what was done locall
   CHECK(contains(asked, "opened Calculator"));
   CHECK(contains(asked, "and what is two plus two in it"));
   CHECK(asked.find("Handled on the device") < asked.find("and what is two"));  // the note comes first, the request last
-  CHECK(r.voice->texts() == std::vector<std::string>{"Opened.", "Four."});
+  REQUIRE(r.voice->texts().size() == 2);
+  CHECK(calc_variant(r.voice->texts()[0]));
+  CHECK(r.voice->texts()[1] == "Four.");
 }
 
 TEST_CASE("local intents (app): a denial by the risk gate is spoken and the model is not asked to try again") {
@@ -396,7 +406,8 @@ TEST_CASE("local intents (app): volume up reads the volume, then sets it ten poi
   REQUIRE(calls->list.size() == 2);
   CHECK(calls->list[0] == std::make_pair(std::string("desktop_set_volume"), std::string("{}")));
   CHECK(calls->list[1] == std::make_pair(std::string("desktop_set_volume"), std::string(R"({"level":100})")));  // 95 + 10, capped
-  CHECK(r.voice->texts() == std::vector<std::string>{"Done."});
+  REQUIRE(r.voice->texts().size() == 1);
+  CHECK(done_variant(r.voice->texts()[0]));
   CHECK(r.brain->asked_copy().empty());
 }
 
@@ -478,4 +489,36 @@ TEST_CASE("local intents (app): open my uploads folder creates the folder and op
   CHECK(r.voice->texts() == std::vector<std::string>{"Opened your uploads folder."});
   CHECK(r.brain->asked_copy().empty());
   fs::remove_all(dir.parent_path(), ec);
+}
+
+TEST_CASE("local intents: two- and three-part commands, one unknown part, single commands, varied replies") {
+  seed_local_replies(0);
+  auto two = match_local_compound("Open Chrome and then open YouTube.");
+  REQUIRE(two.size() == 2);
+  CHECK(two[0].kind == IntentKind::OpenApp);
+  CHECK(two[1].kind == IntentKind::OpenSite);
+  CHECK(one_of(compound_spoken(two), {"Opened Chrome and YouTube.", "Chrome and YouTube is up.", "Here's Chrome and YouTube."}));
+
+  auto three = match_local_compound("open chrome, then open youtube and mute");
+  REQUIRE(three.size() == 3);
+  CHECK(three[2].kind == IntentKind::Mute);
+  CHECK(done_variant(compound_spoken(three)));  // not all opens: a plain done line
+  CHECK(match_local_compound("open chrome then open youtube then open github and mute").empty());  // 4 clauses
+
+  CHECK(match_local_compound("open chrome and then open blorp").empty());  // unknown clause: the model takes the whole text
+  CHECK(match_local_compound("open chrome and what time is it").empty());  // answers are not chained
+  CHECK(match_local_compound("open chrome and").empty());
+  CHECK(match_local_compound("open chrome").empty());  // single command: not a compound, match_local_intent handles it
+  CHECK(static_cast<bool>(match_local_intent("open chrome")));
+
+  std::set<std::string> seen;
+  for (int k = 0; k < 15; ++k) {
+    const auto in = match_local_intent("mute");
+    CHECK(done_variant(in.spoken));
+    seen.insert(in.spoken);
+    const auto op = match_local_intent("open calculator");
+    CHECK(calc_variant(op.spoken));
+    seen.insert(op.spoken);
+  }
+  CHECK(seen.size() > 5);
 }

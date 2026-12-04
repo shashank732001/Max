@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <map>
 #include <set>
@@ -133,6 +134,22 @@ const std::map<std::string, Target>& sites() {
   return m;
 }
 
+// Rotating confirmations.  A plain counter (not random) so tests can pin it with seed_local_replies().
+std::atomic<unsigned> g_reply_turn{0};
+
+std::string done_line() {
+  static const char* v[] = {"Done.", "Sorted.", "Yep, got it.", "All set.", "There you go."};
+  return v[g_reply_turn.fetch_add(1) % std::size(v)];
+}
+
+std::string opened_line(const std::string& shown) {
+  switch (g_reply_turn.fetch_add(1) % 3) {
+    case 0: return "Opened " + shown + ".";
+    case 1: return shown + " is up.";
+    default: return "Here's " + shown + ".";
+  }
+}
+
 LocalIntent answer(IntentKind k) {
   LocalIntent i;
   i.kind = k;
@@ -144,17 +161,17 @@ LocalIntent open_intent(IntentKind k, const Target& t) {
   i.kind = k;
   i.tool = "desktop_open_app";
   i.input = {{"target", t.target}};
-  i.spoken = "Opened.";
+  i.spoken = opened_line(t.shown);
   i.summary = std::string("opened ") + t.shown;
   return i;
 }
 
-LocalIntent key_intent(IntentKind k, const char* keys, const char* summary, const char* spoken = "Done.") {
+LocalIntent key_intent(IntentKind k, const char* keys, const char* summary) {
   LocalIntent i;
   i.kind = k;
   i.tool = "desktop_press_keys";
   i.input = {{"keys", keys}};
-  i.spoken = spoken;
+  i.spoken = done_line();
   i.summary = summary;
   return i;
 }
@@ -167,7 +184,7 @@ LocalIntent volume_intent(int step, const char* summary) {
   i.tool = "desktop_set_volume";
   i.input = nlohmann::json::object();
   i.volume_step = step;
-  i.spoken = "Done.";
+  i.spoken = done_line();
   i.summary = summary;
   return i;
 }
@@ -177,7 +194,7 @@ LocalIntent mute_intent(bool mute) {
   i.kind = IntentKind::Mute;
   i.tool = "desktop_set_volume";
   i.input = {{"mute", mute}};
-  i.spoken = "Done.";
+  i.spoken = done_line();
   i.summary = mute ? "muted the sound" : "unmuted the sound";
   return i;
 }
@@ -229,7 +246,7 @@ LocalIntent screen_share_intent(const char* action, const char* summary, bool ac
   i.kind = IntentKind::ScreenShare;
   i.tool = "screen_share";
   i.input = {{"action", action}};
-  i.spoken = "Done.";
+  i.spoken = done_line();
   i.summary = summary;
   i.speak_tool_text = true;
   i.speak_failure = true;
@@ -357,6 +374,45 @@ LocalIntent match_local_intent(std::string_view heard) {
   }
   if (auto it = sites().find(name); it != sites().end()) return open_intent(IntentKind::OpenSite, it->second);
   return {};
+}
+
+void seed_local_replies(unsigned seed) { g_reply_turn = seed; }
+
+// "open chrome and then open youtube": split on and / then / and then; every clause must be a plain local action (no answers, no
+// screen share, no uploads), at most 3 clauses; otherwise empty and the caller falls back to the single match / the model.
+std::vector<LocalIntent> match_local_compound(std::string_view heard) {
+  const std::vector<std::string> w = split_words(ears::normalise_heard(heard));
+  if (w.size() > 24) return {};
+  std::vector<std::string> clauses(1);
+  for (size_t k = 0; k < w.size(); ++k) {
+    if (w[k] == "and" || w[k] == "then") {
+      while (k + 1 < w.size() && (w[k + 1] == "and" || w[k + 1] == "then")) ++k;
+      clauses.emplace_back();
+    } else {
+      clauses.back() += (clauses.back().empty() ? "" : " ") + w[k];
+    }
+  }
+  if (clauses.size() < 2 || clauses.size() > 3) return {};
+  std::vector<LocalIntent> out;
+  for (const auto& c : clauses) {
+    LocalIntent i = match_local_intent(c);
+    const bool ok = i.kind == IntentKind::OpenApp || i.kind == IntentKind::OpenSite || i.kind == IntentKind::Volume ||
+                    i.kind == IntentKind::Mute || i.kind == IntentKind::Media;
+    if (!ok) return {};
+    out.push_back(std::move(i));
+  }
+  return out;
+}
+
+std::string compound_spoken(const std::vector<LocalIntent>& parts) {
+  std::vector<std::string> names;
+  for (const auto& p : parts) {
+    if (p.kind != IntentKind::OpenApp && p.kind != IntentKind::OpenSite) return done_line();
+    names.push_back(p.summary.substr(std::min<size_t>(7, p.summary.size())));  // after "opened "
+  }
+  std::string list;
+  for (size_t k = 0; k < names.size(); ++k) list += (k == 0 ? "" : k + 1 == names.size() ? " and " : ", ") + names[k];
+  return opened_line(list);
 }
 
 std::string local_answer(IntentKind kind, const LocalClock& now) {

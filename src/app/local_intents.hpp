@@ -5,6 +5,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -36,6 +37,14 @@ struct LocalIntent {
 
 /// The intent for `heard` (a transcript, any case, with punctuation), or kind None when it is not exactly one of the known requests.
 LocalIntent match_local_intent(std::string_view heard);
+
+/// Two or three plain actions joined by and / then ("open chrome and then open youtube"), each a local intent; empty when the text is
+/// not exactly that.  Run them in order and speak compound_spoken() once.  (The app must call this after match_local_intent fails.)
+std::vector<LocalIntent> match_local_compound(std::string_view heard);
+std::string compound_spoken(const std::vector<LocalIntent>& parts);
+
+/// Pin the rotation of the varied confirmations ("Done." / "Sorted." ...) for tests.
+void seed_local_replies(unsigned seed);
 
 /// "It's 4:07 PM.", "It's Sunday, November 15th.", "It's Sunday." for the three answer kinds.
 std::string local_answer(IntentKind kind, const LocalClock& now);

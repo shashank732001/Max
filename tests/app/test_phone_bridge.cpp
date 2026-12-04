@@ -192,8 +192,8 @@ TEST_CASE("phone: the risk gate's question goes to the phone; Yes carries the ac
   const std::string id = p.submit("find the text files");
   const PhoneTurnView q = wait_state(*p.bridge, id, "confirm");
   REQUIRE(q.state == "confirm");
-  CHECK(q.confirm_question.rfind("Security check.", 0) == 0);
-  CHECK(q.confirm_question.find("Yes or no?") != std::string::npos);
+  CHECK(q.confirm_question.rfind("Heads up, ", 0) == 0);
+  CHECK(q.confirm_question.find("Yes or no") != std::string::npos);
   CHECK_FALSE(q.confirm_id.empty());
   CHECK_FALSE(p.bridge->confirm(id, "wrong-id", true));  // a stale or foreign id is never taken
   CHECK(p.bridge->confirm(id, q.confirm_id, true));
@@ -612,7 +612,7 @@ TEST_CASE("phone e2e: a risk-gate question is answered on the phone over the wir
     json q = s.poll_until(id, "confirm");
     INFO(what << " " << q.dump());
     REQUIRE(q["state"] == "confirm");
-    CHECK(q["confirm_question"].get<std::string>().rfind("Security check.", 0) == 0);
+    CHECK(q["confirm_question"].get<std::string>().rfind("Heads up, ", 0) == 0);
     return std::pair<std::string, json>(id, q);
   };
   {  // yes

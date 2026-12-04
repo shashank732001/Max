@@ -184,7 +184,7 @@ TEST_CASE("gate adapter: deny -> blocked, announced aloud, reason reaches the mo
   CHECK(d["permissionDecision"] == "deny");
   CHECK_FALSE(d["permissionDecisionReason"].get<std::string>().empty());
   REQUIRE(r.said.size() == 1);
-  CHECK(r.said[0].rfind("I won't do that:", 0) == 0);
+  CHECK(r.said[0].rfind("Nah, not touching that one:", 0) == 0);
   CHECK(r.lock_held_at_say[0]);  // the dialog lock was held while the gate spoke
   CHECK(r.chimes == std::vector<std::string>{"error"});
   REQUIRE_FALSE(r.audit.empty());
@@ -203,8 +203,8 @@ TEST_CASE("gate adapter: confirm-yes allows; the same call again in the turn nee
   CHECK(f.decision("cli_1")["permissionDecision"] == "allow");
   CHECK(f.decision("cli_2")["permissionDecision"] == "allow");
   REQUIRE(r.said.size() == 1);
-  CHECK(r.said[0].rfind("Security check.", 0) == 0);
-  CHECK(r.said[0].find("Yes or no?") != std::string::npos);
+  CHECK(r.said[0].rfind("Heads up, ", 0) == 0);
+  CHECK(r.said[0].find("Yes or no") != std::string::npos);
   CHECK(r.chimes == std::vector<std::string>{"confirm"});
   CHECK(r.lock_held_at_say[0]);
   // after clear_grants (shutdown) it would ask again
@@ -417,7 +417,7 @@ TEST_CASE("wired: a delete asks aloud; 'no' and silence both refuse, 'yes' allow
     if (variant == 2) r.replies = {std::string("yes")};
     const json d = run_one(f, r, "PowerShell", kDeleteDownload);
     REQUIRE_FALSE(r.said.empty());
-    CHECK(r.said[0].rfind("Security check.", 0) == 0);
+    CHECK(r.said[0].rfind("Heads up, ", 0) == 0);
     CHECK(d["permissionDecision"] == (variant == 2 ? "allow" : "deny"));
   }
 }
@@ -476,7 +476,7 @@ TEST_CASE("wired: UI click on 'Send' asks, on 'Bold' does not; an unresolved tar
     r.replies = {std::string("yes")};
     const json d = run_one(f, r, "mcp__max__desktop_ui_click", {{"name", "Send"}});
     REQUIRE(r.said.size() == 1);
-    CHECK(r.said[0] == "Security check. I'm about to press Send in Mail. Yes or no?");
+    CHECK(r.said[0] == "Heads up, I'm about to press Send in Mail. Cool? Yes or no.");
     CHECK(r.chimes == std::vector<std::string>{"confirm"});
     CHECK(d["permissionDecision"] == "allow");
     CHECK(r.lock_held_at_say[0]);
@@ -767,7 +767,7 @@ TEST_CASE("confirmation: the ordinary ways of saying yes all go ahead, at the fi
     r.replies = {std::string(said)};
     const auto d = r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump()));
     CHECK(d.allow);
-    CHECK(r.said.size() == 1);  // only the question: "Sorry, I need a clear yes or no." was never needed
+    CHECK(r.said.size() == 1);  // only the question: "Didn't catch that. Yes or no?" was never needed
     CHECK(r.unanswered == 0);
   }
 }
@@ -783,7 +783,7 @@ TEST_CASE("confirmation: the ordinary ways of saying no decline, and a sentence 
   r.replies = {std::string("what is the weather"), std::string("yes")};
   CHECK(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
   REQUIRE(r.said.size() == 2);
-  CHECK(r.said[1] == "Sorry, I need a clear yes or no.");
+  CHECK(r.said[1] == "Didn't catch that. Yes or no?");
   // Max's own question echoed back (the microphone heard the speaker) is not an answer
   Rig e;
   e.replies = {std::string("Security check. I'm about to search for files. Yes or no?"), std::string("no")};
@@ -852,7 +852,7 @@ TEST_CASE("confirmation: the log shows the question, what was heard and the deci
   log_close();
   std::ifstream in(lo.file, std::ios::binary);
   const std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  CHECK(log.find("confirmation: Max says \"Security check.") != std::string::npos);
+  CHECK(log.find("confirmation: Max says \"Heads up,") != std::string::npos);
   CHECK(log.find("confirmation: listening for the answer") != std::string::npos);
   CHECK(log.find("confirmation: heard \"Yeah, go ahead Max\" after") != std::string::npos);
   CHECK(log.find("confirmation: decision allowed for Glob") != std::string::npos);

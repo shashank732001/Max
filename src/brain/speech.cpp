@@ -512,6 +512,12 @@ static std::string clean_u32(const S& text) {
 
 std::string clean_for_speech(std::string_view text) { return clean_u32(to_u32(text)); }
 
+static bool contains_ci(const S& s, std::u32string_view lit) {
+  for (size_t i = 0; i + lit.size() <= s.size(); ++i)
+    if (ci_prefix(s, i, lit)) return true;
+  return false;
+}
+
 bool is_gate_imitation(std::string_view sentence) {
   S s = to_u32(sentence);
   size_t a = 0, b = s.size();
@@ -520,6 +526,8 @@ bool is_gate_imitation(std::string_view sentence) {
   size_t i = a;
   while (i < b && (!is_word(s[i]) || s[i] == U'_')) ++i;
   S rest = s.substr(i, b - i);
+  // The gate's newer prompt ("Heads up, I'm about to ... Cool? Yes or no.") must not be spoken by the model either.
+  if (ci_prefix(rest, 0, U"heads up, ") && contains_ci(rest, U"yes or no")) return true;
   if (!ci_prefix(rest, 0, U"security")) return false;
   size_t j = 8, k = j;
   while (k < rest.size() && is_space(rest[k])) ++k;

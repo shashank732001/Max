@@ -43,6 +43,8 @@ TEST_CASE("speech: sentence splitter table from brain.py") {
   CHECK(split_sentences("...").empty());
   CHECK(clean_for_speech("go to www.example.org/page, please") == "go to example.org, please");
   CHECK(is_gate_imitation("Security check: say yes"));
+  CHECK(is_gate_imitation("Heads up, I'm about to delete files. Cool? Yes or no."));
+  CHECK_FALSE(is_gate_imitation("Heads up, the download is finished."));
   CHECK_FALSE(is_gate_imitation("Not a security check"));
 }
 

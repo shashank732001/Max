@@ -141,8 +141,8 @@ std::string user_text(std::string s) {
   static const std::string kOld = "Max's own program files or Python";
   static const std::string kNew = "Max's own program files";
   for (size_t at = s.find(kOld); at != std::string::npos; at = s.find(kOld, at + kNew.size())) s.replace(at, kOld.size(), kNew);
-  static const std::string kBlocked = "It's blocked for safety.";
-  static const std::string kOnly = "Only that one action is off the table; ask me anything else.";
+  static const std::string kBlocked = "It's locked down.";
+  static const std::string kOnly = "Skipping that one. Anything else is fair game.";
   for (size_t at = s.find(kBlocked); at != std::string::npos; at = s.find(kBlocked, at + kOnly.size())) s.replace(at, kBlocked.size(), kOnly);
   return s;
 }

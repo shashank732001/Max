@@ -221,7 +221,7 @@ void RiskGate::do_chime(const std::string& kind) {
 void RiskGate::announce_deny(const Verdict& v) {
   try {
     do_chime("error");
-    cb_.say("I won't do that: " + v.spoken_summary + ". It's blocked for safety.");
+    cb_.say("Nah, not touching that one: " + v.spoken_summary + ". It's locked down.");
   } catch (const std::exception&) {  // denial stands regardless
   }
 }
@@ -238,7 +238,7 @@ std::string RiskGate::pick_challenge() {
 
 std::tuple<std::string, std::optional<std::string>, std::string> RiskGate::dialogue(bool repeat, const std::string& challenge, const std::string& prompt) {
   std::optional<std::string> reply;
-  std::string retry = repeat ? "Please say: " + challenge + "." : "Sorry, I need a clear yes or no.";
+  std::string retry = repeat ? "Please say: " + challenge + "." : "Didn't catch that. Yes or no?";
   std::string retry_spoken;
   for (int attempt = 1; attempt <= 2; ++attempt) {
     std::optional<std::string> raw = cb_.listen(timeout_);
@@ -269,10 +269,10 @@ std::pair<bool, std::string> RiskGate::ask(const Verdict& v, Json record, double
   const std::string& summary = v.spoken_summary;
   std::optional<std::string> reply;
   std::string outcome = "declined", message = MSG_DECLINED;
-  std::string lead = tainted ? "After reading outside content, Max wants to" : "I'm about to";
+  std::string lead = tainted ? "after reading outside content, Max wants to" : "I'm about to";
   std::string prompt = flagged ? "I flagged this as risky, and I may have misheard you: " + summary + ". To go ahead, repeat: " + challenge + "."
-               : repeat ? "Security check. " + lead + " " + summary + ". This can't be undone. To confirm, say: " + challenge + "."
-                              : "Security check. " + lead + " " + summary + ". Yes or no?";
+               : repeat ? "Heads up, " + lead + " " + summary + ". This can't be undone. To confirm, say: " + challenge + "."
+                              : "Heads up, " + lead + " " + summary + ". Cool? Yes or no.";
   try {
     try {
       do_chime("confirm");

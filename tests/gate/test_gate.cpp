@@ -210,7 +210,7 @@ TEST_CASE("confirm_custom: the gate's own yes/no dialogue for a caller-supplied 
     auto res = g.confirm_custom("mcp__max__desktop_ui_click", in, "press Send in Mail", "UI-SEND");
     CHECK(res.first);
     REQUIRE(r.said.size() == 1);
-    CHECK(r.said[0] == "Security check. I'm about to press Send in Mail. Yes or no?");
+    CHECK(r.said[0] == "Heads up, I'm about to press Send in Mail. Cool? Yes or no.");
     CHECK(r.chimes == std::vector<std::string>{"confirm"});
     REQUIRE(r.audits.size() == 1);
     CHECK(r.audits[0]["ev"] == "gate");

@@ -30,8 +30,8 @@ std::string trim(const std::string& s) {
 
 bool contains(const std::string& s, const char* p) { return s.find(p) != std::string::npos; }
 // The gate's own wording (gate.cpp): the question, and the line it says before asking again.
-bool is_question(const std::string& t) { return contains(t, "Yes or no?") || contains(t, "say: ") || contains(t, "repeat: "); }
-bool is_retry(const std::string& t) { return t.rfind("Sorry, I need a clear yes or no.", 0) == 0 || t.rfind("Please say: ", 0) == 0; }
+bool is_question(const std::string& t) { return contains(t, "Yes or no") || contains(t, "say: ") || contains(t, "repeat: "); }
+bool is_retry(const std::string& t) { return t.rfind("Didn't catch that.", 0) == 0 || t.rfind("Please say: ", 0) == 0; }
 }  // namespace
 
 std::shared_ptr<PhoneBridgeImpl> PhoneBridgeImpl::create(MaxApp& app, Options opt) {

@@ -291,6 +291,30 @@ TEST_CASE("local intents (app): an action goes through the tool callback (the ri
   CHECK(std::find(stock.begin(), stock.end(), "Done.") != stock.end());
 }
 
+TEST_CASE("local intents (app): a two-part command runs both actions in order through the tool callback, one spoken reply, no model call") {
+  Rig r;
+  auto calls = std::make_shared<Calls>();
+  use_intents(r, calls);
+  r.ears->wakes = {"open chrome and then open youtube"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  CHECK(calls->list.size() == 2);
+  CHECK(r.voice->texts().size() == 1);
+  CHECK(r.brain->asked_copy().empty());
+}
+
+TEST_CASE("local intents (app): a two-part command stops at the first failing part and says so") {
+  Rig r;
+  auto calls = std::make_shared<Calls>();
+  use_intents(r, calls, LocalToolResult{true, false, "no"});
+  r.ears->wakes = {"open chrome and then open youtube"};
+  r.start();
+  REQUIRE(wait_until([&] { return r.memory->lines_copy().size() == 1; }));
+  CHECK(calls->list.size() == 1);
+  CHECK(r.voice->texts() == std::vector<std::string>{"I couldn't finish that, so I stopped."});
+  CHECK(r.brain->asked_copy().empty());
+}
+
 TEST_CASE("local intents (app): the next model turn is told what was done locally, so a follow-up makes sense") {
   Rig r;
   auto calls = std::make_shared<Calls>();

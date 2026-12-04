@@ -468,3 +468,23 @@ TEST_CASE("app: a phone turn (spoken or not) never ducks the owner's media, a la
   CHECK(d->ev() == std::vector<std::string>{"duck", "restore"});
   CHECK(d->depth == 0);
 }
+
+TEST_CASE("app: a phone turn posted mid-cycle queues no extra mic wake, so media is never ducked (no settle wait)") {
+  Rig r;
+  auto d = std::make_shared<FakeDucker>();
+  r.opt.duck = d;
+  r.brain->reply = [](const std::string&) { return std::vector<std::string>{"Ok."}; };
+  r.start();
+  for (int i = 0; i < 3; ++i) {  // posted right away, back to back: sometimes mid-cycle, sometimes parked
+    std::atomic<bool> done{false};
+    max::app::RemoteTurn t;
+    t.text = "tell me a joke";
+    t.on_done = [&](bool) { done = true; };
+    std::string why;
+    REQUIRE(r.app->post_remote_turn(std::move(t), why));
+    REQUIRE(wait_until([&] { return done.load(); }));
+  }
+  sleep_ms(300);  // an extra "" wake, if one were queued, would run a mic conversation by now
+  r.stop();
+  CHECK(d->ev().empty());
+}

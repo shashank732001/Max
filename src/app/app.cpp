@@ -148,7 +148,7 @@ MaxApp::MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> vo
   // "open YouTube" + a pause + "and play lo-fi music" must not run the first half.
   if (speculative_)
     ears_->set_early_veto([this](const std::string& t) {
-      return !local_command(t).empty() || ears::is_stop_word(t) || (local_intents_ && static_cast<bool>(match_local_intent(t)));
+      return !local_command(t).empty() || ears::is_stop_word(t) || (local_intents_ && (static_cast<bool>(match_local_intent(t)) || !match_local_compound(t).empty()));
     });
   ack_active_ = !text_mode_ && chimes_ && acfg_.value("ack_chime", true);
   if (ack_active_) ears_->set_on_capture([this] { on_capture(); });
@@ -196,7 +196,8 @@ std::shared_ptr<TurnTimer> MaxApp::last_timer() const { return timer(); }
 void MaxApp::begin_turn_timer() {
   auto t = std::make_shared<TurnTimer>();
   try {
-    t->update(ears_->pop_timing());
+    const auto stale = ears_->pop_timing();
+    if (!remote_) t->update(stale);  // a phone turn has no utterance of its own: the last mic one would show as a 5-60 s closed->wake
   } catch (const std::exception& e) {
     log_debug("app", "timing unavailable: {}", e.what());
   }
@@ -378,7 +379,7 @@ void MaxApp::post_announcement(const std::string& line, const std::string& then)
     std::lock_guard lk(ann_mu_);
     announcements_.push_back({line, then});
   }
-  request_listen();  // wakes wait_for_wake like the hotkey; a conversation in progress leaves it queued for the next cycle
+  if (waiting_for_wake_.load()) request_listen();  // mid-conversation the next cycle sees it pending; a queued wake would be an extra mic wake
 }
 
 bool MaxApp::post_remote_turn(RemoteTurn t, std::string& why) {
@@ -395,7 +396,7 @@ bool MaxApp::post_remote_turn(RemoteTurn t, std::string& why) {
     remote_busy_ = true;
     remote_queued_ = std::move(t);
   }
-  request_listen();  // wakes wait_for_wake like the hotkey; a conversation in progress leaves it queued for the next cycle
+  if (waiting_for_wake_.load()) request_listen();  // mid-conversation cycle() sees it pending; a queued wake would count as a hotkey press (ducks media)
   return true;
 }
 
@@ -555,12 +556,16 @@ void MaxApp::cycle() {
   std::string first;
   try {
     ears_->resume();
+    waiting_for_wake_ = true;  // before the pending check: a post lands either in the check or sees the flag
     if (announcement_pending() || remote_pending()) request_listen();  // one that arrived during the last conversation: wake the wait at once
     first = wait_for_wake_early();
+    waiting_for_wake_ = false;
   } catch (const ears::InputClosed&) {
+    waiting_for_wake_ = false;
     exit_requested_ = true;
     return;
   } catch (const std::exception& e) {
+    waiting_for_wake_ = false;
     if (exit_requested_.load()) return;
     log_error("app", "wake listener failed: {}", e.what());
     for (int i = 0; i < 10 && !exit_requested_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -730,14 +735,17 @@ std::optional<Interruption> MaxApp::say_out(const std::string& sentence, const P
 bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interruption>& outcome) {
   if (!local_intents_) return false;
   const LocalIntent in = match_local_intent(text);
-  if (!in) return false;
-  if (in.is_action() && !opt_.local_tool) return false;  // no computer control in this build: the model handles it
+  std::vector<LocalIntent> parts;  // "open chrome and then open youtube": each part runs like a single action, in order
+  if (!in) parts = match_local_compound(text);
+  const bool compound = !parts.empty();
+  if (!in && !compound) return false;
+  if ((compound || in.is_action()) && !opt_.local_tool) return false;  // no computer control in this build: the model handles it
   cancel_spec();
   set_state(State::Thinking);
   begin_turn_timer();
   auto tm = timer();
   std::string reply, did;
-  if (in.is_action()) {
+  if (compound || in.is_action()) {
     if (opt_.gate_begin_turn) {
       try {
         opt_.gate_begin_turn();
@@ -748,36 +756,57 @@ bool MaxApp::local_intent_turn(const std::string& text, std::optional<Interrupti
     if (!in.ack.empty() && (!remote_ || remote_->speak)) say(in.ack);
     LocalToolResult r;
     r.allowed = true;
-    try {
-      if (in.volume_step != 0) {
+    // nullopt: the uploads folder is not available
+    auto run_one = [&](const LocalIntent& p) -> std::optional<LocalToolResult> {
+      if (p.volume_step != 0) {
         // Read the volume, then set it a step higher or lower: two tool calls, each through the gate.
-        r = opt_.local_tool(in.tool, nlohmann::ordered_json::object());
-        const size_t at = r.text.find("Volume is ");
-        if (r.allowed && r.ok && at != std::string::npos) {
-          const int now = std::atoi(r.text.c_str() + at + 10);
-          r = opt_.local_tool(in.tool, nlohmann::ordered_json{{"level", std::clamp(now + in.volume_step, 0, 100)}});
-        } else if (r.allowed) {
-          r.ok = false;  // could not read the volume: the model deals with it
+        LocalToolResult v = opt_.local_tool(p.tool, nlohmann::ordered_json::object());
+        const size_t at = v.text.find("Volume is ");
+        if (v.allowed && v.ok && at != std::string::npos) {
+          const int now = std::atoi(v.text.c_str() + at + 10);
+          v = opt_.local_tool(p.tool, nlohmann::ordered_json{{"level", std::clamp(now + p.volume_step, 0, 100)}});
+        } else if (v.allowed) {
+          v.ok = false;  // could not read the volume: the model deals with it
+        }
+        return v;
+      }
+      nlohmann::ordered_json input(p.input);
+      if (p.kind == IntentKind::OpenUploads) {
+        const std::filesystem::path dir = opt_.uploads_dir ? opt_.uploads_dir() : ask::default_uploads_dir();
+        std::error_code ec;
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        if (dir.empty() || ec) {
+          log_warn("app", "the uploads folder is not available; the model takes the request");
+          return std::nullopt;
+        }
+        const auto u8 = dir.u8string();
+        input["target"] = std::string(u8.begin(), u8.end());
+      }
+      return opt_.local_tool(p.tool, input);
+    };
+    try {
+      if (compound) {
+        for (const auto& p : parts) {
+          r = run_one(p).value();
+          if (!r.allowed || !r.ok) break;  // stop at the first part that fails
         }
       } else {
-        nlohmann::ordered_json input(in.input);
-        if (in.kind == IntentKind::OpenUploads) {
-          const std::filesystem::path dir = opt_.uploads_dir ? opt_.uploads_dir() : ask::default_uploads_dir();
-          std::error_code ec;
-          if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-          if (dir.empty() || ec) {
-            log_warn("app", "the uploads folder is not available; the model takes the request");
-            return false;
-          }
-          const auto u8 = dir.u8string();
-          input["target"] = std::string(u8.begin(), u8.end());
-        }
-        r = opt_.local_tool(in.tool, input);
+        const auto x = run_one(in);
+        if (!x) return false;
+        r = *x;
       }
     } catch (const std::exception& e) {
       log_warn("app", "local action failed: {}", e.what());
       r.ok = false;
     }
+    if (compound && r.allowed && !r.ok) {
+      reply = "I couldn't finish that, so I stopped.";  // earlier parts may have run: never handed to the model (it would redo them)
+      did = "tried a two-part request but it failed partway";
+    } else if (compound && r.allowed) {
+      reply = compound_spoken(parts);
+      did = parts[0].summary;
+      for (size_t k = 1; k < parts.size(); ++k) did += " and " + parts[k].summary;
+    } else
     if (!r.allowed) {
       reply = strip(r.text).empty() ? std::string("That was blocked.") : strip(r.text);
       did = "tried it but the safety system blocked it";
@@ -836,7 +865,7 @@ void MaxApp::on_early(const std::string& raw) {
   if (text.empty() || exit_requested_.load() || stop_.load()) return;
   if (!local_command(text).empty() || ears::is_stop_word(text)) return;
   if (ears::is_bare_name(text, names_)) return;  // just the name: not a request, nothing to think about yet
-  if (local_intents_ && match_local_intent(text)) return;  // answered or done locally: no model call
+  if (local_intents_ && (match_local_intent(text) || !match_local_compound(text).empty())) return;  // answered or done locally: no model call
   const std::string key = normalise_key(text);
   if (spec_ && spec_->key == key) return;
   cancel_spec();
@@ -1273,7 +1302,9 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       }
     }
     const std::string o = tm->offsets();
-    if (!o.empty()) log_debug("app", "turn marks ms from speech end: {}", o);
+    const auto dl = tm->deltas_ms();
+    if (!o.empty() && !dl.empty() && dl.back().second > 15000.0) log_info("app", "slow turn, step timings ms from speech end: {}", o);  // where the time went
+    else if (!o.empty()) log_debug("app", "turn marks ms from speech end: {}", o);
   }
   {
     size_t chars = 0;

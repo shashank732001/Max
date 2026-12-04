@@ -220,6 +220,7 @@ class MaxApp {
   std::unique_ptr<Run> spec_;   // the speculative turn in flight (app thread only)
   double continue_grace_s_ = 0;  // [app] continue_grace_ms: tools stay held this long after the utterance closes; 0 = off
   std::atomic<bool> cont_flag_{false};  // the ears heard the owner start talking again (watch thread)
+  std::atomic<bool> waiting_for_wake_{false};  // cycle() is parked in the wake wait (posts only wake it then)
   bool local_intents_ = true;    // [app] local_intents
   std::string local_context_;    // what local intents did since the model last ran (prefixed to its next prompt, then cleared)
   std::mutex ack_mu_;

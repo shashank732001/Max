@@ -59,7 +59,7 @@ Ears::Ears(const Json& cfg, EarsDeps deps)
     wc.refresh_quiet_s = std::max(0.0, wake.value("stream_refresh_s", wc.refresh_quiet_s));
     wc.refresh_max_s = std::max(wc.refresh_quiet_s, wake.value("stream_refresh_max_s", wc.refresh_max_s));
     wc.dead_window_s = std::max(1.0, wake.value("watchdog_dead_s", wc.dead_window_s));
-    wc.speaking_cap_s = segcfg_.max_utterance_s + 5.0;
+    wc.speaking_cap_s = segcfg_.max_utterance_s + 2.0;
     watchdog_ = IdleWatchdog(wc);
   }
   {
@@ -101,7 +101,7 @@ std::string Ears::wait_for_wake() {
     audio::Segmenter& s;
     ~Reset() { s.hold_short = false; }
   } reset{segmenter_};
-  watchdog_.on_activity(now_s());  // a new wait: the dead-window counts from here
+  watchdog_.on_utterance(now_s());  // a new wait: the dead-window and the open-too-long clock count from here (a stale one fired right after a 36 s turn)
   lvl_start_ = 0;
   idle_had_utterance_ = false;
   wake_log("listen", "waiting for the wake word (mic {})", d_.mic->state_text());
@@ -700,7 +700,7 @@ bool Ears::continuation_speaking() {
 
 std::optional<std::string> Ears::take_continuation(double timeout_s) {
   std::unique_lock lk(cont_mu_);
-  cont_cv_.wait_for(lk, std::chrono::duration<double>(std::max(0.0, timeout_s)), [&] { return cont_state_ != Cont::Speaking; });
+  cont_cv_.wait_for(lk, std::chrono::duration<double>(std::max(0.0, timeout_s)), [&] { return cont_state_ != Cont::Speaking || closed_.load(); });
   if (cont_state_ == Cont::Ready) {
     std::string t = std::move(cont_text_);
     cont_text_.clear();
@@ -716,9 +716,12 @@ void Ears::end_continuation() {
     std::lock_guard lk(join_mu_);  // close() may run from two threads at once
     if (cont_thread_.joinable()) cont_thread_.join();
   }
-  std::lock_guard lk(cont_mu_);
-  cont_state_ = Cont::None;
-  cont_text_.clear();
+  {
+    std::lock_guard lk(cont_mu_);
+    cont_state_ = Cont::None;
+    cont_text_.clear();
+  }
+  cont_cv_.notify_all();  // take_continuation() waits on it: without this a quit during a continuation waited out its 25 s timeout
 }
 
 // ------------------------------------------------------------------------------------------ internals
@@ -1106,8 +1109,8 @@ void Ears::idle_tick(bool boundary) {
       refresh_streams(boundary ? "utterance boundary, streams are old" : "quiet");
       break;
     case IdleWatchdog::Action::EndSpeech:
-      log_warn("ears", "watchdog: an utterance has been open for over {:.0f} s; ending it and resetting the voice detector", segcfg_.max_utterance_s + 5.0);
-      wake_log("watchdog", "RECOVERED: an utterance was open for over {:.0f} s; ended it and reset the voice detector and keyword spotter", segcfg_.max_utterance_s + 5.0);
+      log_warn("ears", "watchdog: an utterance has been open for over {:.0f} s; ending it and resetting the voice detector", watchdog_.config().speaking_cap_s);
+      wake_log("watchdog", "RECOVERED: an utterance was open for over {:.0f} s; ended it and reset the voice detector and keyword spotter", watchdog_.config().speaking_cap_s);
       refresh_streams("utterance open too long");
       break;
     case IdleWatchdog::Action::ResumeMic:

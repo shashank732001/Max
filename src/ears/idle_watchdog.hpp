@@ -20,7 +20,7 @@ struct IdleWatchdogConfig {
   bool enabled = true;
   double refresh_quiet_s = 30.0;   // [wake] stream_refresh_s
   double refresh_max_s = 120.0;    // [wake] stream_refresh_max_s
-  double speaking_cap_s = 25.0;    // longer than the segmenter's max_utterance_s (20 s) by a margin
+  double speaking_cap_s = 22.0;    // segmenter max_utterance_s (20 s) + 2
   double paused_max_s = 90.0;
   double dead_window_s = 600.0;    // [wake] watchdog_dead_s
   size_t sound_frames = 100;       // frames (32 ms) of sound that make "the microphone hears something"

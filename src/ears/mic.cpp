@@ -207,6 +207,12 @@ void MicStream::start() {
     stop_ = false;
     begin_watch();
     thread_ = std::thread([this] { run(); });
+    watchdog_thread_ = std::thread([this] {
+      while (!stop_.load()) {
+        watchdog_tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      }
+    });
     log_info("ears", "microphone opened ({})", source_->description());
     wake_log("mic", "microphone opened ({})", source_->description());
   }
@@ -218,6 +224,7 @@ void MicStream::stop() {
   stop_ = true;
   cv_.notify_all();
   if (thread_.joinable()) thread_.join();
+  if (watchdog_thread_.joinable()) watchdog_thread_.join();
   if (source_ && started_.load()) source_->stop();
   if (gate_) gate_->stop();
   started_ = false;
@@ -231,7 +238,6 @@ void MicStream::run() {
     size_t got = source_->read(buf.data() + filled, kFrame - filled);
     filled += got;
     if (got > 0) note_source_data();
-    watchdog_tick();
     if (filled < kFrame) {
       std::this_thread::sleep_for(std::chrono::milliseconds(3));
       continue;

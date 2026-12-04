@@ -244,6 +244,7 @@ class MicStream {
   std::condition_variable cv_;
   std::deque<Frame> queue_;
   std::thread thread_;
+  std::thread watchdog_thread_;  // ticks watchdog_tick() apart from run(): a read / feed that blocks must still be noticed (a 38 s stall once went unseen)
   EchoMode echo_mode_ = EchoMode::Off;
   EchoGateConfig echo_cfg_;
   std::unique_ptr<EchoGate> gate_;

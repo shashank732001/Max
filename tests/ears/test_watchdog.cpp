@@ -97,9 +97,9 @@ std::string slurp(const fs::path& p) {
 TEST_CASE("watchdog: an utterance open for longer than the cap is ended once") {
   IdleWatchdog w;
   CHECK(w.tick(tick_at(0, true)) == Act::None);
-  CHECK(w.tick(tick_at(24, true)) == Act::None);
-  CHECK(w.tick(tick_at(26, true)) == Act::EndSpeech);
-  CHECK(w.tick(tick_at(27, true)) == Act::None);  // counted again from the next tick
+  CHECK(w.tick(tick_at(20, true)) == Act::None);
+  CHECK(w.tick(tick_at(23, true)) == Act::EndSpeech);
+  CHECK(w.tick(tick_at(24, true)) == Act::None);  // counted again from the next tick
   // an utterance that closes in time never trips it
   IdleWatchdog w2;
   CHECK(w2.tick(tick_at(0, true)) == Act::None);

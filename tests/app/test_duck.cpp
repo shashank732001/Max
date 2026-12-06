@@ -347,6 +347,13 @@ TEST_CASE("duck: the ledger names what is lowered, and an earlier run's leftover
   FakeBackend b4;
   b4.add("a", 0.8f);
   CHECK(DuckEngine::recover(b4, rows) == 0);
+  // The program restarted: new session key, same program, Windows kept its lowered volume.
+  FakeBackend b5;
+  b5.add("a2", 0.12f, 0.5f, 1000, "a");
+  b5.add("c", 0.12f);
+  CHECK(DuckEngine::recover(b5, rows) == 1);
+  CHECK(b5.find("a2")->volume == 0.8f);
+  CHECK(b5.find("c")->volume == 0.12f);
 }
 
 TEST_CASE("duck: settings come from [audio] with the defaults in code, out-of-range values clamped") {

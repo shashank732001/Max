@@ -199,7 +199,8 @@ int DuckEngine::recover(ISessionBackend& backend, const std::vector<LedgerRow>& 
   int n = 0;
   for (const auto& r : rows)
     for (const auto& s : list) {
-      if (s.key != r.key) continue;
+      // The key is per session instance and changes when the program restarts, but Windows keeps the lowered volume per program: match the program too.
+      if (s.key != r.key && (r.app_id.empty() || s.app_id != r.app_id)) continue;
       // Still lowered (between the ducked and the original volume): put it back.  Anything else was set by the owner since.
       if (s.volume >= r.target - kEps && s.volume < r.orig - 0.005f && backend.set_volume(s.key, r.orig)) ++n;
     }

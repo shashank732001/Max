@@ -89,7 +89,7 @@
       throw new ApiError(0, 'Network error');
     }
     let data = null;
-    if (!opt.raw) {
+    if (!opt.raw || !res.ok) {  // raw errors carry JSON too (a remote frame's 401 "session" must not unpair)
       try { data = await res.json(); } catch (e) { /* no JSON body */ }
     }
     const code = (data && data.code) || '';
@@ -101,7 +101,7 @@
       throw new ApiError(401, 'Pairing expired');
     }
     if (opt.raw) {
-      if (!res.ok) throw new ApiError(res.status, 'HTTP ' + res.status);
+      if (!res.ok) throw new ApiError(res.status, (data && data.error) || 'HTTP ' + res.status, code, data);
       return res;
     }
     if (!res.ok) throw new ApiError(res.status, (data && data.error) || 'HTTP ' + res.status, code, data);

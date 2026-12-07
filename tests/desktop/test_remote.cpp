@@ -1,0 +1,211 @@
+// Phone remote control: parsing, injection and frames against fakes.  Nothing here touches the real desktop.
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <limits>
+#include <string>
+
+#include "desktop/remote.hpp"
+
+using namespace max::desktop;
+using nlohmann::json;
+
+namespace {
+
+struct FakeInput : RemoteInputBackend {
+  struct M { double x, y; int flags, data; };
+  std::vector<M> mice;
+  std::vector<std::vector<KeyEvent>> key_calls;
+  bool normal = true;
+  int fail_after = -1;  // throw on the Nth call (0-based) across mouse+keys
+  int calls = 0;
+  void tick() { if (fail_after >= 0 && calls++ >= fail_after) throw OsError("short"); }
+  void mouse(double nx, double ny, int flags, int data) override { tick(); mice.push_back({nx, ny, flags, data}); }
+  void keys(const std::vector<KeyEvent>& k) override { tick(); key_calls.push_back(k); }
+  bool input_desktop_is_default() override { return normal; }
+};
+
+std::string parse_error(const json& ev) {
+  try {
+    parse_remote_events(ev);
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return "";
+}
+
+}  // namespace
+
+TEST_CASE("remote: every event type parses") {
+  const auto ops = parse_remote_events(json::parse(R"([
+    {"t":"move","x":0.5,"y":0.25},
+    {"t":"click","x":0,"y":1,"b":"right","n":2},
+    {"t":"down","x":0.1,"y":0.2},{"t":"up","x":0.1,"y":0.2,"b":"middle"},
+    {"t":"scroll","x":0.5,"y":0.5,"dy":-3,"dx":2},
+    {"t":"key","keys":"ctrl+shift+esc"},
+    {"t":"text","s":"hi\nthere\t!"}])"));
+  // move; click = move + 2*(down,up); down = move+down; up = move+up; scroll = move+wheel+hwheel; key; text
+  CHECK(ops.size() == 1 + 5 + 2 + 2 + 3 + 1 + 1);
+  CHECK(ops[0].k == RemoteOp::Move);
+  CHECK(ops[2].k == RemoteOp::Down);
+  CHECK(ops[2].button == 1);
+  CHECK(ops[ops.size() - 1].k == RemoteOp::Text);
+  CHECK(ops[ops.size() - 2].k == RemoteOp::Keys);
+  CHECK(ops[ops.size() - 2].keys.size() == 6);
+}
+
+TEST_CASE("remote: coordinates clamp to 0..1, bad numbers are rejected") {
+  const auto ops = parse_remote_events(json::parse(R"([{"t":"move","x":-4,"y":9}])"));
+  CHECK(ops[0].x == 0);
+  CHECK(ops[0].y == 1);
+  CHECK(parse_error(json::parse(R"([{"t":"move","x":"a","y":0}])")) == "event 0: x must be a number");
+  json nan = json::array({{{"t", "move"}, {"x", std::numeric_limits<double>::quiet_NaN()}, {"y", 0}}});  // dumps to null
+  CHECK_FALSE(parse_error(nan).empty());
+  json inf = json::array({{{"t", "move"}, {"x", 0}, {"y", std::numeric_limits<double>::infinity()}}});
+  CHECK_FALSE(parse_error(inf).empty());
+}
+
+TEST_CASE("remote: batch limits and field rules") {
+  json many = json::array();
+  for (int i = 0; i < 64; ++i) many.push_back({{"t", "move"}, {"x", 0}, {"y", 0}});
+  CHECK(parse_error(many).empty());
+  many.push_back({{"t", "move"}, {"x", 0}, {"y", 0}});
+  CHECK_FALSE(parse_error(many).empty());
+  CHECK_FALSE(parse_error(json::array()).empty());
+  CHECK_FALSE(parse_error(json::object()).empty());
+  CHECK_FALSE(parse_error(json::parse(R"([{"t":"warp"}])")).empty());
+  CHECK_FALSE(parse_error(json::parse(R"([{"t":"click","x":0,"y":0,"n":3}])")).empty());
+  CHECK_FALSE(parse_error(json::parse(R"([{"t":"click","x":0,"y":0,"b":"back"}])")).empty());
+  CHECK_FALSE(parse_error(json::parse(R"([{"t":"scroll","x":0,"y":0,"dy":16}])")).empty());
+  CHECK(parse_error(json::parse(R"([{"t":"scroll","x":0,"y":0,"dy":15,"dx":-15}])")).empty());
+}
+
+TEST_CASE("remote: text rules") {
+  CHECK(parse_error(json{{{"t", "text"}, {"s", std::string(500, 'a')}}}).empty());
+  CHECK_FALSE(parse_error(json{{{"t", "text"}, {"s", std::string(501, 'a')}}}).empty());
+  CHECK_FALSE(parse_error(json{{{"t", "text"}, {"s", ""}}}).empty());
+  CHECK_FALSE(parse_error(json{{{"t", "text"}, {"s", "a\x01" "b"}}}).empty());
+  CHECK_FALSE(parse_error(json{{{"t", "text"}, {"s", "a\rb"}}}).empty());
+  // 500 two-byte code points are fine: the limit counts code points, not bytes
+  std::string e;
+  for (int i = 0; i < 500; ++i) e += "\xC3\xA9";
+  CHECK(parse_error(json{{{"t", "text"}, {"s", e}}}).empty());
+}
+
+TEST_CASE("remote: newline in text becomes Enter") {
+  const auto ops = parse_remote_events(json{{{"t", "text"}, {"s", "a\nb"}}});
+  FakeInput be;
+  std::array<bool, 3> held{};
+  REQUIRE(send_remote_ops(ops, be, held).ok);
+  REQUIRE(be.key_calls.size() == 1);
+  bool enter = false;
+  for (const auto& k : be.key_calls[0]) enter = enter || k.vk == 0x0D;
+  CHECK(enter);
+}
+
+TEST_CASE("remote: key rules, and error messages never echo the value") {
+  CHECK_FALSE(parse_error(json{{{"t", "key"}, {"keys", "ctrl+a ctrl+b"}}}).empty());  // two combos
+  CHECK_FALSE(parse_error(json{{{"t", "key"}, {"keys", "ctrl+alt+shift+win+a"}}}).empty());  // five keys
+  const std::string msg = parse_error(json{{{"t", "key"}, {"keys", "SECRET123"}}});
+  CHECK_FALSE(msg.empty());
+  CHECK(msg.find("SECRET123") == std::string::npos);
+  for (const json& ev : {json{{{"t", "SECRET123"}}}, json{{{"t", "move"}, {"x", "SECRET123"}, {"y", 0}}},
+                         json{{{"t", "click"}, {"x", 0}, {"y", 0}, {"b", "SECRET123"}}},
+                         json{{{"t", "text"}, {"s", "SECRET123\x01"}}}, json{{{"t", "key"}, {"keys", 5}}}}) {
+    const std::string m = parse_error(ev);
+    CHECK_FALSE(m.empty());
+    CHECK(m.find("SECRET123") == std::string::npos);
+  }
+  CHECK(parse_error(json{{{"t", "key"}, {"keys", "volumeup"}}}).empty());
+}
+
+TEST_CASE("remote: ops reach the backend with the right flags") {
+  FakeInput be;
+  std::array<bool, 3> held{};
+  const auto ops = parse_remote_events(json::parse(R"([{"t":"click","x":0.5,"y":1,"b":"right"},{"t":"scroll","x":0,"y":0,"dy":2,"dx":1}])"));
+  const auto r = send_remote_ops(ops, be, held);
+  CHECK(r.ok);
+  CHECK(r.sent == static_cast<int>(ops.size()));
+  REQUIRE(be.mice.size() == 6);
+  CHECK(be.mice[1].flags == 0x0008);  // right down
+  CHECK(be.mice[2].flags == 0x0010);
+  CHECK(be.mice[1].x == 0.5);
+  CHECK(be.mice[1].y == 1);
+  CHECK(be.mice[4].flags == 0x0800);
+  CHECK(be.mice[4].data == -240);  // positive dy scrolls the content down
+  CHECK(be.mice[5].flags == 0x1000);
+  CHECK(be.mice[5].data == 120);
+  CHECK(held == std::array<bool, 3>{});
+}
+
+TEST_CASE("remote: the secure desktop is refused before anything is sent") {
+  FakeInput be;
+  be.normal = false;
+  std::array<bool, 3> held{};
+  const auto r = send_remote_ops(parse_remote_events(json::parse(R"([{"t":"move","x":0,"y":0},{"t":"text","s":"x"}])")), be, held);
+  CHECK_FALSE(r.ok);
+  CHECK(r.code == "secure_desktop");
+  CHECK(be.mice.empty());
+  CHECK(be.key_calls.empty());
+}
+
+TEST_CASE("remote: a short SendInput gives blocked and stops") {
+  FakeInput be;
+  be.fail_after = 2;
+  std::array<bool, 3> held{};
+  const auto ops = parse_remote_events(json::parse(R"([{"t":"click","x":0,"y":0},{"t":"key","keys":"a"}])"));
+  const auto r = send_remote_ops(ops, be, held);
+  CHECK_FALSE(r.ok);
+  CHECK(r.code == "blocked");
+  CHECK(r.sent == 2);
+  CHECK(be.key_calls.empty());
+}
+
+TEST_CASE("remote: held buttons are tracked and released") {
+  FakeInput be;
+  std::array<bool, 3> held{};
+  REQUIRE(send_remote_ops(parse_remote_events(json::parse(R"([{"t":"down","x":0.3,"y":0.3},{"t":"down","x":0.3,"y":0.3,"b":"right"},{"t":"up","x":0.3,"y":0.3,"b":"right"}])")), be, held).ok);
+  CHECK(held == std::array<bool, 3>{true, false, false});
+  be.mice.clear();
+  release_held(be, held);
+  REQUIRE(be.mice.size() == 1);
+  CHECK(be.mice[0].flags == 0x0004);
+  CHECK(be.mice[0].x < 0);  // stays where the cursor is
+  CHECK(held == std::array<bool, 3>{});
+  release_held(be, held);
+  CHECK(be.mice.size() == 1);
+}
+
+TEST_CASE("remote: frames are scaled down, never up; grab failures give capture") {
+  const Grabber g = [](const std::string& mode) {
+    CHECK(mode == "screen");
+    Bitmap b;
+    b.width = 2000;
+    b.height = 1000;
+    return GrabResult{b, ""};
+  };
+  int ew = 0, eh = 0;
+  const JpegEncoder enc = [&](const Bitmap&, int w, int h) {
+    ew = w;
+    eh = h;
+    return std::vector<uint8_t>{0xFF, 0xD8};
+  };
+  std::string code;
+  auto f = remote_frame(1000, code, g, enc);
+  REQUIRE(f);
+  CHECK(f->w == 1000);
+  CHECK(f->h == 500);
+  CHECK(ew == 1000);
+  CHECK(eh == 500);
+  f = remote_frame(2560, code, g, enc);
+  REQUIRE(f);
+  CHECK(f->w == 2000);
+  CHECK(f->h == 1000);
+  const Grabber bad = [](const std::string&) { return GrabResult{std::nullopt, "no"}; };
+  CHECK_FALSE(remote_frame(1000, code, bad, enc));
+  CHECK(code == "capture");
+  const JpegEncoder boom = [](const Bitmap&, int, int) -> std::vector<uint8_t> { throw OsError("x"); };
+  code.clear();
+  CHECK_FALSE(remote_frame(1000, code, g, boom));
+  CHECK(code == "capture");
+}

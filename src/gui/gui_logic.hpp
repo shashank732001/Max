@@ -3,6 +3,7 @@
 // secret-wiping helpers.  Everything here is unit tested without a display (tests/gui).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <future>
@@ -20,6 +21,10 @@ struct Hotkey {
   unsigned mods = 0;  // RegisterHotKey modifier bits: Alt 1, Ctrl 2, Shift 4, Win 8
   unsigned vk = 0;    // virtual-key code
 };
+/// The tray item for a timed pause: "Resume now (paused until 14:30)", with " tomorrow" when the pause ends after midnight.
+/// Both times are Unix seconds, shown in local time.
+std::string pause_label(std::int64_t until_unix, std::int64_t now_unix);
+
 /// "ctrl+alt+m", "Ctrl+Shift+F9", "win+space": modifiers (ctrl, alt, shift, win) joined by '+', then one key (a letter, a digit, F1-F24, space).
 /// At least one modifier is required (a bare letter would steal typing).  nullopt for "" (off) or anything else.
 std::optional<Hotkey> parse_hotkey(std::string_view spec);

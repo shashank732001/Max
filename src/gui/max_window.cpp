@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cwchar>
+#include <ctime>
 #include <deque>
 #include <future>
 #include <optional>
@@ -63,6 +64,7 @@ constexpr UINT kWmEvents = WM_APP + 1;   // the worker queued events
 constexpr UINT kWmQuitNow = WM_APP + 2;  // finish Quit (the worker has been told to stop)
 constexpr UINT kWmTray = WM_APP + 3;     // notification-area callback
 constexpr UINT_PTR kTimerAnim = 1;       // 16 / 33 ms from Renderer::next_frame_ms, only while something moves
+constexpr UINT_PTR kTimerPause = 2;      // the tray pause ends: Start listening again
 constexpr UINT kTrayId = 1;
 constexpr int kHotkeyId = 0x4D58;  // push-to-talk (RegisterHotKey id)
 constexpr UINT kCmdOpen = 1001;
@@ -71,6 +73,8 @@ constexpr UINT kCmdAutostart = 1003;
 constexpr UINT kCmdQuit = 1004;
 constexpr UINT kCmdWakeLog = 1005;
 constexpr UINT kCmdPair = 1006;
+constexpr UINT kCmdPause30 = 1007;
+constexpr UINT kCmdPause60 = 1008;
 constexpr int kLogicalW = 380;
 constexpr int kLogicalH = 560;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -359,6 +363,12 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case kCmdToggle:
           toggle_run();
           break;
+        case kCmdPause30:
+          pause_listening(30);
+          break;
+        case kCmdPause60:
+          pause_listening(60);
+          break;
         case kCmdWakeLog:
           open_wake_log();
           break;
@@ -388,6 +398,9 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTimerAnim) {
         paint_now();
         update_timer();
+      } else if (wp == kTimerPause) {
+        KillTimer(hwnd_, kTimerPause);
+        resume_after_pause();
       }
       return 0;
     case WM_KEYDOWN:
@@ -692,7 +705,34 @@ void MaxWindow::register_hotkey() {
   }
 }
 
+// Tray pause: Stop listening now and Start listening again when the timer fires.  Not saved: a restart clears it.  A reminder
+// that came due during the pause is handled at the next start by the grace rule in the reminders engine.
+void MaxWindow::pause_listening(UINT minutes) {
+  if (!running_ || quitting_) return;
+  wake_log("listen", "listening paused for {} minutes (tray menu)", minutes);
+  pause_until_ = static_cast<std::int64_t>(std::time(nullptr)) + static_cast<std::int64_t>(minutes) * 60;
+  stop_max();
+  SetTimer(hwnd_, kTimerPause, minutes * 60u * 1000u, nullptr);
+}
+
+void MaxWindow::cancel_pause() {
+  pause_until_ = 0;
+  if (hwnd_) KillTimer(hwnd_, kTimerPause);
+}
+
+void MaxWindow::resume_after_pause() {
+  if (quitting_ || pause_until_ == 0) return;
+  if (running_) {  // the worker is still stopping (start_max refuses while it runs): look again shortly
+    SetTimer(hwnd_, kTimerPause, 1000, nullptr);
+    return;
+  }
+  pause_until_ = 0;
+  wake_log("listen", "listening started: the pause ended");
+  start_max();
+}
+
 void MaxWindow::start_max() {
+  cancel_pause();
   if (running_ || quitting_) return;
   if (worker_.joinable()) worker_.join();
   demo_stop_ = false;
@@ -738,6 +778,7 @@ void MaxWindow::quit() {
   shutting_down_ = true;
   log_info("gui", "quit requested");
   wake_log("listen", "listening stopped: Quit");
+  cancel_pause();
   cancel_open_prompt_dialog();
   cancel_open_pair_dialog();
   for (UiEvent& e : queue_.take_all()) {
@@ -1020,7 +1061,14 @@ void MaxWindow::show_tray_menu() {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
   AppendMenuW(menu, MF_STRING, kCmdOpen, L"Open Max");
-  AppendMenuW(menu, MF_STRING, kCmdToggle, running_ ? L"Stop listening" : L"Start listening");
+  std::wstring toggle_text = L"Start listening";
+  if (running_) toggle_text = L"Stop listening";
+  else if (pause_until_ != 0) toggle_text = widen(pause_label(pause_until_, static_cast<std::int64_t>(std::time(nullptr))));
+  AppendMenuW(menu, MF_STRING, kCmdToggle, toggle_text.c_str());
+  if (running_) {
+    AppendMenuW(menu, MF_STRING, kCmdPause30, L"Pause for 30 minutes");
+    AppendMenuW(menu, MF_STRING, kCmdPause60, L"Pause for 1 hour");
+  }
   AppendMenuW(menu, MF_STRING | (view_.autostart ? MF_CHECKED : 0u), kCmdAutostart, L"Start with Windows");
   AppendMenuW(menu, MF_STRING, kCmdWakeLog, L"Wake log");
   AppendMenuW(menu, MF_STRING, kCmdPair, L"Pair a phone");

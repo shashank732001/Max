@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <ctime>
 #include <filesystem>
 #include <future>
 #include <thread>
@@ -225,4 +226,28 @@ TEST_CASE("pairing dialog text: countdown and the grouped code") {
   CHECK(group_code("123456") == "123 456");
   CHECK(group_code("12345") == "12345");
   CHECK(group_code("12a456") == "12a456");
+}
+
+namespace {
+std::int64_t local_unix(int y, int mo, int d, int h, int mi) {
+  std::tm t{};
+  t.tm_year = y - 1900;
+  t.tm_mon = mo - 1;
+  t.tm_mday = d;
+  t.tm_hour = h;
+  t.tm_min = mi;
+  t.tm_isdst = -1;
+  return static_cast<std::int64_t>(std::mktime(&t));
+}
+}  // namespace
+
+TEST_CASE("gui: pause tray label shows the resume time in local time") {
+  const auto now = local_unix(2026, 12, 7, 14, 0);
+  CHECK(pause_label(local_unix(2026, 12, 7, 14, 30), now) == "Resume now (paused until 14:30)");
+  CHECK(pause_label(local_unix(2026, 12, 7, 9, 5), local_unix(2026, 12, 7, 8, 35)) == "Resume now (paused until 09:05)");
+}
+
+TEST_CASE("gui: pause tray label across midnight says tomorrow") {
+  CHECK(pause_label(local_unix(2026, 12, 8, 0, 20), local_unix(2026, 12, 7, 23, 50)) == "Resume now (paused until 00:20 tomorrow)");
+  CHECK(pause_label(local_unix(2027, 1, 1, 0, 10), local_unix(2026, 12, 31, 23, 40)) == "Resume now (paused until 00:10 tomorrow)");
 }

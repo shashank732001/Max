@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <ctime>
 #include <utility>
 
 #include "core/util.hpp"
@@ -20,6 +21,15 @@ std::string lower_ascii(std::string s) {
 bool contains(const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; }
 
 }  // namespace
+
+std::string pause_label(std::int64_t until_unix, std::int64_t now_unix) {
+  const std::time_t u = static_cast<std::time_t>(until_unix), n = static_cast<std::time_t>(now_unix);
+  std::tm ut{}, nt{};
+  if (localtime_s(&ut, &u) != 0 || localtime_s(&nt, &n) != 0) return "Resume now";
+  auto two = [](int v) { return std::string(v < 10 ? "0" : "") + std::to_string(v); };
+  const bool next_day = ut.tm_year != nt.tm_year || ut.tm_yday != nt.tm_yday;
+  return "Resume now (paused until " + two(ut.tm_hour) + ":" + two(ut.tm_min) + (next_day ? " tomorrow" : "") + ")";
+}
 
 std::optional<Hotkey> parse_hotkey(std::string_view spec) {
   Hotkey hk;

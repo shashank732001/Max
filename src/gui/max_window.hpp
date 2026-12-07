@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -65,6 +66,9 @@ class MaxWindow {
   void toggle_run();
   void start_max();
   void stop_max();
+  void pause_listening(UINT minutes);
+  void cancel_pause();
+  void resume_after_pause();
   void quit();
   void finish_quit();
   void toggle_autostart();
@@ -109,6 +113,7 @@ class MaxWindow {
   bool mouse_tracking_ = false;
   bool running_ = false;
   bool stopping_ = false;
+  std::int64_t pause_until_ = 0;  // Unix seconds the tray pause ends; 0 when not paused (not persisted)
   bool quitting_ = false;
   std::string state_ = "stopped";
   int modal_depth_ = 0;

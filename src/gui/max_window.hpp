@@ -17,6 +17,7 @@
 #include "core/config.hpp"
 #include "gui/gui_logic.hpp"
 #include "gui/orb_overlay.hpp"
+#include "gui/remote_banner.hpp"
 #include "gui/renderer.hpp"
 #include "gui/view.hpp"
 
@@ -76,6 +77,8 @@ class MaxWindow {
   void open_wake_log();
   void pair_phone();
   void forget_phones();
+  void set_control_pin();
+  void poll_remote();  // 1 s timer: banner, tray text
   void show_window();
   void hide_window();
   void refresh_visible();
@@ -103,6 +106,10 @@ class MaxWindow {
   Options opts_;
   HWND hwnd_ = nullptr;
   bool hotkey_on_ = false;
+  bool remote_hotkey_on_ = false;
+  bool remote_active_ = false, remote_stopped_ = false;
+  std::string remote_holder_, remote_hotkey_spec_;
+  RemoteBanner banner_;
   void register_hotkey();
   UINT dpi_ = 96;
   bool visible_ = false;

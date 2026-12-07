@@ -13,6 +13,7 @@
 #include "app/app.hpp"
 #include "app/interfaces.hpp"
 #include "app/phone_info.hpp"
+#include "ask/phone_remote_ctl.hpp"
 #include "core/config.hpp"
 
 namespace max::app {
@@ -50,6 +51,11 @@ class AppRunner {
   PhonePairInfo phone_pair();
   /// Any thread: forget every paired phone while Max runs (returns -1 when the remote is not running: the window then edits the file).
   int phone_forget();
+  /// Any thread (the window): the phone Remote screen.  Safe defaults when the phone remote is not running.
+  ask::RemoteStatus phone_remote_status();
+  void phone_remote_stop_on_pc();
+  void phone_remote_allow_again();
+  bool phone_set_control_pin(const std::string& pin);
 
  private:
   Json cfg_;

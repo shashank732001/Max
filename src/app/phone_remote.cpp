@@ -4,11 +4,90 @@
 #include <cctype>
 #include <fstream>
 
+#include <mutex>
+
 #include "core/log.hpp"
+#include "desktop/desktop.hpp"
 
 namespace max::app {
 
 namespace fs = std::filesystem;
+
+namespace {
+class DesktopRemote final : public ask::RemoteDesktop {
+ public:
+  DesktopRemote(std::shared_ptr<desktop::RemoteInputBackend> in, std::shared_ptr<desktop::ClipboardBackend> clip,
+                std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame, std::function<bool()> lock)
+      : in_(in ? std::move(in) : desktop::make_win32_remote_input()),
+        clip_(clip ? std::move(clip) : desktop::make_win32_clipboard()),
+        frame_(frame ? std::move(frame) : [](int e, std::string& c) { return desktop::remote_frame(e, c); }),
+        lock_(lock ? std::move(lock) : std::function<bool()>(desktop::lock_workstation)) {}
+
+  std::optional<Frame> frame(int max_edge, std::string& code) override {
+    auto f = frame_(max_edge, code);
+    if (!f) return std::nullopt;
+    return Frame{std::move(f->jpeg), f->w, f->h};
+  }
+  Sent input(const nlohmann::json& events, std::string& bad_request) override {
+    std::vector<desktop::RemoteOp> ops;
+    try {
+      ops = desktop::parse_remote_events(events);
+    } catch (const std::invalid_argument& e) {
+      bad_request = e.what();  // static text, never a value
+      return {};
+    }
+    std::lock_guard lk(mu_);
+    Sent s;
+    try {
+      const auto r = desktop::send_remote_ops(ops, *in_, held_);
+      s.ok = r.ok;
+      s.code = r.code;
+      s.sent = r.sent;
+    } catch (const std::exception&) {
+      s.code = "blocked";
+    }
+    return s;
+  }
+  void release_all() override {
+    std::lock_guard lk(mu_);
+    try {
+      desktop::release_held(*in_, held_);
+    } catch (const std::exception&) {
+    }
+  }
+  std::optional<std::string> clipboard_get(std::string& code) override {
+    if (!in_->input_desktop_is_default()) {
+      code = "secure_desktop";
+      return std::nullopt;
+    }
+    return clip_->get();
+  }
+  bool clipboard_set(const std::string& utf8) override {
+    try {
+      clip_->set(utf8);
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  bool lock() override { return lock_(); }
+
+ private:
+  std::mutex mu_;
+  std::array<bool, 3> held_{};
+  std::shared_ptr<desktop::RemoteInputBackend> in_;
+  std::shared_ptr<desktop::ClipboardBackend> clip_;
+  std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame_;
+  std::function<bool()> lock_;
+};
+}  // namespace
+
+std::shared_ptr<ask::RemoteDesktop> make_desktop_remote(std::shared_ptr<desktop::RemoteInputBackend> input,
+                                                        std::shared_ptr<desktop::ClipboardBackend> clipboard,
+                                                        std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame,
+                                                        std::function<bool()> lock) {
+  return std::make_shared<DesktopRemote>(std::move(input), std::move(clipboard), std::move(frame), std::move(lock));
+}
 
 std::unique_ptr<PhoneRemote> PhoneRemote::start(const Json& cfg, MaxApp& app, const fs::path& data_dir, Hooks hooks) {
   try {
@@ -43,6 +122,14 @@ std::unique_ptr<PhoneRemote> PhoneRemote::start(const Json& cfg, MaxApp& app, co
     int idle_days = 30;  // [phone] idle_expiry_days, 0 = never
     if (cfg.contains("phone") && cfg["phone"].is_object()) idle_days = std::clamp(cfg["phone"].value("idle_expiry_days", 30), 0, 365);
     r->pairing_ = std::make_unique<ask::PhonePairing>(data_dir, std::function<int64_t()>{}, idle_days);
+    r->control_pin_ = std::make_shared<ask::ControlPin>(data_dir);
+    {
+      ask::RemoteSessions::Opts ro;
+      ro.enabled = pc.remote_control;
+      ro.idle_s = pc.remote_idle_minutes * 60.0;
+      r->remote_ = std::make_shared<ask::RemoteSessions>(ro, r->control_pin_, make_desktop_remote());
+      so.remote = r->remote_;
+    }
     r->server_ = std::make_unique<ask::PhoneServer>(*r->bridge_, *r->pairing_, r->cert_, std::move(so));
     if (!r->server_->start(error)) {
       log_warn("phone", "the phone remote is off: {}", error);
@@ -79,6 +166,15 @@ size_t PhoneRemote::forget_all() {
   log_info("phone", "all paired phones were forgotten ({})", n);
   return n;
 }
+
+ask::RemoteStatus PhoneRemote::remote_status() { return remote_ ? remote_->status("") : ask::RemoteStatus{}; }
+void PhoneRemote::remote_stop_on_pc() {
+  if (remote_) remote_->stop_on_pc();
+}
+void PhoneRemote::remote_allow_again() {
+  if (remote_) remote_->allow_again();
+}
+bool PhoneRemote::set_control_pin(const std::string& pin) { return control_pin_ && control_pin_->set(pin); }
 
 size_t forget_paired_phones(const fs::path& data_dir) {
   std::error_code ec;

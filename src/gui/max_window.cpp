@@ -65,7 +65,9 @@ constexpr UINT kWmQuitNow = WM_APP + 2;  // finish Quit (the worker has been tol
 constexpr UINT kWmTray = WM_APP + 3;     // notification-area callback
 constexpr UINT_PTR kTimerAnim = 1;       // 16 / 33 ms from Renderer::next_frame_ms, only while something moves
 constexpr UINT_PTR kTimerPause = 2;      // the tray pause ends: Start listening again
+constexpr UINT_PTR kTimerRemote = 3;     // 1 s: phone control banner and tray state
 constexpr UINT kTrayId = 1;
+constexpr int kRemoteHotkeyId = 0x4D59;  // stop phone control
 constexpr int kHotkeyId = 0x4D58;  // push-to-talk (RegisterHotKey id)
 constexpr UINT kCmdOpen = 1001;
 constexpr UINT kCmdToggle = 1002;
@@ -75,6 +77,9 @@ constexpr UINT kCmdWakeLog = 1005;
 constexpr UINT kCmdPair = 1006;
 constexpr UINT kCmdPause30 = 1007;
 constexpr UINT kCmdPause60 = 1008;
+constexpr UINT kCmdPin = 1009;
+constexpr UINT kCmdEndRemote = 1010;
+constexpr UINT kCmdAllowRemote = 1011;
 constexpr int kLogicalW = 380;
 constexpr int kLogicalH = 560;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -269,6 +274,17 @@ bool MaxWindow::create(bool show_window_now) {
   prompts_ = std::make_unique<GuiPrompts>(queue_, hwnd_, shutting_down_);
   add_tray();
   register_hotkey();
+  if (opts_.cfg.is_object() && opts_.cfg.contains("phone") && opts_.cfg["phone"].is_object() &&
+      opts_.cfg["phone"].value("enabled", false) && opts_.cfg["phone"].value("remote_control", false)) {
+    const auto& ph = opts_.cfg["phone"];
+    remote_hotkey_spec_ = ph.contains("remote_stop_hotkey") && ph["remote_stop_hotkey"].is_string() ? ph["remote_stop_hotkey"].get<std::string>()
+                                                                                                    : "ctrl+alt+shift+x";
+    if (const auto hk = parse_hotkey(remote_hotkey_spec_); hk && RegisterHotKey(hwnd_, kRemoteHotkeyId, hk->mods | MOD_NOREPEAT, hk->vk))
+      remote_hotkey_on_ = true;
+    else if (!remote_hotkey_spec_.empty())
+      log_warn("gui", "could not register the phone control stop hotkey {}", remote_hotkey_spec_);
+    SetTimer(hwnd_, kTimerRemote, 1000, nullptr);
+  }
   log_info("gui", "window ready ({} dpi, {} theme)", dpi_, dark_ ? "dark" : "light");
 
   // [ui] orb_position = "bottom" | "top": where the conversation orb slides in.  Without the overlay Max still runs (tray only).
@@ -375,6 +391,17 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
         case kCmdPair:
           pair_phone();
           break;
+        case kCmdPin:
+          set_control_pin();
+          break;
+        case kCmdEndRemote:
+          if (runner_) runner_->phone_remote_stop_on_pc();
+          poll_remote();
+          break;
+        case kCmdAllowRemote:
+          if (runner_) runner_->phone_remote_allow_again();
+          poll_remote();
+          break;
         case kCmdAutostart:
           toggle_autostart();
           break;
@@ -398,6 +425,8 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTimerAnim) {
         paint_now();
         update_timer();
+      } else if (wp == kTimerRemote) {
+        poll_remote();
       } else if (wp == kTimerPause) {
         KillTimer(hwnd_, kTimerPause);
         resume_after_pause();
@@ -490,13 +519,19 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
       }
       return TRUE;
     case WM_HOTKEY:
-      if (wp == kHotkeyId) {
+      if (wp == kRemoteHotkeyId) {
+        log_info("gui", "phone control stop hotkey pressed");
+        if (runner_) runner_->phone_remote_stop_on_pc();
+        poll_remote();
+      } else if (wp == kHotkeyId) {
         log_info("gui", "push-to-talk hotkey pressed");
         if (running_ && runner_) runner_->request_listen();
       }
       return 0;
     case WM_DESTROY:
       if (hotkey_on_) UnregisterHotKey(hwnd_, kHotkeyId);
+      if (remote_hotkey_on_) UnregisterHotKey(hwnd_, kRemoteHotkeyId);
+      banner_.hide();
       remove_tray();
       PostQuitMessage(0);
       return 0;
@@ -858,6 +893,44 @@ void MaxWindow::open_wake_log() {
   }
 }
 
+// Banner and tray text follow the phone control session; the kill is a PC-side stop (refuses new starts until "Allow phone control again").
+void MaxWindow::poll_remote() {
+  ask::RemoteStatus st;
+  if (runner_ && running_) st = runner_->phone_remote_status();
+  const bool changed = st.active != remote_active_ || st.holder != remote_holder_ || st.stopped_on_pc != remote_stopped_;
+  remote_active_ = st.active;
+  remote_stopped_ = st.stopped_on_pc;
+  remote_holder_ = st.holder;
+  if (!changed) return;
+  if (remote_active_) {
+    const std::string stop = remote_hotkey_spec_.empty() ? "End phone control in the Max tray menu" : "press " + remote_hotkey_spec_ + " to stop";
+    banner_.show(opts_.hinst, "Phone control: " + remote_holder_ + " - " + stop);
+  } else {
+    banner_.hide();
+  }
+  update_tray();
+}
+
+// "Phone control PIN...": two masked prompts; the PIN is only ever set here, on the PC.
+void MaxWindow::set_control_pin() {
+  if (!runner_ || !running_) {
+    message_box("Start Max first (Start listening), with enabled = true under [phone] in config.toml.");
+    return;
+  }
+  std::string a, b;
+  ++modal_depth_;
+  EnableWindow(hwnd_, FALSE);
+  bool ok = run_prompt_dialog(opts_.hinst, dpi_, dark_, "New phone control PIN (6-12 digits)", true, a);
+  if (ok) ok = run_prompt_dialog(opts_.hinst, dpi_, dark_, "Type the PIN again", true, b);
+  EnableWindow(hwnd_, TRUE);
+  --modal_depth_;
+  std::string msg;
+  if (ok) msg = (a == b && runner_->phone_set_control_pin(a)) ? "Phone control PIN set." : "The PINs did not match, or are not 6-12 digits. Nothing changed.";
+  SecureZeroMemory(a.data(), a.size());
+  SecureZeroMemory(b.data(), b.size());
+  if (!msg.empty()) message_box(msg);
+}
+
 // "Pair a phone": the running Max makes the code (and knows the addresses); without it there is nothing to pair with.
 void MaxWindow::pair_phone() {
   if (quitting_ || modal_depth_ > 0) return;
@@ -998,7 +1071,7 @@ NOTIFYICONDATAW MaxWindow::tray_data() {
   nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   nid.uCallbackMessage = kWmTray;
   nid.hIcon = tray_icon(tray_icon_for(state_));
-  copy_truncated(nid.szTip, widen(tray_tooltip(state_)));
+  copy_truncated(nid.szTip, widen(remote_active_ ? "Max - phone is controlling this PC" : tray_tooltip(state_)));
   return nid;
 }
 
@@ -1072,6 +1145,9 @@ void MaxWindow::show_tray_menu() {
   AppendMenuW(menu, MF_STRING | (view_.autostart ? MF_CHECKED : 0u), kCmdAutostart, L"Start with Windows");
   AppendMenuW(menu, MF_STRING, kCmdWakeLog, L"Wake log");
   AppendMenuW(menu, MF_STRING, kCmdPair, L"Pair a phone");
+  AppendMenuW(menu, MF_STRING, kCmdPin, L"Phone control PIN...");
+  if (remote_active_) AppendMenuW(menu, MF_STRING, kCmdEndRemote, L"End phone control");
+  else if (remote_stopped_) AppendMenuW(menu, MF_STRING, kCmdAllowRemote, L"Allow phone control again");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit");
   POINT pt{};

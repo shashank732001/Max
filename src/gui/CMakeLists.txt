@@ -5,7 +5,7 @@ max_target(maxgui_logic)
 target_include_directories(maxgui_logic PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(maxgui_logic PUBLIC maxcore ole32 oleaut32 uuid shell32 advapi32)
 
-add_library(maxgui_window STATIC view.cpp renderer.cpp prompt_dialog.cpp pair_dialog.cpp demo.cpp orb_overlay.cpp max_window.cpp)
+add_library(maxgui_window STATIC view.cpp renderer.cpp prompt_dialog.cpp pair_dialog.cpp demo.cpp orb_overlay.cpp remote_banner.cpp max_window.cpp)
 max_target(maxgui_window)
 target_include_directories(maxgui_window PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(maxgui_window PUBLIC maxgui_logic maxapp

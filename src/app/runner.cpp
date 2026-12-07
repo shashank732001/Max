@@ -130,6 +130,23 @@ int AppRunner::phone_forget() {
   return phone_ ? static_cast<int>(phone_->forget_all()) : -1;
 }
 
+ask::RemoteStatus AppRunner::phone_remote_status() {
+  std::lock_guard lk(mu_);
+  return phone_ ? phone_->remote_status() : ask::RemoteStatus{};
+}
+void AppRunner::phone_remote_stop_on_pc() {
+  std::lock_guard lk(mu_);
+  if (phone_) phone_->remote_stop_on_pc();
+}
+void AppRunner::phone_remote_allow_again() {
+  std::lock_guard lk(mu_);
+  if (phone_) phone_->remote_allow_again();
+}
+bool AppRunner::phone_set_control_pin(const std::string& pin) {
+  std::lock_guard lk(mu_);
+  return phone_ && phone_->set_control_pin(pin);
+}
+
 void AppRunner::request_listen() {
   std::lock_guard lk(mu_);
   if (app_) app_->request_listen();

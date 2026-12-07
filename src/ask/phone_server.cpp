@@ -35,6 +35,11 @@ struct SiriState {
   std::map<std::string, std::vector<uint8_t>> speech;   // text -> WAV
 };
 
+/// Remote screen limits (docs/PHONE_PLAN.md).  Keyed by a hash of the device id (frame, input, clipboard) or by the peer address (start).
+struct RemoteLimits {
+  RateLimiter start{5, 60.0}, frames{4, 1.0}, inputs{25, 1.0}, events{3000, 60.0}, clip{1, 1.0};
+};
+
 namespace {
 using Clock = std::chrono::steady_clock;
 double now_s() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
@@ -91,7 +96,7 @@ const char* status_text(int s) {
 /// Status line + security headers + body.  `api`: no-store (everything under /api); the web app files revalidate.
 std::string respond(int status, std::string_view type, std::string_view body, bool api, std::string_view extra = {}) {
   std::string r = std::format("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", status, status_text(status), type, body.size());
-  r += "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; connect-src 'self'\r\n"
+  r += "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'\r\n"
        "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
   r += api ? "Cache-Control: no-store\r\n" : "Cache-Control: no-cache\r\n";
   r += extra;
@@ -104,7 +109,8 @@ std::string json_text(const json& j) { return j.dump(-1, ' ', false, json::error
 std::string json_response(int status, const json& j) { return respond(status, "application/json", json_text(j), true); }
 std::string err(int status, std::string_view msg, std::string_view extra = {}) { return respond(status, "application/json", json_text({{"error", std::string(msg)}}), true, extra); }
 
-enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Ask, AskConfirm, AskResult, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel };
+enum class Kind { NotFound, BadMethod, Static, CaCer, Pair, Status, Say, Ask, AskConfirm, AskResult, Listen, Upload, TurnGet, TurnAudio, Confirm, Cancel,
+  RemStatus, RemStart, RemEnd, RemFrame, RemInput, RemClipGet, RemClipSet, RemLock };
 struct Routed {
   Kind kind = Kind::NotFound;
   std::string path;     // without the query
@@ -141,7 +147,20 @@ Routed classify(const HttpHead& h) {
   else if (p == "/api/upload") pick(Kind::Upload, "POST");
   else if (p == "/api/confirm") pick(Kind::Confirm, "POST");
   else if (p == "/api/cancel") pick(Kind::Cancel, "POST");
-  else if (p.rfind("/api/turn/", 0) == 0) {
+  else if (p == "/api/remote/status") pick(Kind::RemStatus, "GET");
+  else if (p == "/api/remote/start") pick(Kind::RemStart, "POST");
+  else if (p == "/api/remote/end") pick(Kind::RemEnd, "POST");
+  else if (p == "/api/remote/frame") pick(Kind::RemFrame, "GET");
+  else if (p == "/api/remote/input") pick(Kind::RemInput, "POST");
+  else if (p == "/api/remote/lock") pick(Kind::RemLock, "POST");
+  else if (p == "/api/remote/clipboard") {
+    if (h.method == "GET") r.kind = Kind::RemClipGet;
+    else if (h.method == "POST") r.kind = Kind::RemClipSet;
+    else {
+      r.kind = Kind::BadMethod;
+      r.allow = "GET, POST";
+    }
+  } else if (p.rfind("/api/turn/", 0) == 0) {
     std::string rest = p.substr(10);
     bool audio = false;
     if (rest.size() > 6 && rest.compare(rest.size() - 6, 6, "/audio") == 0) {
@@ -375,7 +394,165 @@ struct Ctx {
   const PhoneServerOptions& opts;
   const std::atomic<bool>& stopping;
   SiriState& siri;
+  RemoteLimits& rl;
 };
+
+/// Remote errors: static sentence + a code the phone switches on.  Never a value from the request.
+std::string rerr(int status, std::string_view code, std::string_view msg, json more = json::object()) {
+  more["error"] = std::string(msg);
+  more["code"] = std::string(code);
+  return json_response(status, more);
+}
+uint32_t key_of(const std::string& id) { return static_cast<uint32_t>(std::hash<std::string>{}(id)); }
+void wipe(std::string& s) {
+  if (!s.empty()) SecureZeroMemory(s.data(), s.size());
+}
+void wipe(json& j) {
+  if (j.is_string()) wipe(j.get_ref<std::string&>());
+  else if (j.is_array() || j.is_object())
+    for (auto& e : j) wipe(e);
+}
+const char* kSecureDesktop = "The PC is locked or showing a Windows security prompt. It can't be seen or controlled from the phone.";
+
+bool is_remote(Kind k) { return k >= Kind::RemStatus && k <= Kind::RemLock; }
+/// Needs X-Max-Session (and so is exempt from the per-address limit once the token is valid).
+bool is_remote_session(Kind k) { return k == Kind::RemEnd || k == Kind::RemFrame || k == Kind::RemInput || k == Kind::RemClipGet || k == Kind::RemClipSet; }
+/// Bodies / replies that may hold typed text or clipboard contents: wiped after use.
+bool is_sensitive(Kind k) { return k == Kind::RemInput || k == Kind::RemClipGet || k == Kind::RemClipSet; }
+
+std::string handle_remote(Ctx& c, const Routed& rt, const HttpHead& head, std::string& body, const PhoneDevice& dev, uint32_t ip) {
+  RemoteSessions* r = c.opts.remote.get();
+  if (rt.kind == Kind::RemLock) {
+    if (!r) return rerr(503, "lock", "Remote control is not available.");
+    if (!r->desk().lock()) return rerr(500, "lock", "Windows would not lock the PC.");
+    r->end_all("locked");
+    return json_response(200, {{"ok", true}});
+  }
+  if (rt.kind == Kind::RemStatus) {
+    if (!r) return json_response(200, {{"enabled", false}, {"pin_set", false}, {"active", false}, {"mine", false}, {"holder", ""}, {"stopped_on_pc", false}, {"locked_out_s", 0}, {"idle_s", 0}});
+    r->expire();
+    const RemoteStatus st = r->status(dev.id);
+    return json_response(200, {{"enabled", st.enabled}, {"pin_set", st.pin_set}, {"active", st.active}, {"mine", st.mine}, {"holder", st.holder},
+                               {"stopped_on_pc", st.stopped_on_pc}, {"locked_out_s", st.locked_out_s}, {"idle_s", st.idle_s}});
+  }
+  if (!r || !r->enabled()) return rerr(403, "off", "Remote control is off on the PC.");
+  if (rt.kind == Kind::RemStart) {
+    if (!c.rl.start.allow(ip, now_s())) return rerr(429, "rate", "Too many attempts. Wait a minute.");
+    json j = parse_object(body);
+    std::string pin = j.is_null() ? std::string() : str_of(j, "pin");
+    wipe(j);
+    wipe(body);
+    const bool format_ok = ControlPin::valid_format(pin);
+    if (!format_ok) {
+      wipe(pin);
+      return rerr(400, "pin", "The control PIN is 6 to 12 digits.");
+    }
+    const RemoteStartResult s = r->start(dev, pin);
+    wipe(pin);
+    if (s.ok) return json_response(200, {{"session", s.session}, {"idle_s", s.idle_s}, {"max_s", s.max_s}});
+    json more = json::object();
+    if (s.tries_left >= 0) more["tries_left"] = s.tries_left;
+    if (!s.holder.empty()) more["holder"] = s.holder;
+    if (s.retry_after_s > 0) more["retry_after_s"] = s.retry_after_s;
+    return rerr(s.status, s.code, s.message, more);
+  }
+  // ---- session routes: Bearer + X-Max-Session
+  const auto sh = head.headers.find("x-max-session");
+  if (sh == head.headers.end()) return rerr(401, "session", "Start remote control again.");
+  const std::string& session = sh->second;
+  if (session.size() != 64 || !std::all_of(session.begin(), session.end(), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); }))
+    return rerr(400, "session", "X-Max-Session must be 64 lowercase hex characters.");
+  if (!r->touch(dev.id, session)) return rerr(401, "session", "Start remote control again.");
+  const uint32_t key = key_of(dev.id);
+  auto too_fast = [] { return rerr(429, "rate", "Slow down."); };
+  switch (rt.kind) {
+    case Kind::RemEnd:
+      r->end(dev.id, session, "phone");
+      return json_response(200, {{"ok", true}});
+    case Kind::RemFrame: {
+      if (!c.rl.frames.allow(key, now_s())) return too_fast();
+      int w = 1600;
+      const std::string wq = query_value(rt.query, "w");
+      if (!wq.empty()) {
+        if (wq.size() > 5 || !std::all_of(wq.begin(), wq.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) return rerr(400, "w", "w must be a whole number.");
+        w = std::clamp(std::stoi(wq), 320, 2560);
+      }
+      std::unique_lock lk(r->frame_mutex(), std::defer_lock);
+      if (!lk.try_lock_for(std::chrono::seconds(2))) return too_fast();
+      std::string code;
+      const auto f = r->desk().frame(w, code);
+      lk.unlock();
+      if (!f) return code == "secure_desktop" ? rerr(409, "secure_desktop", kSecureDesktop) : rerr(503, "capture", "The screen could not be captured.");
+      return respond(200, "image/jpeg", std::string_view(reinterpret_cast<const char*>(f->jpeg.data()), f->jpeg.size()), true,
+                     std::format("X-Max-Frame: {}x{}\r\n", f->w, f->h));
+    }
+    case Kind::RemInput: {
+      json j = parse_object(body);
+      wipe(body);
+      const bool ok = j.is_object() && j.contains("events") && j["events"].is_array() && !j["events"].empty() && j["events"].size() <= 64;
+      if (!ok) {
+        wipe(j);
+        return rerr(400, "events", "events must be 1 to 64 items.");
+      }
+      if (!c.rl.inputs.allow(key, now_s())) {
+        wipe(j);
+        return too_fast();
+      }
+      for (size_t i = 0; i < j["events"].size(); ++i)
+        if (!c.rl.events.allow(key, now_s())) {
+          wipe(j);
+          return too_fast();
+        }
+      std::string bad;
+      const RemoteDesktop::Sent sent = r->desk().input(j["events"], bad);
+      wipe(j);
+      if (!bad.empty()) return rerr(400, "events", bad);
+      if (sent.ok) return json_response(200, {{"ok", true}, {"sent", sent.sent}});
+      if (sent.code == "secure_desktop") return rerr(409, "secure_desktop", kSecureDesktop);
+      return rerr(409, "blocked", "Windows refused the input. An admin window may be in front.");
+    }
+    case Kind::RemClipGet: {
+      if (!c.rl.clip.allow(key, now_s())) return too_fast();
+      std::string code;
+      auto t = r->desk().clipboard_get(code);
+      if (!t) return code == "secure_desktop" ? rerr(409, "secure_desktop", kSecureDesktop) : rerr(503, "clipboard", "The PC clipboard could not be read.");
+      bool truncated = false;
+      if (t->size() > 32 * 1024) {
+        size_t n = 32 * 1024;
+        while (n > 0 && (static_cast<unsigned char>((*t)[n]) & 0xC0) == 0x80) --n;  // never cut a UTF-8 character
+        t->resize(n);
+        truncated = true;
+      }
+      json out = {{"text", *t}};
+      if (truncated) out["truncated"] = true;
+      wipe(*t);
+      std::string reply = json_response(200, out);
+      wipe(out);
+      return reply;
+    }
+    case Kind::RemClipSet: {
+      if (!c.rl.clip.allow(key, now_s())) {
+        wipe(body);
+        return too_fast();
+      }
+      json j = parse_object(body);
+      wipe(body);
+      const bool ok = j.is_object() && j.contains("text") && j["text"].is_string();
+      size_t points = 0;
+      if (ok)
+        for (unsigned char ch : j["text"].get_ref<std::string&>()) points += (ch & 0xC0) != 0x80;
+      if (!ok || points > 4000) {
+        wipe(j);
+        return rerr(400, "text", "text must be at most 4000 characters.");
+      }
+      const bool set = r->desk().clipboard_set(j["text"].get_ref<std::string&>());
+      wipe(j);
+      return set ? json_response(200, {{"ok", true}}) : rerr(503, "clipboard", "The PC clipboard could not be written.");
+    }
+    default: break;
+  }
+  return rerr(500, "internal", "Max could not handle that request.");
+}
 
 /// A refused submit: "already running" style reasons are 409, everything else (not ready, locked, shutting down) 503.
 std::pair<int, std::string> submit_refusal(const std::string& why) {
@@ -539,8 +716,9 @@ std::string start_turn(Ctx& c, const std::string& text, const PhoneDevice& dev, 
   return json_response(202, j);
 }
 
-std::string handle(Ctx c, const Routed& rt, const HttpHead& head, const std::string& body, const std::optional<PhoneDevice>& dev, uint32_t ip) {
+std::string handle(Ctx c, const Routed& rt, const HttpHead& head, std::string& body, const std::optional<PhoneDevice>& dev, uint32_t ip) {
   try {
+    if (is_remote(rt.kind)) return handle_remote(c, rt, head, body, *dev, ip);
     switch (rt.kind) {
       case Kind::Static: {
         const PhoneAsset* a = find_phone_asset(rt.path);
@@ -681,6 +859,9 @@ PhoneConfig PhoneConfig::from_config(const Json& cfg) {
   if (s.contains("speak_on_pc") && s["speak_on_pc"].is_boolean()) c.speak_on_pc = s["speak_on_pc"].get<bool>();
   if (s.contains("voice_on_phone") && s["voice_on_phone"].is_boolean()) c.voice_on_phone = s["voice_on_phone"].get<bool>();
   if (s.contains("siri_quick_ms") && s["siri_quick_ms"].is_number()) c.siri_quick_ms = std::clamp(static_cast<int>(s["siri_quick_ms"].get<double>()), 1000, 9000);
+  if (s.contains("remote_control") && s["remote_control"].is_boolean()) c.remote_control = s["remote_control"].get<bool>();
+  if (s.contains("remote_idle_minutes") && s["remote_idle_minutes"].is_number()) c.remote_idle_minutes = std::clamp(static_cast<int>(s["remote_idle_minutes"].get<double>()), 1, 30);
+  if (s.contains("remote_stop_hotkey") && s["remote_stop_hotkey"].is_string()) c.remote_stop_hotkey = s["remote_stop_hotkey"].get<std::string>();
   if (s.contains("confirm_timeout_s") && s["confirm_timeout_s"].is_number()) c.confirm_timeout_s = std::clamp(s["confirm_timeout_s"].get<double>(), 5.0, 600.0);
   // Ill-typed allow values are kept as (invalid) text, never dropped: an emptied list would mean "this PC's /24".
   if (s.contains("allow")) {
@@ -721,7 +902,8 @@ PhoneServer::PhoneServer(PhoneBridge& bridge, PhonePairing& pairing, std::shared
       rate_(opts_.rate_max, opts_.rate_window_s),
       pair_rate_(opts_.pair_rate_max, opts_.rate_window_s),
       log_limit_(1, 30.0),
-      siri_(std::make_shared<SiriState>()) {}
+      siri_(std::make_shared<SiriState>()),
+      remote_limits_(std::make_shared<RemoteLimits>()) {}
 
 PhoneServer::~PhoneServer() { stop(); }
 
@@ -772,6 +954,7 @@ bool PhoneServer::start(std::string& error) {
 
 void PhoneServer::stop() {
   stopping_ = true;
+  if (opts_.remote) opts_.remote->end_all("server stop");
   if (accept_thread_.joinable()) accept_thread_.join();
   if (listener_ != ~uintptr_t(0)) {
     closesocket(static_cast<SOCKET>(listener_));
@@ -781,6 +964,7 @@ void PhoneServer::stop() {
     std::unique_lock lk(mu_);
     cv_.wait(lk, [&] { return active_ == 0; });
   }
+  if (opts_.remote) opts_.remote->end_all("server stop");  // a start that raced the first call
   creds_.reset();
   if (wsa_) {
     WSACleanup();
@@ -805,6 +989,7 @@ bool PhoneServer::peer_allowed(uint32_t ip) {
 void PhoneServer::accept_loop() {
   const SOCKET l = static_cast<SOCKET>(listener_);
   while (!stopping_) {
+    if (opts_.remote) opts_.remote->expire();  // the idle limit and the hard cap, on the 0.2 s tick
     if (!wait_readable(l, 0.2)) continue;
     sockaddr_in peer{};
     int plen = sizeof peer;
@@ -854,7 +1039,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
       const double t0 = now_s();
       std::string buf;
       HeadResult hr;
-      bool dropped = false;
+      bool dropped = false, sensitive_reply = false;
       char chunk[4096];
       auto read_some = [&]() {
         const double left = opts_.request_timeout_s - (now_s() - t0);
@@ -882,7 +1067,9 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
           std::optional<PhoneDevice> dev;
           if (needs_auth) dev = pairing_.verify(bearer_token(head));
           const bool long_poll = (rt.kind == Kind::TurnGet || rt.kind == Kind::Upload || rt.kind == Kind::Ask || rt.kind == Kind::AskConfirm || rt.kind == Kind::AskResult) && dev;  // an authorised poll or upload does not count
-          if (!long_poll && !rate_.allow(ip, now_s())) {
+          const bool sensitive = sensitive_reply = is_sensitive(rt.kind);
+          const bool remote_unlimited = is_remote_session(rt.kind) && dev;  // own per-device limits instead
+          if (!long_poll && !remote_unlimited && !rate_.allow(ip, now_s())) {
             response = err(429, "too many requests from this address");
           } else if (!host_origin_ok(head, opts_.tailscale)) {
             response = err(403, "unexpected Host or Origin");
@@ -917,7 +1104,12 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
               }
               if (!dropped) body = buf.substr(head.head_size, head.content_length);
             }
-            if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_, *siri_}, rt, head, body, dev, ip);
+            if (!dropped && response.empty()) response = handle(Ctx{bridge_, pairing_, *cert_, opts_, stopping_, *siri_, *remote_limits_}, rt, head, body, dev, ip);
+            if (sensitive) {  // typed text / clipboard: nothing of it stays in this thread's buffers
+              wipe(body);
+              wipe(buf);
+              SecureZeroMemory(chunk, sizeof chunk);
+            }
           }
         }
       }
@@ -938,6 +1130,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
         if (refused_body) close_gracefully(s, 16u << 20, 5.0);
         else close_gracefully(s);
       }
+      if (sensitive_reply) wipe(response);
     }
   } catch (const std::exception&) {
     closesocket(s);

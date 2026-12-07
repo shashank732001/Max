@@ -20,6 +20,7 @@
 #include "ask/http.hpp"
 #include "ask/phone_assets.hpp"
 #include "ask/phone_server.hpp"
+#include "core/log.hpp"
 #include "ask/tls.hpp"
 
 using namespace max::ask;
@@ -258,7 +259,7 @@ TEST_CASE("phone server: the web app is served with the security headers, no aut
   CHECK(proto >= 0x0303);
   REQUIRE(r.status == 200);
   CHECK(r.header("Content-Type") == "text/html; charset=utf-8");
-  CHECK(r.header("Content-Security-Policy") == "default-src 'self'; media-src 'self' blob:; connect-src 'self'");
+  CHECK(r.header("Content-Security-Policy") == "default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'");
   CHECK(r.header("X-Content-Type-Options") == "nosniff");
   CHECK(r.header("X-Frame-Options") == "DENY");
   CHECK(r.header("Referrer-Policy") == "no-referrer");
@@ -1141,4 +1142,302 @@ TEST_CASE("phone upload: a nearly full disk is 507; valid uploads do not use the
   CHECK(r.put("a.jpg", fake_image(200), false).status == 401);
   CHECK(r.put("a.jpg", fake_image(200), false).status == 401);
   CHECK(r.put("a.jpg", fake_image(200), false).status == 429);  // wrong tokens count (the status call above was the first)
+}
+
+// ------------------------------------------------------------------------------------------------ remote screen
+namespace {
+struct FakeDesk : RemoteDesktop {
+  std::atomic<int> frames{0}, inputs{0}, releases{0}, locks{0}, clip_gets{0}, clip_sets{0}, last_events{0};
+  std::string secure;                    // non-empty: every call answers with this code
+  std::string clip = "from the pc";
+  std::string blocked;                   // non-empty: input answers with this code
+  std::mutex mu;
+  std::string last_clip;
+  std::optional<Frame> frame(int, std::string& code) override {
+    ++frames;
+    if (!secure.empty()) {
+      code = secure;
+      return std::nullopt;
+    }
+    Frame f;
+    f.jpeg = {0xFF, 0xD8, 0xFF, 0xD9};
+    f.w = 640;
+    f.h = 360;
+    return f;
+  }
+  Sent input(const json& events, std::string&) override {
+    ++inputs;
+    last_events = static_cast<int>(events.size());
+    if (!secure.empty()) return {false, secure, 0};
+    if (!blocked.empty()) return {false, blocked, 0};
+    return {true, "", static_cast<int>(events.size())};
+  }
+  void release_all() override { ++releases; }
+  std::optional<std::string> clipboard_get(std::string& code) override {
+    ++clip_gets;
+    if (!secure.empty()) {
+      code = secure;
+      return std::nullopt;
+    }
+    return clip;
+  }
+  bool clipboard_set(const std::string& t) override {
+    ++clip_sets;
+    std::lock_guard lk(mu);
+    last_clip = t;
+    return true;
+  }
+  bool lock() override {
+    ++locks;
+    return true;
+  }
+  int total() const { return frames + inputs + clip_gets + clip_sets + locks; }
+};
+
+struct RemRig {
+  TmpDir pdir;
+  std::atomic<double> clock{1000};
+  std::shared_ptr<ControlPin> pin = std::make_shared<ControlPin>(pdir.p);
+  std::shared_ptr<FakeDesk> desk = std::make_shared<FakeDesk>();
+  std::shared_ptr<RemoteSessions> rs;
+  std::atomic<int> changes_on{0}, changes_off{0};
+  std::unique_ptr<Fixture> f;
+  explicit RemRig(bool enabled = true, bool set_pin = true, PhoneServerOptions o = loopback_options()) {
+    RemoteSessions::Opts ro;
+    ro.enabled = enabled;
+    ro.now = [this] { return clock.load(); };
+    rs = std::make_shared<RemoteSessions>(ro, pin, desk);
+    rs->on_change = [this](bool on, const std::string&) { (on ? changes_on : changes_off)++; };
+    if (set_pin) REQUIRE(pin->set("482916"));
+    o.remote = rs;
+    f = std::make_unique<Fixture>(o);
+  }
+  Reply rcall(const std::string& method, const std::string& path, const std::string& body = {}, const std::string& session = {}, bool auth = true,
+              const std::string& host = "max") {
+    std::string r = method + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\n";
+    if (auth) r += "Authorization: Bearer " + f->token + "\r\n";
+    if (!session.empty()) r += "X-Max-Session: " + session + "\r\n";
+    if (method == "POST") r += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+    return f->call(r + "\r\n" + body);
+  }
+  std::string start(const std::string& pin_text = "482916") {
+    const Reply r = rcall("POST", "/api/remote/start", json{{"pin", pin_text}}.dump());
+    REQUIRE_MESSAGE(r.status == 200, r.body);
+    return r.j["session"];
+  }
+};
+
+std::string events_of(int n) {
+  json e = json::array();
+  for (int i = 0; i < n; ++i) e.push_back({{"t", "move"}, {"x", 0.5}, {"y", 0.5}});
+  return json{{"events", e}}.dump();
+}
+}  // namespace
+
+TEST_CASE("phone remote: off by default, lock still works, status says so") {
+  RemRig r(false);
+  CHECK(r.rcall("GET", "/api/remote/status").j["enabled"] == false);
+  Reply s = r.rcall("POST", "/api/remote/start", R"({"pin":"482916"})");
+  CHECK(s.status == 403);
+  CHECK(s.j["code"] == "off");
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, std::string(64, 'a')).j["code"] == "off");
+  CHECK(r.rcall("POST", "/api/remote/input", events_of(1), std::string(64, 'a')).status == 403);
+  CHECK(r.rcall("POST", "/api/remote/lock", "{}").status == 200);
+  CHECK(r.desk->locks == 1);
+  CHECK(r.desk->frames + r.desk->inputs == 0);
+  // no RemoteSessions at all: 403 off, status disabled, lock 503
+  Fixture bare;
+  auto raw = [&](const std::string& m, const std::string& path) {
+    return bare.call(m + " " + path + " HTTP/1.1\r\nHost: max\r\nAuthorization: Bearer " + bare.token + "\r\n" + (m == "POST" ? "Content-Length: 2\r\n\r\n{}" : "\r\n"));
+  };
+  CHECK(raw("GET", "/api/remote/status").j["enabled"] == false);
+  CHECK(raw("POST", "/api/remote/start").j["code"] == "off");
+  CHECK(raw("POST", "/api/remote/lock").status == 503);
+}
+
+TEST_CASE("phone remote: PIN steps over the wire, busy, and the status") {
+  RemRig none(true, false);
+  CHECK(none.rcall("POST", "/api/remote/start", R"({"pin":"482916"})").j["code"] == "no_pin");
+  RemRig r;
+  CHECK(r.rcall("POST", "/api/remote/start", "{}").status == 400);
+  CHECK(r.rcall("POST", "/api/remote/start", R"({"pin":"12ab56"})").status == 400);
+  Reply w = r.rcall("POST", "/api/remote/start", R"({"pin":"000000"})");
+  CHECK(w.status == 403);
+  CHECK(w.j["code"] == "bad_pin");
+  CHECK(w.j["tries_left"] == 4);
+  CHECK(r.rcall("GET", "/api/remote/status").j["pin_set"] == true);
+  const std::string sess = r.start();
+  CHECK(sess.size() == 64);
+  CHECK(r.changes_on == 1);
+  Reply st = r.rcall("GET", "/api/remote/status");
+  CHECK((st.j["active"] == true && st.j["mine"] == true && st.j["holder"] == "Test phone"));
+  // a second paired phone is turned away
+  const PairResult p2 = r.f->pairing.redeem(r.f->pairing.new_code(), "Other phone");
+  REQUIRE(p2.ok);
+  Reply busy = r.f->call(req("POST", "/api/remote/start", R"({"pin":"482916"})", p2.token));
+  CHECK(busy.status == 409);
+  CHECK(busy.j["code"] == "busy");
+  CHECK(busy.j["holder"] == "Test phone");
+  // the start limiter: 5 per minute per address (5 used above)
+  Reply limited = r.rcall("POST", "/api/remote/start", R"({"pin":"482916"})");
+  CHECK(limited.status == 429);
+  CHECK(limited.j["code"] == "rate");
+}
+
+TEST_CASE("phone remote: the session header is required and bound to the device") {
+  RemRig r;
+  const std::string sess = r.start();
+  CHECK(r.rcall("GET", "/api/remote/frame").status == 401);                       // no header
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, std::string(64, 'b')).status == 401);  // wrong session
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, "XYZ").status == 400);             // malformed
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, std::string(64, 'A')).status == 400);  // upper case is not allowed
+  const PairResult p2 = r.f->pairing.redeem(r.f->pairing.new_code(), "Other phone");
+  const std::string raw = "GET /api/remote/frame HTTP/1.1\r\nHost: max\r\nAuthorization: Bearer " + p2.token + "\r\nX-Max-Session: " + sess + "\r\n\r\n";
+  CHECK(r.f->call(raw).status == 401);  // another device cannot use my session
+  CHECK(r.desk->frames == 0);
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, sess).status == 200);
+  CHECK(r.rcall("POST", "/api/remote/end", "{}", sess).status == 200);
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, sess).status == 401);
+  CHECK(r.desk->releases == 1);
+}
+
+TEST_CASE("phone remote: frames, input and clipboard") {
+  RemRig r;
+  const std::string sess = r.start();
+  Reply fr = r.rcall("GET", "/api/remote/frame?w=800", {}, sess);
+  REQUIRE(fr.status == 200);
+  CHECK(fr.header("Content-Type") == "image/jpeg");
+  CHECK(fr.header("X-Max-Frame") == "640x360");
+  CHECK(fr.header("Cache-Control") == "no-store");
+  CHECK(fr.header("Content-Security-Policy").find("img-src 'self' blob:") != std::string::npos);
+  CHECK(fr.body.size() == 4);
+  CHECK(r.rcall("GET", "/api/remote/frame?w=abc", {}, sess).status == 400);
+  int limited = 0;
+  for (int i = 0; i < 6; ++i) limited += r.rcall("GET", "/api/remote/frame", {}, sess).status == 429;  // 4 per second
+  CHECK(limited >= 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+
+  const int before = r.desk->inputs;
+  CHECK(r.rcall("POST", "/api/remote/input", events_of(65), sess).status == 400);
+  CHECK(r.rcall("POST", "/api/remote/input", R"({"events":[]})", sess).status == 400);
+  CHECK(r.rcall("POST", "/api/remote/input", R"({"nope":1})", sess).status == 400);
+  CHECK(r.desk->inputs == before);  // nothing reached the PC
+  Reply in = r.rcall("POST", "/api/remote/input", events_of(64), sess);
+  CHECK(in.status == 200);
+  CHECK(in.j["sent"] == 64);
+  r.desk->blocked = "blocked";
+  CHECK(r.rcall("POST", "/api/remote/input", events_of(1), sess).j["code"] == "blocked");
+  r.desk->blocked.clear();
+
+  CHECK(r.rcall("GET", "/api/remote/clipboard", {}, sess).j["text"] == "from the pc");
+  r.desk->clip = std::string(40000, 'x');
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  Reply big = r.rcall("GET", "/api/remote/clipboard", {}, sess);
+  CHECK(big.j["text"].get<std::string>().size() == 32 * 1024);
+  CHECK(big.j["truncated"] == true);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  CHECK(r.rcall("POST", "/api/remote/clipboard", json{{"text", std::string(4001, 'a')}}.dump(), sess).status == 400);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  CHECK(r.rcall("POST", "/api/remote/clipboard", R"({"text":"héllo"})", sess).status == 200);
+  CHECK(r.desk->last_clip == "h\xC3\xA9llo");
+
+  r.desk->secure = "secure_desktop";
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  Reply sd = r.rcall("GET", "/api/remote/frame", {}, sess);
+  CHECK(sd.status == 409);
+  CHECK(sd.j["code"] == "secure_desktop");
+  CHECK(r.rcall("POST", "/api/remote/input", events_of(1), sess).j["code"] == "secure_desktop");
+}
+
+TEST_CASE("phone remote: the lock route ends a session") {
+  RemRig r;
+  const std::string sess = r.start();
+  CHECK(r.rcall("POST", "/api/remote/lock", "{}").status == 200);
+  CHECK(r.desk->locks == 1);
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, sess).status == 401);
+  CHECK(r.changes_off == 1);
+}
+
+TEST_CASE("phone remote: the idle limit ends the session from the accept loop's tick") {
+  RemRig r;
+  const std::string sess = r.start();
+  r.clock = r.clock + 301;
+  bool ended = false;
+  for (int i = 0; i < 40 && !ended; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    ended = r.changes_off == 1;
+  }
+  CHECK(ended);
+  CHECK(r.desk->releases == 1);
+  CHECK(r.rcall("GET", "/api/remote/status").j["active"] == false);
+  r.f->server->stop();  // an idempotent stop with nothing running
+  CHECK(r.changes_off == 1);
+}
+
+TEST_CASE("phone remote: stopping the server ends the session") {
+  RemRig r;
+  r.start();
+  r.f->server->stop();
+  CHECK(r.changes_off == 1);
+  CHECK(r.desk->releases == 1);
+}
+
+TEST_CASE("phone remote: Host, auth and rate rules apply; unauthorised requests never reach the PC") {
+  RemRig r;
+  const std::string sess = r.start();
+  CHECK(r.rcall("GET", "/api/remote/status", {}, {}, true, "evil.example.com").status == 403);
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, sess, true, "evil.example.com").status == 403);
+  CHECK(r.rcall("GET", "/api/remote/frame", {}, sess, false).status == 401);
+  CHECK(r.rcall("POST", "/api/remote/input", events_of(1), sess, false).status == 401);
+  CHECK(r.rcall("POST", "/api/remote/lock", "{}", {}, false).status == 401);
+  CHECK(r.rcall("GET", "/api/remote/clipboard", {}, sess, false).status == 401);
+  CHECK(r.rcall("POST", "/api/remote/clipboard", R"({"text":"a"})", sess, false).status == 401);
+  CHECK(r.desk->total() == 0);
+  // authorised session requests do not use the 60/min allowance; unauthorised ones do
+  for (int i = 0; i < 70; ++i) REQUIRE(r.rcall("POST", "/api/remote/end", "{}", std::string(64, 'c')).status == 401);
+  CHECK(r.rcall("GET", "/api/status").status == 200);
+  int limited = 0;
+  for (int i = 0; i < 70; ++i) limited += r.rcall("GET", "/api/remote/frame", {}, sess, false).status == 429;
+  CHECK(limited > 0);
+  CHECK(r.desk->total() == 0);
+}
+
+TEST_CASE("phone remote: typed text, the PIN and clipboard text never reach the log") {
+  TmpDir ld;
+  max::LogOptions lo;
+  lo.file = ld.p / "max.log";
+  lo.level = max::LogLevel::Debug;
+  max::log_configure(lo);
+  {
+    RemRig r;
+    CHECK(r.rcall("POST", "/api/remote/start", R"({"pin":"135790"})").status == 403);
+    const std::string sess = r.start();
+    json ev = {{"events", json::array({{{"t", "text"}, {"s", "SECRET123"}}, {{"t", "key"}, {"keys", "ctrl+SECRET123"}}})}};
+    CHECK(r.rcall("POST", "/api/remote/input", ev.dump(), sess).status == 200);
+    CHECK(r.rcall("POST", "/api/remote/input", R"({"events":"SECRET123"})", sess).status == 400);
+    CHECK(r.rcall("POST", "/api/remote/clipboard", R"({"text":"SECRET123"})", sess).status == 200);
+    CHECK(r.desk->last_clip == "SECRET123");
+    r.rcall("POST", "/api/remote/end", "{}", sess);
+  }
+  max::log_close();
+  std::ifstream in(lo.file, std::ios::binary);
+  std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  CHECK(log.find("SECRET123") == std::string::npos);
+  CHECK(log.find("482916") == std::string::npos);
+  CHECK(log.find("135790") == std::string::npos);
+  CHECK(log.find("remote control session started by \"Test phone\"") != std::string::npos);
+  CHECK(log.find("remote control session ended (phone) for \"Test phone\"") != std::string::npos);
+  CHECK(log.find("wrong control PIN from \"Test phone\" (1 of 5)") != std::string::npos);
+}
+
+TEST_CASE("phone remote: PhoneConfig reads the remote keys") {
+  PhoneConfig d = PhoneConfig::from_config(nlohmann::json::object());
+  CHECK_FALSE(d.remote_control);
+  CHECK(d.remote_idle_minutes == 5);
+  CHECK(d.remote_stop_hotkey == "ctrl+alt+shift+x");
+  PhoneConfig c = PhoneConfig::from_config(json{{"phone", {{"remote_control", true}, {"remote_idle_minutes", 99}, {"remote_stop_hotkey", ""}}}});
+  CHECK(c.remote_control);
+  CHECK(c.remote_idle_minutes == 30);
+  CHECK(c.remote_stop_hotkey.empty());
+  CHECK(PhoneConfig::from_config(json{{"phone", {{"remote_idle_minutes", 0}}}}).remote_idle_minutes == 1);
 }

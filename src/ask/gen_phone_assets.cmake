@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.24)
 # cmake -DWEB_DIR=<web/phone> -DOUT=<phone_assets_gen.cpp> -P gen_phone_assets.cmake
 # Embeds the fixed set of phone web files as byte arrays (a missing file becomes an empty entry that is served as 404).
-set(names index.html audio-utils.js app.js app.css manifest.webmanifest icon-180.png icon-512.png)
-set(types "text/html@ charset=utf-8" "application/javascript@ charset=utf-8" "text/javascript@ charset=utf-8" "text/css@ charset=utf-8" "application/manifest+json" "image/png" "image/png")
-set(paths "/" "/audio-utils.js" "/app.js" "/app.css" "/manifest.webmanifest" "/icon-180.png" "/icon-512.png")
+set(names index.html audio-utils.js app.js app.css manifest.webmanifest icon-180.png icon-512.png remote.js remote.css)
+set(types "text/html@ charset=utf-8" "application/javascript@ charset=utf-8" "text/javascript@ charset=utf-8" "text/css@ charset=utf-8" "application/manifest+json" "image/png" "image/png" "text/javascript@ charset=utf-8" "text/css@ charset=utf-8")
+set(paths "/" "/audio-utils.js" "/app.js" "/app.css" "/manifest.webmanifest" "/icon-180.png" "/icon-512.png" "/remote.js" "/remote.css")
 set(arrays "")
 set(table "")
 set(i 0)

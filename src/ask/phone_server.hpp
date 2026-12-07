@@ -18,6 +18,7 @@
 #include "ask/phone_bridge.hpp"
 #include "ask/phone_cert.hpp"
 #include "ask/phone_pair.hpp"
+#include "ask/phone_remote_ctl.hpp"
 #include "ask/tls.hpp"
 #include "core/config.hpp"
 
@@ -33,6 +34,9 @@ struct PhoneConfig {
   bool voice_on_phone = true;      // /api/status "voice"; the app decides whether to make answer audio
   int siri_quick_ms = 7000;        // [phone] siri_quick_ms: POST /api/ask and /api/ask/result never block longer (Siri gives up after ~10 s)
   double confirm_timeout_s = 60;   // how long a risk-gate question waits for the phone's Yes / No (5..600); none = No
+  bool remote_control = false;     // [phone] remote_control: the "Remote screen" (docs/PHONE_PLAN.md); also needs a control PIN set on the PC
+  int remote_idle_minutes = 5;     // 1..30; the session ends after this long without input or frame requests (the hard cap is 60 min)
+  std::string remote_stop_hotkey = "ctrl+alt+shift+x";  // "" = none; registered by the app, only when remote_control is on
   static PhoneConfig from_config(const Json& cfg);
   bool port_valid() const { return port >= 1 && port <= 65535; }
 };
@@ -62,6 +66,7 @@ struct PhoneServerOptions {
   int upload_max_concurrent = 2;               // 429 beyond this
   double upload_idle_timeout_s = 20;           // no bytes for this long ends the upload
   double upload_total_timeout_s = 900;         // whole request
+  std::shared_ptr<RemoteSessions> remote;      // null: every /api/remote route but status answers 403 "off" (lock: 503)
 };
 
 /// Options from [phone]: false and `error` when `allow` is set but nothing in it parses (stay off rather than fall back to /24).
@@ -69,6 +74,7 @@ struct PhoneServerOptions {
 bool make_phone_options(const PhoneConfig& c, PhoneServerOptions& out, std::string& error, std::vector<std::string>* invalid = nullptr);
 
 struct SiriState;  // per-device last Siri turn + cached short spoken replies (phone_server.cpp)
+struct RemoteLimits;  // per-device frame / input / clipboard limiters and the per-address start limiter (phone_server.cpp)
 
 class PhoneServer {
  public:
@@ -104,6 +110,7 @@ class PhoneServer {
   int active_ = 0;
   std::atomic<int> uploads_{0};
   std::shared_ptr<SiriState> siri_;
+  std::shared_ptr<RemoteLimits> remote_limits_;
   bool wsa_ = false;
   std::vector<Cidr> default_allow_;
   double default_allow_at_ = -1e9;

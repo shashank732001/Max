@@ -1,5 +1,6 @@
 #include "ears/fragments.hpp"
 
+#include <algorithm>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -116,6 +117,43 @@ bool is_short_affirmative(std::string_view text) {
   static const std::set<std::string> lead = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "do", "go", "absolutely", "definitely"};
   const auto words = split_words(normalise_heard(text));
   return !words.empty() && words.size() <= 5 && lead.count(words[0]) > 0;
+}
+
+bool is_closing(std::string_view text) {
+  // Closing phrases and harmless filler; anything left over is a real request ("thanks, now open Spotify").
+  static const std::vector<std::vector<std::string>> closers = [] {
+    std::vector<std::vector<std::string>> r;
+    for (const char* p : {"thanks", "thank you", "thankyou", "cheers", "that's all", "thats all", "that is all", "that'll be all", "thatll be all",
+                          "that will be all", "that's it", "thats it", "that is it", "that's everything", "thats everything", "that's enough",
+                          "thats enough", "nothing else", "nothing more", "i'm good", "im good", "all good", "all set", "never mind", "nevermind",
+                          "bye", "goodbye", "good bye", "bye bye", "good night", "goodnight", "see you", "see ya"})
+      r.push_back(split_words(p));
+    return r;
+  }();
+  static const std::vector<std::vector<std::string>> fillers = [] {
+    std::vector<std::vector<std::string>> r;
+    for (const char* p : {"ok", "okay", "alright", "all right", "great", "perfect", "cool", "awesome", "nice", "no", "nope", "yeah", "yes", "yep",
+                          "sure", "so much", "very much", "a lot", "again", "for now", "for today", "mate", "man", "max", "please", "and", "later",
+                          "soon", "tomorrow"})
+      r.push_back(split_words(p));
+    return r;
+  }();
+  const auto words = split_words(normalise_heard(text));
+  bool closed = false;
+  for (size_t i = 0; i < words.size();) {
+    size_t used = 0;
+    for (const auto* list : {&closers, &fillers}) {
+      for (const auto& ph : *list) {
+        if (ph.size() > used && i + ph.size() <= words.size() && std::equal(ph.begin(), ph.end(), words.begin() + i)) {
+          used = ph.size();
+          closed = closed || list == &closers;
+        }
+      }
+    }
+    if (used == 0) return false;
+    i += used;
+  }
+  return closed;
 }
 
 }  // namespace max::ears

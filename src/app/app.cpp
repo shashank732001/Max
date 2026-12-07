@@ -615,6 +615,7 @@ void MaxApp::converse(const std::string& first_text, bool synthetic) {
       local(action);
       return;
     }
+    const bool closing = ears::is_closing(*text);  // thanks / that's all: reply, then back to the wake word (no follow-up window)
     std::optional<Interruption> outcome;
     followup_turn_ = followup;
     if (from_watch || !local_intent_turn(*text, outcome)) outcome = turn(*text, note);
@@ -629,6 +630,7 @@ void MaxApp::converse(const std::string& first_text, bool synthetic) {
       note = interrupt_note(outcome->spoken);
       continue;
     }
+    if (closing) return;
     if (followup_s_ <= 0) return;  // text mode, or the reply was cut short by "stop": back to the wake word
     set_state(State::Followup);
     text = listen_followup();

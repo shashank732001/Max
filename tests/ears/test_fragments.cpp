@@ -47,3 +47,13 @@ TEST_CASE("fragments: a short affirmative is a brief yes to Max's offer") {
   for (const char* t : {"", "no", "yes and then open the browser and search", "what time is it", "thanks", "hmm"})
     CHECK_MESSAGE(!is_short_affirmative(t), t);
 }
+
+TEST_CASE("fragments: a closing utterance ends the conversation, a request after the thanks does not") {
+  for (const char* t : {"thank you", "Thanks!", "thanks Max", "cheers", "that's all", "That'll be all.", "no that's all", "nothing else", "I'm good",
+                        "all good", "never mind", "bye", "good night", "see you", "ok thanks", "great, thank you so much", "perfect thanks Max",
+                        "cheers mate, see you later", "thanks, that's it for now"})
+    CHECK_MESSAGE(is_closing(t), t);
+  for (const char* t : {"", "ok", "no", "yes", "thanks, now open Spotify", "thanks what's the weather", "that's all wrong", "bye the way play music",
+                        "thank you for the help with the report", "what time is it"})
+    CHECK_MESSAGE(!is_closing(t), t);
+}

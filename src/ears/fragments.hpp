@@ -19,5 +19,7 @@ bool is_filler_only(std::string_view text);
 bool is_bare_name(std::string_view text, const std::vector<std::string>& names);
 /// A short yes to Max's own offer ("yes", "yeah do that", "sure go ahead", "yes please", "do it"): at most 5 words, starting with an affirmative.
 bool is_short_affirmative(std::string_view text);
+/// A closing utterance with no request in it ("thanks", "that's all", "cheers mate, see you later"): the conversation is over.
+bool is_closing(std::string_view text);
 
 }  // namespace max::ears

@@ -599,3 +599,16 @@ TEST_CASE("app: the window can ask for the microphone to be reopened (resume fro
   CHECK(r.ears->reopen_calls[0] == "the PC woke from sleep");
   r.stop();
 }
+
+TEST_CASE("app: after a closing utterance Max says goodbye and does not listen for a follow-up") {
+  Rig r;
+  r.cfg["app"]["followup_window_s"] = 2.0;
+  r.ears->wakes = {"cheers mate, see you later"};
+  r.ears->listens = {std::string("one more thing"), std::nullopt};
+  r.start();
+  REQUIRE(wait_until([&] { return r.voice->texts().size() == 1; }, 8.0));
+  sleep_ms(500);
+  CHECK(is_one_of(r.voice->texts()[0], max::tts::closing_phrases()));
+  CHECK(r.ears->listens.size() == 2);  // no follow-up listen was made
+  r.stop();
+}

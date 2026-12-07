@@ -33,7 +33,7 @@ bool is_done(std::string s) {
   static const std::regex done_lead(
       R"(^(?:(?:ok|okay|alright|all right|great|cool|perfect|awesome|nice|no|nope|yeah|yes) )+)");
   if (!kDone.count(s)) s = std::regex_replace(s, done_lead, "");
-  return kDone.count(s) > 0 || std::regex_match(s, done_re);
+  return kDone.count(s) > 0 || std::regex_match(s, done_re) || ears::is_closing(s);
 }
 }  // namespace
 

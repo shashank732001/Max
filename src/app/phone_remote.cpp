@@ -1,5 +1,6 @@
 #include "app/phone_remote.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 
@@ -39,7 +40,9 @@ std::unique_ptr<PhoneRemote> PhoneRemote::start(const Json& cfg, MaxApp& app, co
     bo.synthesize = std::move(hooks.synthesize);
     bo.transcribe = std::move(hooks.transcribe);
     r->bridge_ = PhoneBridgeImpl::create(app, std::move(bo));
-    r->pairing_ = std::make_unique<ask::PhonePairing>(data_dir);
+    int idle_days = 30;  // [phone] idle_expiry_days, 0 = never
+    if (cfg.contains("phone") && cfg["phone"].is_object()) idle_days = std::clamp(cfg["phone"].value("idle_expiry_days", 30), 0, 365);
+    r->pairing_ = std::make_unique<ask::PhonePairing>(data_dir, std::function<int64_t()>{}, idle_days);
     r->server_ = std::make_unique<ask::PhoneServer>(*r->bridge_, *r->pairing_, r->cert_, std::move(so));
     if (!r->server_->start(error)) {
       log_warn("phone", "the phone remote is off: {}", error);

@@ -49,10 +49,11 @@ std::string clean_name(const std::string& in) {
 }
 }  // namespace
 
-PhonePairing::PhonePairing(std::filesystem::path dir, std::function<int64_t()> now_unix)
+PhonePairing::PhonePairing(std::filesystem::path dir, std::function<int64_t()> now_unix, int idle_expiry_days)
     : file_(std::move(dir) / file_name()), now_(now_unix ? std::move(now_unix) : [] {
         return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-      }) {
+      }),
+      idle_days_(std::clamp(idle_expiry_days, 0, 3650)) {
   std::ifstream f(file_, std::ios::binary);
   if (!f) return;
   const json j = json::parse(f, nullptr, false);
@@ -66,6 +67,7 @@ PhonePairing::PhonePairing(std::filesystem::path dir, std::function<int64_t()> n
     r.d.created = str("created");
     r.d.last_seen = str("last_seen");
     r.token_sha256 = str("token_sha256");
+    if (r.d.last_seen.empty()) r.d.last_seen = iso(now_());  // pre-expiry file: treat as used now, not expired
     if (r.token_sha256.size() == 64 && !r.d.id.empty()) devs_.push_back(std::move(r));
   }
 }
@@ -173,6 +175,21 @@ std::optional<PhoneDevice> PhonePairing::verify(const std::string& token) {
     if (constant_time_equal(h, r.token_sha256) && !hit) hit = &r;
   if (!hit) return std::nullopt;
   const int64_t t = now_();
+  if (idle_days_ > 0) {
+    std::tm tm{};
+    int64_t seen = -1;
+    if (sscanf_s(hit->d.last_seen.c_str(), "%d-%d-%dT%d:%d:%dZ", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) == 6) {
+      tm.tm_year -= 1900;
+      tm.tm_mon -= 1;
+      seen = static_cast<int64_t>(_mkgmtime(&tm));
+    }
+    if (seen < 0 || t - seen > static_cast<int64_t>(idle_days_) * 86400) {  // unparseable = expired (fails closed)
+      log_info("phone", "phone '{}' expired after {} idle days", hit->d.name, idle_days_);
+      devs_.erase(devs_.begin() + (hit - devs_.data()));
+      save_locked();
+      return std::nullopt;
+    }
+  }
   hit->d.last_seen = iso(t);
   if (t - hit->last_write >= 60) {
     hit->last_write = t;

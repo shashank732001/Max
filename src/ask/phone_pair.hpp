@@ -24,7 +24,9 @@ struct PairResult {
 class PhonePairing {
  public:
   /// `now_unix`: seconds since the epoch (tests inject a clock).  The device file is read here (a corrupt file = no devices).
-  explicit PhonePairing(std::filesystem::path dir, std::function<int64_t()> now_unix = {});
+  /// `idle_expiry_days`: a phone unused this long is removed on its next verify() (0 = never).  A device file without last_seen
+  /// (older versions) counts as used at load time, so existing phones survive the upgrade.
+  explicit PhonePairing(std::filesystem::path dir, std::function<int64_t()> now_unix = {}, int idle_expiry_days = 30);
 
   /// A fresh code (replaces any earlier one).  Valid for code_ttl_s().
   std::string new_code();
@@ -55,6 +57,7 @@ class PhonePairing {
 
   std::filesystem::path file_;
   std::function<int64_t()> now_;
+  int idle_days_;
   mutable std::mutex mu_;
   std::vector<Rec> devs_;
   std::string code_;

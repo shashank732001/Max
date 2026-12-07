@@ -139,3 +139,71 @@ TEST_CASE("phone pair: a corrupt device file means nobody is paired") {
   CHECK(p.device_count() == 0);
   CHECK(!p.verify(std::string(64, '0')));
 }
+
+TEST_CASE("phone pair: idle expiry") {
+  const int64_t day = 86400;
+  TmpDir d;
+  int64_t t = 1'700'000'000;
+  PhonePairing p(d.p, [&] { return t; }, 30);
+  const PairResult a = p.redeem(p.new_code(), "A");
+  const PairResult b = p.redeem(p.new_code(), "B");
+  REQUIRE(a.ok);
+  REQUIRE(b.ok);
+  t += 29 * day;
+  CHECK(p.verify(a.token));  // inside the window, and refreshes last_seen
+  t += 29 * day;             // 58 days since pairing, 29 since A's last use
+  CHECK(p.verify(a.token));
+  CHECK(!p.verify(b.token));  // 58 days idle: expired and removed
+  CHECK(p.device_count() == 1);
+  CHECK(p.list()[0].name == "A");
+  t += 31 * day;
+  CHECK(!p.verify(a.token));
+  CHECK(p.device_count() == 0);
+  PhonePairing again(d.p, [&] { return t; }, 30);
+  CHECK(again.device_count() == 0);  // removal was saved
+}
+
+TEST_CASE("phone pair: idle expiry 0 never expires; bad date fails closed; missing last_seen counts as now") {
+  TmpDir d;
+  int64_t t = 1'700'000'000;
+  std::string tok;
+  {
+    PhonePairing p(d.p, [&] { return t; }, 0);
+    const PairResult a = p.redeem(p.new_code(), "A");
+    REQUIRE(a.ok);
+    tok = a.token;
+    t += 3650LL * 86400;
+    CHECK(p.verify(tok));
+  }
+  // damage last_seen
+  auto edit = [&](const std::string& val) {
+    std::string s = slurp(d.p / "phone_devices.json");
+    const size_t k = s.find("\"last_seen\"");
+    const size_t q1 = s.find('"', k + 11), q2 = s.find('"', q1 + 1);
+    s.replace(q1 + 1, q2 - q1 - 1, val);
+    std::ofstream(d.p / "phone_devices.json", std::ios::binary | std::ios::trunc) << s;
+  };
+  edit("garbage");
+  PhonePairing bad(d.p, [&] { return t; }, 30);
+  CHECK(!bad.verify(tok));
+  CHECK(bad.device_count() == 0);
+  // old file without a usable last_seen: counts as used at load time
+  TmpDir d2;
+  int64_t t2 = 1'700'000'000;
+  std::string tok2;
+  {
+    PhonePairing p(d2.p, [&] { return t2; });
+    tok2 = p.redeem(p.new_code(), "A").token;
+  }
+  {
+    std::string s = slurp(d2.p / "phone_devices.json");
+    const size_t k = s.find("\"last_seen\"");
+    const size_t q1 = s.find('"', k + 11), q2 = s.find('"', q1 + 1);
+    s.erase(q1 + 1, q2 - q1 - 1);  // last_seen = ""
+    std::ofstream(d2.p / "phone_devices.json", std::ios::binary | std::ios::trunc) << s;
+  }
+  t2 += 400LL * 86400;
+  PhonePairing old(d2.p, [&] { return t2; }, 30);
+  REQUIRE(old.device_count() == 1);
+  CHECK(old.verify(tok2));
+}

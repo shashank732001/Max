@@ -1,0 +1,67 @@
+/* Remote screen sheet (web/phone/remote.js). Full screen; portrait stacks, landscape puts the controls beside the picture. */
+#remote-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 10px) calc(env(safe-area-inset-bottom, 0px) + 10px) calc(env(safe-area-inset-left, 0px) + 10px);
+  background: var(--sheet, #171A2B);
+  color: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  animation: none;
+  max-height: none;
+  border-radius: 0;
+}
+#remote-sheet[hidden], #remote-sheet [hidden] { display: none !important; }
+#remote-pin-row { display: flex; gap: 8px; }
+#remote-pin-row input { flex: 1; min-width: 0; }
+#remote-sheet input[type="password"], #remote-sheet input[type="text"], #remote-sheet textarea {
+  font: inherit;
+  font-size: 16px; /* 16px stops iOS zooming the page on focus */
+  padding: 10px 12px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+}
+#remote-sheet textarea { width: 100%; box-sizing: border-box; resize: none; }
+#remote-msg { min-height: 1.3em; font-size: 14px; }
+#remote-msg.remote-bad { color: #ff9b9b; }
+#remote-stage {
+  height: 42vh;
+  height: 42dvh;
+  min-height: 140px;
+  overflow: auto;
+  touch-action: pan-x pan-y pinch-zoom;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: #000;
+  flex: none;
+}
+#remote-img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-x pan-y pinch-zoom; }
+#remote-tools, #remote-keys, #remote-clip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#remote-keys { max-height: 30vh; overflow-y: auto; }
+.remote-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+}
+.remote-btn[aria-pressed="true"] { background: rgba(120, 140, 255, 0.35); }
+.remote-check { font-size: 14px; display: inline-flex; align-items: center; min-height: 40px; }
+.remote-idle { margin-left: auto; font-size: 12px; opacity: 0.7; }
+.remote-note { flex-basis: 100%; margin: 4px 0 0; font-size: 12px; opacity: 0.7; }
+#remote-type { width: 100%; box-sizing: border-box; }
+@media (orientation: landscape) and (max-height: 520px) {
+  #remote-sheet { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-content: start; column-gap: 10px; }
+  #remote-sheet > * { grid-column: 2; }
+  #remote-sheet > #remote-stage { grid-column: 1; grid-row: 1 / span 10; position: sticky; top: 0; height: calc(100vh - 20px); height: calc(100dvh - 20px); }
+}

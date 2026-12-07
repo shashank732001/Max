@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace max::desktop {
@@ -44,7 +45,7 @@ int notches(const json& e, const char* name, size_t i, const char* msg) {
   if (!it->is_number()) bad(i, msg);
   const double v = it->get<double>();
   if (!std::isfinite(v) || v < -15 || v > 15) bad(i, msg);
-  return static_cast<int>(std::lround(v));
+  return static_cast<int>(std::lround(v * kNotch));  // wheel units: a finger drag scrolls smoothly in 1/120 steps
 }
 
 RemoteOp pos(RemoteOp::K k, double x, double y, int b = 0) {
@@ -141,8 +142,8 @@ RemoteSendResult send_remote_ops(const std::vector<RemoteOp>& ops, RemoteInputBa
         case RemoteOp::Move: be.mouse(op.x, op.y, 0, 0); break;
         case RemoteOp::Down: be.mouse(op.x, op.y, flags_of(op.button).down, 0); held[static_cast<size_t>(op.button)] = true; break;
         case RemoteOp::Up: be.mouse(op.x, op.y, flags_of(op.button).up, 0); held[static_cast<size_t>(op.button)] = false; break;
-        case RemoteOp::Wheel: be.mouse(op.x, op.y, kWheel, -op.amount * kNotch); break;
-        case RemoteOp::HWheel: be.mouse(op.x, op.y, kHWheel, op.amount * kNotch); break;
+        case RemoteOp::Wheel: be.mouse(op.x, op.y, kWheel, -op.amount); break;
+        case RemoteOp::HWheel: be.mouse(op.x, op.y, kHWheel, op.amount); break;
         case RemoteOp::Keys: be.keys(op.keys); break;
         case RemoteOp::Text: {
           bool first = true;
@@ -175,16 +176,69 @@ void release_held(RemoteInputBackend& be, std::array<bool, 3>& held) {
   }
 }
 
-std::optional<RemoteFrame> remote_frame(int max_edge, std::string& code, const Grabber& g, const JpegEncoder& e) {
+int norm_to_pixel(double n, int extent) {
+  if (extent < 1) return 0;
+  const double p = std::floor((std::isfinite(n) ? n : 0.0) * extent);
+  return p < 0 ? 0 : (p > extent - 1 ? extent - 1 : static_cast<int>(p));
+}
+
+int norm_to_abs(double n, int extent) {
+  if (extent < 1) return 0;
+  const long long px = norm_to_pixel(n, extent);
+  const long long a = ((2 * px + 1) * 65536 + extent) / (2LL * extent);  // (px + 0.5) * 65536 / extent, rounded
+  return static_cast<int>(a > 65535 ? 65535 : a);
+}
+
+int abs_to_pixel(int a, int extent) { return static_cast<int>(static_cast<long long>(a) * extent / 65536); }
+
+namespace {
+/// This thread sees physical pixels (the same scope the grabber uses), then goes back to what it was.
+struct DpiScope {
+  DPI_AWARENESS_CONTEXT old;
+  DpiScope() : old(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {}
+  DpiScope(const DpiScope&) = delete;
+  DpiScope& operator=(const DpiScope&) = delete;
+  ~DpiScope() {
+    if (old) SetThreadDpiAwarenessContext(old);
+  }
+};
+
+/// Cheap change detector (8 bytes per step, ~3 ms for a two-monitor desktop); not a security hash.
+uint64_t pixel_hash(const std::vector<uint8_t>& px, int salt) {
+  uint64_t h = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(salt) * 0x9E3779B97F4A7C15ull;
+  size_t i = 0;
+  for (; i + 8 <= px.size(); i += 8) {
+    uint64_t w;
+    std::memcpy(&w, px.data() + i, 8);
+    h = (h ^ w) * 0x100000001b3ull;
+    h ^= h >> 29;
+  }
+  for (; i < px.size(); ++i) h = (h ^ px[i]) * 0x100000001b3ull;
+  return h ? h : 1;
+}
+}  // namespace
+
+DesktopRect virtual_desktop_rect() {
+  DpiScope dpi;
+  return {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+}
+
+std::optional<RemoteFrame> remote_frame(int max_edge, std::string& code, const Grabber& g, const JpegEncoder& e, uint64_t if_etag) {
   if (!g && !make_win32_remote_input()->input_desktop_is_default()) { code = "secure_desktop"; return std::nullopt; }
   try {
     const GrabResult gr = (g ? g : make_win32_grabber())("screen");
     if (!gr.image) { code = "capture"; return std::nullopt; }
     const auto [w, h] = scaled_size(gr.image->width, gr.image->height, max_edge);
     RemoteFrame f;
-    f.jpeg = (e ? e : make_wic_jpeg_encoder())(*gr.image, w, h);
     f.w = w;
     f.h = h;
+    f.rect = {gr.image->left, gr.image->top, gr.image->width, gr.image->height};
+    f.etag = pixel_hash(gr.image->bgra, max_edge);
+    if (if_etag && if_etag == f.etag) {
+      f.same = true;
+      return f;
+    }
+    f.jpeg = (e ? e : make_wic_jpeg_encoder(0.72f, true))(*gr.image, w, h);
     return f;
   } catch (const std::exception&) {
     code = "capture";
@@ -200,10 +254,13 @@ class Win32RemoteInput final : public RemoteInputBackend {
     if (nx < 0 || ny < 0) { nx = last_x_; ny = last_y_; }
     last_x_ = nx;
     last_y_ = ny;
+    DpiScope dpi;  // the picture is the physical virtual desktop; so is the pointer, whatever this exe's manifest says
+    const DesktopRect r = virtual_desktop_rect();
+    if (r.w < 1 || r.h < 1) throw OsError("Windows gave no screen size");
     INPUT in{};
     in.type = INPUT_MOUSE;
-    in.mi.dx = static_cast<LONG>(std::lround(nx * 65535.0));
-    in.mi.dy = static_cast<LONG>(std::lround(ny * 65535.0));
+    in.mi.dx = static_cast<LONG>(norm_to_abs(nx, r.w));
+    in.mi.dy = static_cast<LONG>(norm_to_abs(ny, r.h));
     in.mi.dwFlags = static_cast<DWORD>(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE | flags);
     in.mi.mouseData = static_cast<DWORD>(data);
     if (SendInput(1, &in, sizeof(INPUT)) != 1) throw OsError("Windows refused the mouse input");

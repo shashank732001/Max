@@ -70,7 +70,7 @@ TEST_CASE("DesktopRemote: live frame from a worker thread is a real JPEG" * doct
   auto d = app::make_desktop_remote();
   std::string code;
   std::optional<ask::RemoteDesktop::Frame> f;
-  std::thread([&] { f = d->frame(1600, code); }).join();
+  std::thread([&] { f = d->frame(1600, 0, code); }).join();
   INFO("code=" << code);
   REQUIRE(f.has_value());
   CHECK(f->w > 0);

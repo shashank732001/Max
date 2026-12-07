@@ -95,6 +95,8 @@ GrabResult grab_rect(int left, int top, int width, int height) {
   Bitmap bmp;
   bmp.width = width;
   bmp.height = height;
+  bmp.left = left;
+  bmp.top = top;
   bmp.bgra.assign(static_cast<const uint8_t*>(bits), static_cast<const uint8_t*>(bits) + static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
   return {std::move(bmp), ""};
 }
@@ -121,8 +123,8 @@ Grabber make_win32_grabber() {
   };
 }
 
-JpegEncoder make_wic_jpeg_encoder() {
-  return [](const Bitmap& bmp, int w, int h) -> std::vector<uint8_t> {
+JpegEncoder make_wic_jpeg_encoder(float quality, bool fast) {
+  return [quality, fast](const Bitmap& bmp, int w, int h) -> std::vector<uint8_t> {
     auto check = [](HRESULT hr, const char* what) {
       if (FAILED(hr)) throw OsError(std::string("image encoding failed at ") + what);
     };
@@ -146,7 +148,7 @@ JpegEncoder make_wic_jpeg_encoder() {
     if (w != bmp.width || h != bmp.height) {
       ComPtr<IWICBitmapScaler> sc;
       check(f->CreateBitmapScaler(&sc), "scaler");
-      check(sc->Initialize(cur.Get(), static_cast<UINT>(w), static_cast<UINT>(h), WICBitmapInterpolationModeHighQualityCubic), "scale");
+      check(sc->Initialize(cur.Get(), static_cast<UINT>(w), static_cast<UINT>(h), fast ? WICBitmapInterpolationModeFant : WICBitmapInterpolationModeHighQualityCubic), "scale");
       cur = sc;
     }
     ComPtr<IWICFormatConverter> conv;
@@ -166,7 +168,7 @@ JpegEncoder make_wic_jpeg_encoder() {
     VARIANT v;
     VariantInit(&v);
     v.vt = VT_R4;
-    v.fltVal = 0.85f;
+    v.fltVal = quality;
     check(props->Write(1, &opt, &v), "quality");
     check(frame->Initialize(props.Get()), "frame init");
     check(frame->SetSize(static_cast<UINT>(w), static_cast<UINT>(h)), "size");

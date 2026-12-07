@@ -1153,8 +1153,10 @@ struct FakeDesk : RemoteDesktop {
   std::string blocked;                   // non-empty: input answers with this code
   std::mutex mu;
   std::string last_clip;
-  std::optional<Frame> frame(int, std::string& code) override {
+  std::atomic<uint64_t> last_if_etag{0};
+  std::optional<Frame> frame(int, uint64_t if_etag, std::string& code) override {
     ++frames;
+    last_if_etag = if_etag;
     if (!secure.empty()) {
       code = secure;
       return std::nullopt;
@@ -1163,6 +1165,13 @@ struct FakeDesk : RemoteDesktop {
     f.jpeg = {0xFF, 0xD8, 0xFF, 0xD9};
     f.w = 640;
     f.h = 360;
+    f.rx = -1920;
+    f.ry = 0;
+    f.rw = 4480;
+    f.rh = 1440;
+    f.etag = 0xabc123;
+    f.same = if_etag == f.etag;
+    if (f.same) f.jpeg.clear();
     return f;
   }
   Sent input(const json& events, std::string&) override {
@@ -1308,12 +1317,22 @@ TEST_CASE("phone remote: frames, input and clipboard") {
   REQUIRE(fr.status == 200);
   CHECK(fr.header("Content-Type") == "image/jpeg");
   CHECK(fr.header("X-Max-Frame") == "640x360");
+  CHECK(fr.header("X-Max-Rect") == "-1920,0,4480,1440");
+  CHECK(fr.header("X-Max-Etag") == "abc123");
   CHECK(fr.header("Cache-Control") == "no-store");
   CHECK(fr.header("Content-Security-Policy").find("img-src 'self' blob:") != std::string::npos);
   CHECK(fr.body.size() == 4);
   CHECK(r.rcall("GET", "/api/remote/frame?w=abc", {}, sess).status == 400);
+  // the picture is unchanged: 204 with no body, but the headers stay
+  const Reply same = r.rcall("GET", "/api/remote/frame?w=800&e=abc123", {}, sess);
+  CHECK(same.status == 204);
+  CHECK(same.body.empty());
+  CHECK(same.header("X-Max-Rect") == "-1920,0,4480,1440");
+  CHECK(r.desk->last_if_etag == 0xabc123);
+  CHECK(r.rcall("GET", "/api/remote/frame?e=zz", {}, sess).status == 400);
+  CHECK(r.rcall("GET", "/api/remote/frame?e=" + std::string(17, 'a'), {}, sess).status == 400);
   int limited = 0;
-  for (int i = 0; i < 6; ++i) limited += r.rcall("GET", "/api/remote/frame", {}, sess).status == 429;  // 4 per second
+  for (int i = 0; i < 30; ++i) limited += r.rcall("GET", "/api/remote/frame", {}, sess).status == 429;  // 24 per second
   CHECK(limited >= 1);
   std::this_thread::sleep_for(std::chrono::milliseconds(1100));
 

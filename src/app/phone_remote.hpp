@@ -24,7 +24,7 @@ namespace max::app {
 /// Empty arguments = the real Windows backends; tests pass fakes.
 std::shared_ptr<ask::RemoteDesktop> make_desktop_remote(std::shared_ptr<desktop::RemoteInputBackend> input = nullptr,
                                                         std::shared_ptr<desktop::ClipboardBackend> clipboard = nullptr,
-                                                        std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame = {},
+                                                        std::function<std::optional<desktop::RemoteFrame>(int, uint64_t, std::string&)> frame = {},
                                                         std::function<bool()> lock = {});
 
 class PhoneRemote {

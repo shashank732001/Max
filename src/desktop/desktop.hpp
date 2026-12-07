@@ -93,6 +93,7 @@ class ClipboardBackend {
 /// Top-down 32-bit BGRX pixels.
 struct Bitmap {
   int width = 0, height = 0;
+  int left = 0, top = 0;  // where the top-left pixel sits on the virtual desktop (physical pixels; negative left of the primary monitor)
   std::vector<uint8_t> bgra;
 };
 struct GrabResult {
@@ -169,7 +170,8 @@ std::shared_ptr<VolumeBackend> make_win32_volume();
 std::shared_ptr<ClipboardBackend> make_win32_clipboard();
 Opener make_win32_opener();
 Grabber make_win32_grabber();
-JpegEncoder make_wic_jpeg_encoder();
+/// `fast` = the Fant scaler (several times quicker than cubic; the phone Remote screen uses it with a lower quality).
+JpegEncoder make_wic_jpeg_encoder(float quality = 0.85f, bool fast = false);
 std::string base64_encode(const std::vector<uint8_t>& bytes);
 
 }  // namespace max::desktop

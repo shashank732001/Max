@@ -23,11 +23,14 @@ class RemoteDesktop {
  public:
   virtual ~RemoteDesktop() = default;
   struct Frame {
-    std::vector<uint8_t> jpeg;
-    int w = 0, h = 0;
+    std::vector<uint8_t> jpeg;  // empty when `same`
+    int w = 0, h = 0;           // the JPEG's size
+    int rx = 0, ry = 0, rw = 0, rh = 0;  // the captured rect on the virtual desktop (physical pixels): the picture covers exactly this
+    uint64_t etag = 0;
+    bool same = false;          // unchanged since `if_etag`: no picture
   };
-  /// code on failure: "secure_desktop" or "capture".
-  virtual std::optional<Frame> frame(int max_edge, std::string& code) = 0;
+  /// code on failure: "secure_desktop" or "capture".  `if_etag` 0 = send a picture whatever it looks like.
+  virtual std::optional<Frame> frame(int max_edge, uint64_t if_etag, std::string& code) = 0;
   struct Sent {
     bool ok = false;
     std::string code;  // "secure_desktop" | "blocked" when !ok

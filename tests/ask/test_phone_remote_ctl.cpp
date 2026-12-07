@@ -31,7 +31,7 @@ struct Dir {
 
 struct Desk : RemoteDesktop {
   std::atomic<int> releases{0};
-  std::optional<Frame> frame(int, std::string&) override { return std::nullopt; }
+  std::optional<Frame> frame(int, uint64_t, std::string&) override { return std::nullopt; }
   Sent input(const nlohmann::json&, std::string&) override { return {}; }
   void release_all() override { ++releases; }
   std::optional<std::string> clipboard_get(std::string&) override { return std::nullopt; }

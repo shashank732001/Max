@@ -1,6 +1,8 @@
 // Phone remote control: parsing, injection and frames against fakes.  Nothing here touches the real desktop.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -208,4 +210,94 @@ TEST_CASE("remote: frames are scaled down, never up; grab failures give capture"
   code.clear();
   CHECK_FALSE(remote_frame(1000, code, g, boom));
   CHECK(code == "capture");
+}
+
+TEST_CASE("remote: a normalized point lands within one pixel of the tapped pixel on any desktop shape") {
+  // {width, height}: one monitor; two monitors with the primary on the right (origin negative); the 150% laptop panel + a 100% monitor
+  // (the owner's PC: 1920x1200 + 800x600 in physical pixels = 2720x1200); a tall portrait pair.
+  const int shapes[][2] = {{1920, 1080}, {4480, 1440}, {2720, 1200}, {3840, 2160}, {2160, 3840}, {1366, 768}, {7680, 1440}, {1, 1}};
+  for (const auto& s : shapes) {
+    for (const int extent : {s[0], s[1]}) {
+      for (int px = 0; px < extent; px += std::max(1, extent / 97)) {
+        // a finger on the picture: anywhere inside pixel px
+        for (const double frac : {0.0, 0.25, 0.5, 0.99}) {
+          const double n = (px + frac) / extent;
+          const int a = norm_to_abs(n, extent);
+          CHECK(a >= 0);
+          CHECK(a <= 65535);
+          CHECK(std::abs(abs_to_pixel(a, extent) - px) <= 1);                                   // Windows' 65536 rule
+          CHECK(std::abs(static_cast<int>(static_cast<long long>(a) * extent / 65535) - px) <= 1);  // the 65535 rule some docs use
+        }
+      }
+      // the corners and out-of-range input stay on the desktop
+      CHECK(abs_to_pixel(norm_to_abs(0, extent), extent) == 0);
+      CHECK(abs_to_pixel(norm_to_abs(1, extent), extent) == extent - 1);
+      CHECK(abs_to_pixel(norm_to_abs(-3, extent), extent) == 0);
+      CHECK(abs_to_pixel(norm_to_abs(7, extent), extent) == extent - 1);
+    }
+  }
+  CHECK(norm_to_pixel(0.5, 0) == 0);
+  CHECK(norm_to_pixel(std::numeric_limits<double>::quiet_NaN(), 100) == 0);
+}
+
+TEST_CASE("remote: mapping against the logical (DPI-virtualized) size misses badly, against the physical size it does not") {
+  // The owner's PC: physical 2720x1200, but a DPI-unaware process sees 2720x800 with the primary 1280 wide and a gap before the second
+  // monitor.  A tap at 40% of the picture (physical x = 1088) must land on physical x = 1088.
+  const int physical_w = 2720;
+  const double n = 0.4;
+  CHECK(std::abs(abs_to_pixel(norm_to_abs(n, physical_w), physical_w) - 1088) <= 1);
+  // A DPI-unaware host maps the same fraction over its logical desktop (primary 1280 wide at 150%, the second monitor starting at 1920):
+  // logical x = 1088 lands on the primary and Windows scales it back up to physical x = 1632, 544 pixels from the tap.  This is what the
+  // per-monitor DPI scope in the input backend prevents.
+  const double logical_x = n * physical_w;
+  const double wrong_physical = logical_x < 1280 ? logical_x * 1.5 : logical_x;
+  CHECK(std::abs(wrong_physical - 1088) > 100);
+}
+
+TEST_CASE("remote: wheel steps are fractional and go straight to the backend in 1/120 units") {
+  FakeInput be;
+  std::array<bool, 3> held{};
+  const auto ops = parse_remote_events(json::parse(R"([{"t":"scroll","x":0.5,"y":0.5,"dy":0.125,"dx":-0.5}])"));
+  REQUIRE(ops.size() == 3);
+  CHECK(ops[1].amount == 15);
+  CHECK(ops[2].amount == -60);
+  CHECK(send_remote_ops(ops, be, held).ok);
+  CHECK(be.mice[1].data == -15);
+  CHECK(be.mice[2].data == -60);
+  CHECK_FALSE(parse_error(json::parse(R"([{"t":"scroll","x":0,"y":0,"dy":15.5}])")).empty());
+}
+
+TEST_CASE("remote: an unchanged desktop is answered with its etag and is not encoded; a changed pixel or size is") {
+  Bitmap b;
+  b.width = 40;
+  b.height = 20;
+  b.left = -40;
+  b.top = 7;
+  b.bgra.assign(40 * 20 * 4, 0x11);
+  const Grabber g = [&](const std::string&) { return GrabResult{b, ""}; };
+  int encodes = 0;
+  const JpegEncoder enc = [&](const Bitmap&, int, int) {
+    ++encodes;
+    return std::vector<uint8_t>{0xFF, 0xD8};
+  };
+  std::string code;
+  auto f = remote_frame(100, code, g, enc);
+  REQUIRE(f);
+  CHECK_FALSE(f->same);
+  CHECK(f->etag != 0);
+  CHECK(f->rect.x == -40);
+  CHECK(f->rect.y == 7);
+  CHECK(f->rect.w == 40);
+  CHECK(f->rect.h == 20);
+  CHECK(encodes == 1);
+  const auto again = remote_frame(100, code, g, enc, f->etag);
+  REQUIRE(again);
+  CHECK(again->same);
+  CHECK(again->jpeg.empty());
+  CHECK(again->rect.w == 40);
+  CHECK(encodes == 1);
+  CHECK_FALSE(remote_frame(50, code, g, enc, f->etag)->same);  // another size is another etag
+  b.bgra[123] ^= 1;
+  CHECK_FALSE(remote_frame(100, code, g, enc, f->etag)->same);
+  CHECK(encodes == 3);
 }

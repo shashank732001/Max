@@ -18,7 +18,7 @@ struct RemoteOp {
   enum K { Move, Down, Up, Wheel, HWheel, Keys, Text } k = Move;
   double x = 0, y = 0;  // normalized [0,1] over the whole virtual desktop
   int button = 0;       // 0 L, 1 R, 2 M
-  int amount = 0;       // wheel notches (Wheel: positive scrolls the content down)
+  int amount = 0;       // wheel units, 120 = one notch, any size from 1 (Wheel: positive scrolls the content down)
   std::vector<KeyEvent> keys;
   std::string text;     // Text: sent with text_chunks (\n = Enter, \t = Tab)
 };
@@ -45,12 +45,31 @@ RemoteSendResult send_remote_ops(const std::vector<RemoteOp>&, RemoteInputBacken
 /// Releases every held button (session end).
 void release_held(RemoteInputBackend&, std::array<bool, 3>& held_buttons);
 
+// ---- Pointer geometry.  The phone sends a point as [0,1] over the picture; the picture is the captured rect (the whole virtual desktop in
+// PHYSICAL pixels).  SendInput ABSOLUTE|VIRTUALDESK takes 0..65535 over that same rect, so the only work is rounding exactly.
+struct DesktopRect {
+  int x = 0, y = 0, w = 0, h = 0;  // top-left (negative left of / above the primary monitor) and size
+};
+/// The pixel (0-based, from the rect origin) that [0,1] means: floor(n*extent), kept inside 0..extent-1.
+int norm_to_pixel(double n, int extent);
+/// The SendInput absolute value (0..65535) that lands on the CENTRE of that pixel (right under either 65535 or 65536 scaling).
+int norm_to_abs(double n, int extent);
+/// What Windows makes of an absolute value: floor(a * extent / 65536).  For tests.
+int abs_to_pixel(int a, int extent);
+/// The whole virtual desktop in physical pixels, read in a per-monitor-DPI-aware thread scope exactly like the grabber (so it matches the
+/// captured picture whatever the host exe's own DPI awareness is).  Zero size on failure.
+DesktopRect virtual_desktop_rect();
+
 struct RemoteFrame {
-  std::vector<uint8_t> jpeg;
-  int w = 0, h = 0;
+  std::vector<uint8_t> jpeg;  // empty when `same`
+  int w = 0, h = 0;           // the JPEG's size
+  DesktopRect rect;           // what was captured (w x h scaled from rect.w x rect.h)
+  uint64_t etag = 0;          // hash of the captured pixels and the requested size; never 0
+  bool same = false;          // the pixels match `if_etag`: nothing was encoded
 };
 /// code on failure: "secure_desktop" | "capture".  Empty g/e = the real grabber/encoder (and the real desktop check).
-std::optional<RemoteFrame> remote_frame(int max_edge, std::string& code, const Grabber& g = {}, const JpegEncoder& e = {});
+/// `if_etag` (0 = none) is the etag of the picture the phone already shows: an unchanged desktop is answered without encoding.
+std::optional<RemoteFrame> remote_frame(int max_edge, std::string& code, const Grabber& g = {}, const JpegEncoder& e = {}, uint64_t if_etag = 0);
 
 std::shared_ptr<RemoteInputBackend> make_win32_remote_input();
 bool lock_workstation();

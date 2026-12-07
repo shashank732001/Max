@@ -37,7 +37,7 @@ struct SiriState {
 
 /// Remote screen limits (docs/PHONE_PLAN.md).  Keyed by a hash of the device id (frame, input, clipboard) or by the peer address (start).
 struct RemoteLimits {
-  RateLimiter start{5, 60.0}, frames{4, 1.0}, inputs{25, 1.0}, events{3000, 60.0}, clip{1, 1.0};
+  RateLimiter start{5, 60.0}, frames{24, 1.0}, inputs{25, 1.0}, events{3000, 60.0}, clip{1, 1.0};
 };
 
 namespace {
@@ -75,6 +75,7 @@ const char* status_text(int s) {
   switch (s) {
     case 200: return "OK";
     case 201: return "Created";
+    case 204: return "No Content";
     case 202: return "Accepted";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
@@ -477,14 +478,22 @@ std::string handle_remote(Ctx& c, const Routed& rt, const HttpHead& head, std::s
         if (wq.size() > 5 || !std::all_of(wq.begin(), wq.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) return rerr(400, "w", "w must be a whole number.");
         w = std::clamp(std::stoi(wq), 320, 2560);
       }
+      uint64_t etag = 0;
+      const std::string eq = query_value(rt.query, "e");
+      if (!eq.empty()) {
+        if (eq.size() > 16 || !std::all_of(eq.begin(), eq.end(), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); })) return rerr(400, "e", "e must be hex.");
+        etag = std::stoull(eq, nullptr, 16);
+      }
       std::unique_lock lk(r->frame_mutex(), std::defer_lock);
       if (!lk.try_lock_for(std::chrono::seconds(2))) return too_fast();
       std::string code;
-      const auto f = r->desk().frame(w, code);
+      const auto f = r->desk().frame(w, etag, code);
       lk.unlock();
       if (!f) return code == "secure_desktop" ? rerr(409, "secure_desktop", kSecureDesktop) : rerr(503, "capture", "The screen could not be captured.");
-      return respond(200, "image/jpeg", std::string_view(reinterpret_cast<const char*>(f->jpeg.data()), f->jpeg.size()), true,
-                     std::format("X-Max-Frame: {}x{}\r\n", f->w, f->h));
+      // The picture covers exactly X-Max-Rect (virtual-desktop origin + size, physical pixels): the phone maps a touch over it, nothing else.
+      const std::string hdrs = std::format("X-Max-Frame: {}x{}\r\nX-Max-Rect: {},{},{},{}\r\nX-Max-Etag: {:x}\r\n", f->w, f->h, f->rx, f->ry, f->rw, f->rh, f->etag);
+      if (f->same) return respond(204, "image/jpeg", {}, true, hdrs);  // nothing changed since the phone's picture (its `e`)
+      return respond(200, "image/jpeg", std::string_view(reinterpret_cast<const char*>(f->jpeg.data()), f->jpeg.size()), true, hdrs);
     }
     case Kind::RemInput: {
       json j = parse_object(body);

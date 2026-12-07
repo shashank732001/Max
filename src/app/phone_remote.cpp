@@ -17,16 +17,16 @@ namespace {
 class DesktopRemote final : public ask::RemoteDesktop {
  public:
   DesktopRemote(std::shared_ptr<desktop::RemoteInputBackend> in, std::shared_ptr<desktop::ClipboardBackend> clip,
-                std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame, std::function<bool()> lock)
+                std::function<std::optional<desktop::RemoteFrame>(int, uint64_t, std::string&)> frame, std::function<bool()> lock)
       : in_(in ? std::move(in) : desktop::make_win32_remote_input()),
         clip_(clip ? std::move(clip) : desktop::make_win32_clipboard()),
-        frame_(frame ? std::move(frame) : [](int e, std::string& c) { return desktop::remote_frame(e, c); }),
+        frame_(frame ? std::move(frame) : [](int e, uint64_t t, std::string& c) { return desktop::remote_frame(e, c, {}, {}, t); }),
         lock_(lock ? std::move(lock) : std::function<bool()>(desktop::lock_workstation)) {}
 
-  std::optional<Frame> frame(int max_edge, std::string& code) override {
-    auto f = frame_(max_edge, code);
+  std::optional<Frame> frame(int max_edge, uint64_t if_etag, std::string& code) override {
+    auto f = frame_(max_edge, if_etag, code);
     if (!f) return std::nullopt;
-    return Frame{std::move(f->jpeg), f->w, f->h};
+    return Frame{std::move(f->jpeg), f->w, f->h, f->rect.x, f->rect.y, f->rect.w, f->rect.h, f->etag, f->same};
   }
   Sent input(const nlohmann::json& events, std::string& bad_request) override {
     std::vector<desktop::RemoteOp> ops;
@@ -77,14 +77,14 @@ class DesktopRemote final : public ask::RemoteDesktop {
   std::array<bool, 3> held_{};
   std::shared_ptr<desktop::RemoteInputBackend> in_;
   std::shared_ptr<desktop::ClipboardBackend> clip_;
-  std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame_;
+  std::function<std::optional<desktop::RemoteFrame>(int, uint64_t, std::string&)> frame_;
   std::function<bool()> lock_;
 };
 }  // namespace
 
 std::shared_ptr<ask::RemoteDesktop> make_desktop_remote(std::shared_ptr<desktop::RemoteInputBackend> input,
                                                         std::shared_ptr<desktop::ClipboardBackend> clipboard,
-                                                        std::function<std::optional<desktop::RemoteFrame>(int, std::string&)> frame,
+                                                        std::function<std::optional<desktop::RemoteFrame>(int, uint64_t, std::string&)> frame,
                                                         std::function<bool()> lock) {
   return std::make_shared<DesktopRemote>(std::move(input), std::move(clipboard), std::move(frame), std::move(lock));
 }

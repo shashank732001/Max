@@ -170,6 +170,7 @@ static std::vector<Hit> mcp_hits(const std::string& tool, const Json& inp, const
     if (ln == "recall" || ln == "remember") return {};
     if (ctx.allow_watch_tools && (ln == "watch_until" || ln == "watch_list" || ln == "watch_cancel")) return {};
     if (ctx.allow_screen_share && ln == "screen_share") return {};
+    if (ctx.allow_assistant_tools && (ln == "reminder_set" || ln == "reminder_list" || ln == "reminder_cancel" || ln == "desktop_system_status")) return {};
     if (ln == "forget_all") return one(CONFIRM, "MCP-MAX", "erase everything Max remembers about you");
     return one(CONFIRM, "MCP-MAX", ln == "forget" ? "forget one remembered fact" : "use Max's " + name + " tool");
   }

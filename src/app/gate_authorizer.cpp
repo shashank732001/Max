@@ -82,6 +82,7 @@ gate::PolicyContext make_policy_context(const Json& cfg, const std::string& max_
   // [gate] block_mode: "ask" (default; anything but "deny") turns former DENY verdicts into a spoken REPEAT confirmation, except
   // Max's secret material and credential extraction; "deny" restores the hard refusals.
   c.allow_screen_share = true;  // screen_share only talks to the paired Triton Screen Share app on the LAN (C++ only)
+  c.allow_assistant_tools = true;  // reminder_* store the owner's text (follow-up runs as a gated turn); desktop_system_status is read-only (C++ only)
   c.allow_watch_tools = true;  // watch_until / watch_list / watch_cancel only look at a window and store the follow-up (C++ only)
   c.block_ask = !(g.contains("block_mode") && g["block_mode"].is_string() && g["block_mode"].get<std::string>() == "deny");
   c.allow_security_changes = g.contains("allow_security_changes") && g["allow_security_changes"].is_boolean() &&

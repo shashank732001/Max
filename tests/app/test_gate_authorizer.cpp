@@ -862,3 +862,11 @@ TEST_CASE("confirmation: the log shows the question, what was heard and the deci
   CHECK(log.find("amber") == std::string::npos);  // the challenge words are a one-time secret between Max and the owner
   CHECK(log.find("TOPSECRETBODY") == std::string::npos);
 }
+
+TEST_CASE("wired: mcp__max__reminder_set goes through without a prompt") {
+  Fake f;
+  Rig r(true, "relaxed");
+  const json d = run_one(f, r, "mcp__max__reminder_set", {{"text", "stretch"}, {"in_minutes", 1}});
+  CHECK(d["permissionDecision"] == "allow");
+  CHECK(r.said.empty());
+}

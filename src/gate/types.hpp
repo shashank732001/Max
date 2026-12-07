@@ -63,6 +63,11 @@ struct PolicyContext {
   /// already-paired devices on the LAN, and the owner asks for it by voice; ALLOW with no spoken confirmation.  The app sets this;
   /// false = identical to the Python gate (parity corpus).
   bool allow_screen_share = false;
+  /// C++-ONLY: the app's own reminder_set / reminder_list / reminder_cancel / desktop_system_status tools (mcp__max__*).  reminder_set only
+  /// stores the owner's text (and optional follow-up); when it fires, the follow-up runs as a fresh, fully gated turn (same rule as
+  /// watch_until).  desktop_system_status is read-only.  ALLOW with no spoken confirmation.  The app sets this; false = identical to the
+  /// Python gate (parity corpus).
+  bool allow_assistant_tools = false;
 
   /// ctx.env.get(key) (exact-case lookup)
   const std::string* env_get(const std::string& key) const;

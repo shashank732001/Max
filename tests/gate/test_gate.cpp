@@ -519,3 +519,22 @@ TEST_CASE("block_ask is off by default: DENY stays DENY (parity) and nothing is 
   CHECK(g2.authorize("Write", w).first);
   CHECK(g2.grant_count() == 0);
 }
+TEST_CASE("allow_assistant_tools: exactly reminder_set/list/cancel and desktop_system_status are ALLOW on the max server; strict: off = CONFIRM") {
+  for (const char* profile : {"strict", "relaxed"}) {
+    const bool strict = std::string(profile) == "strict";
+    PolicyContext off = relaxed_ctx(R"(C:\Users\u\sandbox)");
+    off.profile = profile;
+    PolicyContext on = off;
+    on.allow_assistant_tools = true;
+    const Json in = Json::object({{"text", "stretch"}});
+    for (const char* n : {"reminder_set", "reminder_list", "reminder_cancel", "desktop_system_status"}) {
+      const std::string t = std::string("mcp__max__") + n;
+      CHECK(assess(t, in, on).decision == Decision::Allow);
+      // the relaxed profile already allows unknown non-desktop max tools, so the flag only changes the strict verdict
+      if (strict) CHECK(assess(t, in, off).decision == Decision::Confirm);
+    }
+    for (const char* n : {"forget", "forget_all"}) CHECK(assess(std::string("mcp__max__") + n, in, on).decision == Decision::Confirm);
+    if (strict)
+      for (const char* n : {"reminder_sets", "desktop_system_status_x"}) CHECK(assess(std::string("mcp__max__") + n, in, on).decision == Decision::Confirm);
+  }
+}

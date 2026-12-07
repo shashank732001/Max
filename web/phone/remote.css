@@ -2,7 +2,7 @@
    Landscape puts the controls in a column beside the picture. */
 #remote-sheet {
   position: fixed;
-  inset: 0;
+  inset: 0;  /* remote.js narrows it to the visual viewport (iOS toolbars, keyboard) */
   z-index: 8;
   display: flex;
   flex-direction: column;
@@ -48,7 +48,8 @@
   min-height: 120px;
   overflow: hidden;
   touch-action: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 0;  /* a border would shift the touch origin from the picture's: the picture fills the padding box */
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
   border-radius: 12px;
   background: #000;
   user-select: none;
@@ -90,9 +91,47 @@
 .remote-type-row input { flex: 1; min-width: 0; }
 /* The keyboard capture field must be focusable on iOS, so it stays inside the screen but invisible. */
 .remote-kb { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
-@media (orientation: landscape) and (max-height: 520px) {
+.remote-fps {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 2;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.remote-fps:empty { display: none; }
+.remote-handle {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 2;
+  min-height: 36px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 13px;
+  color: #fff;
+  background: rgba(20, 24, 44, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 18px;
+}
+/* Collapsed: only the picture and the small buttons on it. */
+#remote-sheet.remote-min { gap: 0; }
+#remote-sheet.remote-min > #remote-top,
+#remote-sheet.remote-min > #remote-msg,
+#remote-sheet.remote-min > #remote-tools,
+#remote-sheet.remote-min > #remote-panel { display: none !important; }
+/* Landscape (any phone): the picture takes the left, the controls a column on the right; collapsing gives the picture the whole screen. */
+@media (orientation: landscape) and (max-height: 620px) {
   #remote-sheet { display: grid; grid-template-columns: minmax(0, 1fr) 230px; grid-template-rows: repeat(7, min-content) 1fr; align-content: stretch; column-gap: 8px; }
   #remote-sheet > * { grid-column: 2; }
   #remote-sheet > #remote-stage { grid-column: 1; grid-row: 1 / -1; min-height: 0; }
+  #remote-sheet.remote-min { grid-template-columns: minmax(0, 1fr); }
   .remote-panel { max-height: calc(100vh - 170px); max-height: calc(100dvh - 170px); }
 }
+/* Portrait or landscape: never let the browser scroll or zoom under a gesture on the picture. */
+#remote-sheet { touch-action: none; }
+.remote-panel { touch-action: pan-y; }

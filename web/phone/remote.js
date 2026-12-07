@@ -1,10 +1,13 @@
 /* Max phone "Remote screen" (docs/PHONE_PLAN.md). Plain browser JS, no inline code, no innerHTML.
-   Typed text and the session id live only in closure variables: never in storage or history. */
+   Typed text and the session id live only in closure variables: never in storage or history.
+   Picture <-> pointer: the server answers every frame with X-Max-Rect (the captured virtual desktop: origin + size in physical pixels);
+   a touch is turned into [0,1] over the picture as it is drawn (stage padding box, letterbox and zoom included) and the PC maps that
+   onto the same rect, so a tap lands on the pixel under the finger at any zoom or orientation. */
 (function () {
   'use strict';
 
-  const TAP_PX = 10, LONG_MS = 500, NOTCH_PX = 40, MOVE_MS = 50, GAIN = 1.6, MAX_ZOOM = 6, PINCH_PX = 14;
-  const FRAME_GAP_MS = 300, BUSY_GAP_MS = 250, ERR_GAP_MS = 1500;
+  const TAP_PX = 10, LONG_MS = 500, DOUBLE_MS = 350, DOUBLE_PX = 40, MOVE_MS = 40, GAIN = 1.6, MAX_ZOOM = 8, PINCH_PX = 12, NOTCH_PC_PX = 100;
+  const FRAME_GAP_MS = 90, IDLE_GAP_MS = 250, ERR_GAP_MS = 1500, DEPTH = 3;   // ~11 requests/s, 3 in flight (hides the per-request TLS setup)
   const nowMs = () => (typeof performance !== 'undefined' ? performance : Date).now();  // same clock as event.timeStamp
   const SESSION_RE = /^[0-9a-f]{64}$/;
 
@@ -21,7 +24,7 @@
   const OSK = 'win+ctrl+o';  // Windows' own on-screen keyboard toggle
   const MODS = [['ctrl', 'Ctrl'], ['alt', 'Alt'], ['shift', 'Shift'], ['win', 'Windows key']];
 
-  // ---- Pure helpers (tested in node) ----
+  // ---- Pure helpers (tested in node: tests/phone/remote.test.js) ----
 
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
@@ -47,15 +50,60 @@
     return clampView({ s, x: px - (px - v.x) * k, y: py - (py - v.y) * k }, sw, sh, bw, bh);
   }
 
+  // A pointer event's client point -> a point in the stage's own (padding-box) coordinates, which is where the picture is positioned.
+  function stagePoint(box, clientLeft, clientTop, cx, cy) {
+    return { x: cx - box.left - clientLeft, y: cy - box.top - clientTop };
+  }
+
   // Stage point -> [0,1] over the picture.
   function toNorm(v, bw, bh, px, py) {
     if (!(bw > 0 && bh > 0)) return { x: 0, y: 0 };
     return { x: clamp01((px - v.x) / (bw * v.s)), y: clamp01((py - v.y) / (bh * v.s)) };
   }
 
+  // [0,1] over the picture -> stage point (the inverse of toNorm; where the pointer marker is drawn).
+  function fromNorm(v, bw, bh, nx, ny) {
+    return { x: v.x + nx * bw * v.s, y: v.y + ny * bh * v.s };
+  }
+
+  // [0,1] -> the PC pixel the server will click: floor(n * size) inside the captured rect (rect = {x, y, w, h}, physical pixels).
+  function pcPoint(n, rect) {
+    const px = (v, size) => Math.min(size - 1, Math.max(0, Math.floor(v * size)));
+    return { x: rect.x + px(n.x, rect.w), y: rect.y + px(n.y, rect.h) };
+  }
+
+  // "x,y,w,h" (the X-Max-Rect header) -> {x, y, w, h}, or null.
+  function parseRect(s) {
+    const m = /^(-?\d{1,6}),(-?\d{1,6}),(\d{1,6}),(\d{1,6})$/.exec(s || '');
+    if (!m) return null;
+    const r = { x: +m[1], y: +m[2], w: +m[3], h: +m[4] };
+    return r.w > 0 && r.h > 0 ? r : null;
+  }
+
+  // Trackpad acceleration: slow finger = fine (1x), fast flick = up to 3.4x.  speed in stage px per ms.
+  function trackGain(speed) {
+    const v = Math.max(0, speed);
+    if (v <= 0.15) return 1;
+    return Math.min(3.4, 1 + 2.4 * Math.min(1, (v - 0.15) / 1.6));
+  }
+
   // Trackpad: finger movement (stage px) -> new pointer position in [0,1].
-  function moveCursor(c, dx, dy, v, bw, bh) {
-    return { x: clamp01(c.x + (dx * GAIN) / (bw * v.s)), y: clamp01(c.y + (dy * GAIN) / (bh * v.s)) };
+  function moveCursor(c, dx, dy, v, bw, bh, gain) {
+    const g = gain === undefined ? GAIN : gain;
+    return { x: clamp01(c.x + (dx * g) / (bw * v.s)), y: clamp01(c.y + (dy * g) / (bh * v.s)) };
+  }
+
+  // Scrolling: finger travel `accPx` (stage px, positive = fingers up = content down) -> wheel notches in 1/8 steps and the travel left over.
+  // pcPerPx = PC pixels per stage pixel; one notch is NOTCH_PC_PX PC pixels, so the page follows the finger about 1:1.
+  function scrollStep(accPx, pcPerPx) {
+    const notches = Math.max(-15, Math.min(15, Math.trunc((accPx * pcPerPx * 8) / NOTCH_PC_PX) / 8));
+    return { notches, rest: accPx - (notches * NOTCH_PC_PX) / pcPerPx };
+  }
+
+  // Momentum after the fingers lift: v (stage px / ms) decays; returns the new speed and the distance covered in dt ms.
+  function momentumStep(v, dt) {
+    const k = Math.pow(0.94, dt / 16);
+    return { v: v * k, dist: v * dt * (1 + k) / 2 };
   }
 
   // One finger's samples [{t,x,y}] (first = down, last = up) -> 'tap' | 'long' | 'drag' | 'move'.
@@ -68,11 +116,30 @@
     return samples[samples.length - 1].t - a.t >= LONG_MS ? 'long' : 'tap';
   }
 
-  // Two fingers: still pinching, scrolling, or neither yet (null)?
+  // Two fingers: pinching (the distance changed more than the midpoint travelled), scrolling, or neither yet (null)?
   function twoKind(d0, d, m0, m) {
-    if (Math.abs(d - d0) > PINCH_PX) return 'pinch';
-    if (Math.hypot(m.x - m0.x, m.y - m0.y) > PINCH_PX) return 'scroll';
-    return null;
+    const dd = Math.abs(d - d0), dm = Math.hypot(m.x - m0.x, m.y - m0.y);
+    if (dd <= PINCH_PX && dm <= PINCH_PX) return null;
+    return dd > dm ? 'pinch' : 'scroll';
+  }
+
+  // A second tap close in time and place to the first?
+  function isDoubleTap(prev, cur) {
+    return !!prev && cur.t - prev.t <= DOUBLE_MS && Math.hypot(cur.x - prev.x, cur.y - prev.y) <= DOUBLE_PX;
+  }
+
+  // The long edge (px) to ask the PC for: what the phone shows (CSS px * devicePixelRatio, a little more when zoomed), scaled down
+  // when the link is slow, in 160 px steps so the picture does not jump sizes constantly.
+  function frameEdge(bw, bh, dpr, zoom, scale) {
+    const want = Math.max(bw, bh) * (dpr || 1) * Math.min(Math.max(zoom, 1), 2.5) * (scale || 1);
+    return Math.min(2560, Math.max(640, Math.ceil(want / 160) * 160));
+  }
+
+  // Slow link -> smaller pictures; fast again -> bigger.  fps = answers per second over the last 2 s while the screen was changing.
+  function adaptScale(scale, fps) {
+    if (fps < 8) return Math.max(0.5, scale - 0.15);
+    if (fps > 11.5) return Math.min(1, scale + 0.1);
+    return scale;
   }
 
   // Sticky modifiers (array of 'ctrl'...) + a key-bar combo -> one combo string of at most 4 keys, or null.
@@ -102,7 +169,8 @@
     return textEvents(s);
   }
 
-  const pure = { fitSize, clampView, zoomAt, toNorm, moveCursor, classify, twoKind, keyString, textEvents, typedEvents, KEYS, OSK };
+  const pure = { fitSize, clampView, zoomAt, stagePoint, toNorm, fromNorm, pcPoint, parseRect, trackGain, moveCursor, scrollStep, momentumStep, classify, twoKind,
+                 isDoubleTap, frameEdge, adaptScale, keyString, textEvents, typedEvents, KEYS, OSK };
 
   // ---- UI ----
 
@@ -114,30 +182,45 @@
     const msg = $('remote-msg'), stage = $('remote-stage'), img = $('remote-img'), tools = $('remote-tools');
     const typeIn = $('remote-type'), sendBtn = $('remote-send'), keysBox = $('remote-keys'), clipBox = $('remote-clip');
     const endBtn = $('remote-end'), cursorEl = $('remote-cursor'), kb = $('remote-kb'), panel = $('remote-panel'), help = $('remote-help');
+    const handle = $('remote-handle'), fpsEl = $('remote-fps');
     if (!sheet || !pinIn || !img || !stage) return;
 
     // Per-open state. Nothing here is persisted.
-    let session = '', idleS = 300, lastAct = 0, imgUrl = '', imgW = 1600;
-    let trackpad = false, dragHold = false, enterAfter = false, busy = false, looping = false, shown = false, problem = '', needOk = false;
-    let loopT = 0, markT = 0, lastSend = 0;
+    let session = '', idleS = 300, lastAct = 0, imgUrl = '';
+    let trackpad = false, dragHold = false, enterAfter = false, shown = false, problem = '', needOk = false, minimal = false;
+    let loopT = 0, markT = 0, lastSend = 0, lastStart = 0, errUntil = 0, inflight = 0, seq = 0, shownSeq = 0, quiet = 0, etag = '', scale = 1;
     let view = { s: 1, x: 0, y: 0 }, bw = 0, bh = 0, sw = 0, sh = 0;
-    let cur = { x: 0.5, y: 0.5 };
+    let rect = null;                      // the captured virtual desktop {x, y, w, h} (X-Max-Rect)
+    let cur = { x: 0.5, y: 0.5 };         // pointer in [0,1] over the picture (trackpad mode: where the PC pointer was last put)
+    const stamps = [];                    // when the last answers arrived (for the fps text and the size adaption)
     const mods = [];
     const pointers = new Map();
-    let one = null, two = null;
+    let one = null, two = null, lastTap = null, lastMove = 0, momT = 0;
     const ui = {};
 
     const hdr = () => ({ 'X-Max-Session': session });
     const errInfo = (e) => ({ status: e && e.status, code: (e && (e.code || (e.data && e.data.code))) || '', data: (e && e.data) || {}, text: (e && e.message) || '' });
-    const say = (t, bad) => { msg.textContent = t; msg.classList.toggle('remote-bad', !!bad); };
+    const say = (t, bad) => {
+      msg.textContent = t; msg.classList.toggle('remote-bad', !!bad);
+      if (bad && minimal) setMinimal(false);     // a problem must not stay hidden behind the collapsed bar
+    };
     const SECURE = 'PC screen locked — unlock the PC first (the lock screen and Windows security prompts can\'t be shown here).';
     const idleText = () => 'Ends after ' + Math.round(idleS / 60) + ' minutes without touches';
     const okText = () => (trackpad ? 'Connected — drag to move the pointer, tap to click' : 'Connected — tap to click');
+    const dpr = () => window.devicePixelRatio || 1;
 
-    // ---- picture layout ----
+    // ---- sheet + picture layout ----
+    // The sheet follows the visual viewport (iOS toolbars and the keyboard change it without a window resize).
+    function fitSheet() {
+      const vv = window.visualViewport;
+      if (!vv || sheet.hidden) return;
+      sheet.style.top = vv.offsetTop + 'px'; sheet.style.left = vv.offsetLeft + 'px';
+      sheet.style.width = vv.width + 'px'; sheet.style.height = vv.height + 'px';
+    }
     function layout(reset) {
+      fitSheet();
       sw = stage.clientWidth; sh = stage.clientHeight;
-      const nw = img.naturalWidth, nh = img.naturalHeight;
+      const nw = rect ? rect.w : img.naturalWidth, nh = rect ? rect.h : img.naturalHeight;   // the picture IS the captured rect
       const f = fitSize(sw, sh, nw, nh);
       if (!f.w) return;
       if (reset || Math.abs(f.w - bw) > 0.5 || Math.abs(f.h - bh) > 0.5) {
@@ -150,8 +233,8 @@
     }
     function paint() {
       img.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.s + ')';
-      const px = view.x + cur.x * bw * view.s, py = view.y + cur.y * bh * view.s;
-      cursorEl.style.transform = 'translate(' + px + 'px,' + py + 'px)';
+      const p = fromNorm(view, bw, bh, cur.x, cur.y);
+      cursorEl.style.transform = 'translate(' + p.x + 'px,' + p.y + 'px)';
     }
     function setView(v) { view = clampView(v, sw, sh, bw, bh); paint(); }
     function flashMarker(p) {
@@ -162,12 +245,21 @@
     }
     function followCursor() {   // keep the pointer inside the zoomed view
       if (view.s <= 1) return;
-      const px = view.x + cur.x * bw * view.s, py = view.y + cur.y * bh * view.s;
+      const p = fromNorm(view, bw, bh, cur.x, cur.y);
       let dx = 0, dy = 0;
-      if (px < 20) dx = 20 - px; else if (px > sw - 20) dx = sw - 20 - px;
-      if (py < 20) dy = 20 - py; else if (py > sh - 20) dy = sh - 20 - py;
+      if (p.x < 20) dx = 20 - p.x; else if (p.x > sw - 20) dx = sw - 20 - p.x;
+      if (p.y < 20) dy = 20 - p.y; else if (p.y > sh - 20) dy = sh - 20 - p.y;
       if (dx || dy) setView({ s: view.s, x: view.x + dx, y: view.y + dy });
     }
+    function setMinimal(v) {
+      minimal = v;
+      sheet.classList.toggle('remote-min', v);
+      handle.textContent = v ? 'Controls' : 'Hide controls';
+      handle.setAttribute('aria-expanded', String(!v));
+      requestAnimationFrame(() => layout(false));
+    }
+    // After a rotation iOS reports stale sizes for a moment: lay out again a few times, refitting the picture.
+    function rotated() { for (const ms of [0, 150, 450]) setTimeout(() => { if (!sheet.hidden) layout(true); }, ms); }
 
     function setImg(blob) {
       const u = URL.createObjectURL(blob);
@@ -180,17 +272,18 @@
       imgUrl = '';
       img.removeAttribute('src');
       img.hidden = true;
-      shown = false;
+      shown = false; rect = null; etag = '';
     }
 
     function toPin(text, bad) {
       session = '';
-      looping = false;
-      clearTimeout(loopT);
+      clearTimeout(loopT); clearTimeout(momT);
       dropImg();
       stage.hidden = tools.hidden = panel.hidden = cursorEl.hidden = true;
       pinRow.hidden = help.hidden = false;
+      setMinimal(false);
       endBtn.textContent = 'Close';
+      fpsEl.textContent = '';
       try { kb.blur(); } catch (x) { /* not focused */ }
       say(text || '', bad);
     }
@@ -200,7 +293,7 @@
       const i = errInfo(e);
       if (i.status === 401 || i.code === 'session') { toPin('The remote session ended. Enter the PIN to start again.', true); return true; }
       if (i.code === 'secure_desktop' || (i.status === 409 && /locked|security/i.test(i.text))) { problem = SECURE; say(SECURE, true); return false; }
-      if (i.code === 'rate' || i.status === 429) return false;
+      if (i.code === 'rate' || i.status === 429) { errUntil = nowMs() + 250; return false; }
       if (i.code === 'blocked') { say('Windows refused the input (an admin window may be in front).', true); return false; }
       if (i.code === 'capture' || i.status === 503) { problem = "The PC screen couldn't be captured right now."; say(problem, true); return false; }
       if (i.status === 0) { problem = "Can't reach Max. Check the Wi-Fi."; say(problem, true); return false; }
@@ -209,28 +302,57 @@
       return false;
     }
 
-    async function frame() {
-      if (!session || document.hidden || busy) return false;
-      busy = true;
-      let good = false;
-      try {
-        const res = await api('/api/remote/frame?w=' + imgW, { raw: true, headers: hdr() });
-        const blob = await res.blob();
-        if (session) { if (problem) { problem = ''; needOk = true; } setImg(blob); good = true; }
-      } catch (e) { fail(e); }
-      busy = false;
-      return good;
+    // ---- the picture loop: up to DEPTH requests in flight, a new one at most every FRAME_GAP_MS (~11/s). Unchanged desktop = empty answer. ----
+    function stamp() {
+      const t = nowMs();
+      stamps.push(t);
+      while (stamps.length && t - stamps[0] > 2000) stamps.shift();
     }
-    function loop() {
-      if (looping || !session || document.hidden) return;
-      looping = true;
-      const step = async () => {
-        if (!session || document.hidden) { looping = false; return; }
-        const good = await frame();
-        if (!session || document.hidden) { looping = false; return; }
-        loopT = setTimeout(step, good ? (nowMs() - lastSend < 3000 ? BUSY_GAP_MS : FRAME_GAP_MS) : ERR_GAP_MS);
-      };
-      step();
+    async function fetchFrame() {
+      inflight++;
+      const sid = session, mine = ++seq;
+      const edge = frameEdge(bw, bh, dpr(), view.s, scale);
+      try {
+        const res = await api('/api/remote/frame?w=' + edge + (etag ? '&e=' + etag : ''), { raw: true, headers: hdr() });
+        stamp();
+        if (sid !== session) return;
+        if (problem) { problem = ''; needOk = true; }
+        const r = parseRect(res.headers.get('X-Max-Rect'));
+        const tag = res.headers.get('X-Max-Etag') || '';
+        if (res.status === 204) { quiet++; return; }   // nothing changed since the picture shown
+        const blob = await res.blob();
+        quiet = 0;
+        if (sid !== session || mine < shownSeq) return;       // an older picture that arrived late
+        shownSeq = mine;
+        if (r && (!rect || r.x !== rect.x || r.y !== rect.y || r.w !== rect.w || r.h !== rect.h)) { rect = r; if (shown) layout(true); }
+        etag = /^[0-9a-f]{1,16}$/.test(tag) ? tag : '';
+        setImg(blob);
+      } catch (e) {
+        if (!fail(e)) errUntil = Math.max(errUntil, nowMs() + ERR_GAP_MS);
+      } finally {
+        inflight = Math.max(0, inflight - 1);
+        if (session) pump();
+      }
+    }
+    function pump() {
+      clearTimeout(loopT);
+      if (!session || document.hidden) return;        // hidden page: no polling at all
+      const t = nowMs();
+      const gap = quiet > 6 && t - lastSend > 2000 ? IDLE_GAP_MS : FRAME_GAP_MS;
+      const wait = Math.max(lastStart + gap - t, errUntil - t, 0);
+      if (inflight < DEPTH && wait <= 0) { lastStart = t; fetchFrame(); }
+      loopT = setTimeout(pump, inflight < DEPTH ? Math.max(10, wait || gap) : 60);
+    }
+    function tick() {      // once a second: fps text, size adaption, idle countdown
+      if (!session) return;
+      const t = nowMs();
+      while (stamps.length && t - stamps[0] > 2000) stamps.shift();
+      const fps = stamps.length / 2;
+      fpsEl.textContent = document.hidden ? '' : (quiet > 6 ? 'still' : fps.toFixed(1) + ' fps');
+      if (!document.hidden && quiet === 0 && stamps.length >= 6) scale = adaptScale(scale, fps);
+      const left = Math.max(0, Math.round(idleS - (Date.now() - lastAct) / 1000));
+      ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s without a touch — touch the screen to keep going' : idleText();
+      if (left <= 0) end('The remote session ended after ' + Math.round(idleS / 60) + ' minutes without touches.');
     }
 
     async function post(path, json) {
@@ -240,31 +362,75 @@
     async function input(events) {
       if (!session || !events.length) return;
       lastSend = nowMs();
+      quiet = 0;
       for (let i = 0; i < events.length; i += 64) await post('/api/remote/input', { events: events.slice(i, i + 64) });
     }
 
     // ---- gestures on the stage ----
-    const spt = (e) => { const r = stage.getBoundingClientRect(); return { t: e.timeStamp, x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const spt = (e) => { const p = stagePoint(stage.getBoundingClientRect(), stage.clientLeft, stage.clientTop, e.clientX, e.clientY); return { t: e.timeStamp, x: p.x, y: p.y }; };
     const normAt = (x, y) => toNorm(view, bw, bh, x, y);
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const pcPerPx = () => ((rect ? rect.w : 1920) / (bw * view.s)) || 1;
 
     function clickAt(p, b) {
       flashMarker(p);
       input([{ t: 'click', x: p.x, y: p.y, b, n: 1 }]);
     }
+    function sendMove(p, t) {
+      lastMove = t;
+      input([{ t: 'move', x: p.x, y: p.y }]);
+    }
+    function stopMomentum() { clearTimeout(momT); momT = 0; }
+    // Scroll with the travel accumulated so far (throttled to the server's input rate); the leftover keeps accumulating.
+    function flushScroll(s, at) {
+      const x = scrollStep(s.acc.x, pcPerPx()), y = scrollStep(s.acc.y, pcPerPx());
+      if (!x.notches && !y.notches) return false;
+      s.acc.x = x.rest; s.acc.y = y.rest;
+      const ev = { t: 'scroll', x: at.x, y: at.y };
+      if (y.notches) ev.dy = y.notches;
+      if (x.notches) ev.dx = x.notches;
+      input([ev]);
+      return true;
+    }
+    function startMomentum(s, at) {
+      let v = { x: s.vx, y: s.vy };
+      if (Math.hypot(v.x, v.y) < 0.25) return;
+      let last = nowMs();
+      const step = () => {
+        const t = nowMs(), dt = Math.min(64, t - last);
+        last = t;
+        const a = momentumStep(v.x, dt), b = momentumStep(v.y, dt);
+        v = { x: a.v, y: b.v };
+        s.acc.x += a.dist; s.acc.y += b.dist;
+        flushScroll(s, at);
+        momT = Math.hypot(v.x, v.y) > 0.04 && session ? setTimeout(step, MOVE_MS) : 0;
+      };
+      momT = setTimeout(step, MOVE_MS);
+    }
+
     function onDown(e) {
-      if (!session || !bw) return;
+      if (!session || !bw || (e.target && e.target.closest && e.target.closest('.remote-handle'))) return;
       e.preventDefault();
+      stopMomentum();
       const p = spt(e);
       pointers.set(e.pointerId, p);
       try { stage.setPointerCapture(e.pointerId); } catch (x) { /* not capturable */ }
       if (pointers.size === 1) {
-        one = { s0: p, last: p, moved: false, held: false, cancel: false };
+        one = { s0: p, last: p, moved: false, held: false, cancel: false, long: false, longT: 0 };
+        const g = one;
+        if (!dragHold) g.longT = setTimeout(() => {          // long press = right click, as soon as it is clear it is one
+          if (one !== g || g.moved || g.cancel) return;
+          g.long = true;
+          clickAt(trackpad ? cur : normAt(g.s0.x, g.s0.y), 'right');
+        }, LONG_MS);
       } else if (pointers.size === 2) {
-        if (one) { one.cancel = true; if (one.held) { one.held = false; input([{ t: 'up', x: cur.x, y: cur.y, b: 'left' }]); } }
+        if (one) {
+          clearTimeout(one.longT); one.cancel = true;
+          if (one.held) { one.held = false; input([{ t: 'up', x: cur.x, y: cur.y, b: 'left' }]); }
+        }
         const [a, b] = Array.from(pointers.values());
-        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        two = { d0: Math.hypot(a.x - b.x, a.y - b.y), d: 0, m0: m, m, kind: null, acc: { x: 0, y: 0 }, t0: e.timeStamp };
-        two.d = two.d0;
+        const m = mid(a, b), d = Math.hypot(a.x - b.x, a.y - b.y);
+        two = { d0: d, d, m0: m, m, kind: null, acc: { x: 0, y: 0 }, vx: 0, vy: 0, t0: e.timeStamp, tl: e.timeStamp, sent: 0 };
       }
     }
     function onMove(e) {
@@ -274,39 +440,37 @@
       pointers.set(e.pointerId, p);
       if (pointers.size >= 2 && two) {
         const [a, b] = Array.from(pointers.values());
-        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, d = Math.hypot(a.x - b.x, a.y - b.y);
+        const m = mid(a, b), d = Math.hypot(a.x - b.x, a.y - b.y);
         if (!two.kind) two.kind = twoKind(two.d0, d, two.m0, m);
+        const dt = Math.max(1, e.timeStamp - two.tl);
         if (two.kind === 'pinch') {
           setView(zoomAt({ s: view.s, x: view.x + (m.x - two.m.x), y: view.y + (m.y - two.m.y) }, d / (two.d || d), m.x, m.y, sw, sh, bw, bh));
         } else if (two.kind === 'scroll') {
-          two.acc.x += two.m.x - m.x; two.acc.y += two.m.y - m.y;   // fingers up = content down = positive notches
-          const ny = Math.trunc(two.acc.y / NOTCH_PX), nx = Math.trunc(two.acc.x / NOTCH_PX);
-          if (ny || nx) {
-            two.acc.y -= ny * NOTCH_PX; two.acc.x -= nx * NOTCH_PX;
-            const at = trackpad ? cur : normAt(m.x, m.y);
-            const ev = { t: 'scroll', x: at.x, y: at.y };
-            if (ny) ev.dy = Math.max(-15, Math.min(15, ny));
-            if (nx) ev.dx = Math.max(-15, Math.min(15, nx));
-            input([ev]);
-          }
+          const dx = two.m.x - m.x, dy = two.m.y - m.y;   // fingers up = content down = positive
+          two.acc.x += dx; two.acc.y += dy;
+          two.vx = two.vx * 0.6 + (dx / dt) * 0.4; two.vy = two.vy * 0.6 + (dy / dt) * 0.4;
+          if (e.timeStamp - two.sent >= MOVE_MS && flushScroll(two, trackpad ? cur : normAt(m.x, m.y))) two.sent = e.timeStamp;
+          two.at = trackpad ? cur : normAt(m.x, m.y);
         }
-        two.d = d; two.m = m;
+        two.d = d; two.m = m; two.tl = e.timeStamp;
         return;
       }
       if (!one || one.cancel || pointers.size !== 1) return;
-      const dx = p.x - one.last.x, dy = p.y - one.last.y;
+      const dx = p.x - one.last.x, dy = p.y - one.last.y, dt = Math.max(1, p.t - one.last.t);
       one.last = p;
       if (!one.moved && Math.hypot(p.x - one.s0.x, p.y - one.s0.y) < TAP_PX) return;
+      if (!one.moved) clearTimeout(one.longT);
       one.moved = true;
+      if (one.long) return;
       if (trackpad) {
-        cur = moveCursor(cur, dx, dy, view, bw, bh);
+        cur = moveCursor(cur, dx, dy, view, bw, bh, trackGain(Math.hypot(dx, dy) / dt));
         followCursor(); paint();
-        if (dragHold && !one.held) { one.held = true; input([{ t: 'down', x: cur.x, y: cur.y, b: 'left' }]); }
-        else if (e.timeStamp - lastSend >= MOVE_MS) input([{ t: 'move', x: cur.x, y: cur.y }]);
+        if (dragHold && !one.held) { one.held = true; input([{ t: 'down', x: cur.x, y: cur.y, b: 'left' }]); lastMove = e.timeStamp; }
+        else if (e.timeStamp - lastMove >= MOVE_MS) sendMove(cur, e.timeStamp);
       } else if (dragHold) {
         const at = normAt(p.x, p.y);
-        if (!one.held) { one.held = true; const s0 = normAt(one.s0.x, one.s0.y); input([{ t: 'down', x: s0.x, y: s0.y, b: 'left' }]); }
-        if (e.timeStamp - lastSend >= MOVE_MS) input([{ t: 'move', x: at.x, y: at.y }]);
+        if (!one.held) { one.held = true; const s0 = normAt(one.s0.x, one.s0.y); input([{ t: 'down', x: s0.x, y: s0.y, b: 'left' }]); lastMove = e.timeStamp; }
+        else if (e.timeStamp - lastMove >= MOVE_MS) sendMove(at, e.timeStamp);
         cur = at;
       } else {
         setView({ s: view.s, x: view.x + dx, y: view.y + dy });   // direct mode: one finger pans a zoomed picture
@@ -316,24 +480,33 @@
       if (!pointers.delete(e.pointerId)) return;
       const p = spt(e);
       if (two) {
-        if (!two.kind && e.timeStamp - two.t0 < 400) {            // two-finger tap = right click
-          const at = trackpad ? cur : normAt(two.m.x, two.m.y);
-          clickAt(at, 'right');
-        }
+        if (!two.kind && e.timeStamp - two.t0 < 400) clickAt(trackpad ? cur : normAt(two.m.x, two.m.y), 'right');   // two-finger tap = right click
+        else if (two.kind === 'scroll') { flushScroll(two, two.at || cur); startMomentum(two, two.at || cur); }
         two = null;
         if (pointers.size === 0) one = null;
         return;
       }
       const g = one;
       if (pointers.size === 0) one = null;
-      if (!g || g.cancel) return;
+      if (!g) return;
+      clearTimeout(g.longT);
+      if (g.cancel || g.long) return;
       if (g.held) { const at = trackpad ? cur : normAt(p.x, p.y); input([{ t: 'up', x: at.x, y: at.y, b: 'left' }]); return; }
-      if (g.moved) return;
-      const long = e.timeStamp - (g.s0.t) >= LONG_MS;
-      clickAt(trackpad ? cur : normAt(g.s0.x, g.s0.y), long ? 'right' : 'left');
+      if (g.moved) { if (trackpad) sendMove(cur, e.timeStamp); return; }   // the last small step may have been throttled away
+      const at = trackpad ? cur : normAt(g.s0.x, g.s0.y);
+      const tap = { t: e.timeStamp, x: g.s0.x, y: g.s0.y, at };
+      if (isDoubleTap(lastTap, tap)) {          // a second tap lands on the first one's spot, so Windows sees a double click
+        const first = lastTap.at;
+        lastTap = null;
+        clickAt(first, 'left');
+        return;
+      }
+      lastTap = { t: tap.t, x: tap.x, y: tap.y, at };
+      clickAt(at, 'left');
     }
     function onCancel(e) {
       pointers.delete(e.pointerId);
+      if (one) clearTimeout(one.longT);
       if (one && one.held) { one.held = false; input([{ t: 'up', x: cur.x, y: cur.y, b: 'left' }]); }
       one = null;
       if (pointers.size < 2) two = null;
@@ -358,7 +531,7 @@
     function setHold(v) {
       dragHold = v;
       ui.drag.setAttribute('aria-pressed', String(v));
-      ui.drag.textContent = v ? 'Drag: on' : 'Drag: off';
+      ui.drag.textContent = v ? 'Drag lock: on' : 'Drag lock: off';
     }
     function resetMods() { mods.length = 0; for (const b of ui.mods) b.setAttribute('aria-pressed', 'false'); }
     async function sendText() {
@@ -403,10 +576,11 @@
       ui.keys = mk('button', 'Keys', 'remote-btn', () => { panel.hidden = !panel.hidden; ui.keys.setAttribute('aria-pressed', String(!panel.hidden)); requestAnimationFrame(() => layout(false)); });
       ui.keys.setAttribute('aria-pressed', 'false');
       ui.drag = mk('button', '', 'remote-btn', () => setHold(!dragHold));
-      const fit = mk('button', 'Fit screen', 'remote-btn', () => layout(true));
+      const fit = mk('button', 'Fit screen', 'remote-btn', () => { layout(true); cur = { x: 0.5, y: 0.5 }; paint(); });
       tools.append(ui.mode, ui.kb, ui.keys, ui.drag, fit);
       ui.idle = mk('span', '', 'remote-idle');
       tools.appendChild(ui.idle);
+      tools.appendChild(mk('p', 'Two fingers: swipe to scroll, pinch to zoom, tap for right click. Long press = right click. Double tap = double click.', 'remote-note'));
 
       ui.mods = MODS.map(([m, label]) => {
         const b = mk('button', label, 'remote-btn', () => {
@@ -440,6 +614,10 @@
 
       for (const [n, f] of [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onCancel]]) stage.addEventListener(n, f);
       stage.addEventListener('contextmenu', (e) => e.preventDefault());
+      // iOS Safari would zoom / scroll the page under a two-finger gesture; the stage owns every touch on it.
+      stage.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+      for (const n of ['gesturestart', 'gesturechange', 'gestureend']) sheet.addEventListener(n, (e) => e.preventDefault());
+      handle.addEventListener('click', () => { lastAct = Date.now(); setMinimal(!minimal); });
       img.addEventListener('load', () => {
         const first = !shown;
         shown = true; img.hidden = false;
@@ -447,6 +625,8 @@
         if (first || needOk) { needOk = false; say(okText()); }
       });
       window.addEventListener('resize', () => layout(false));
+      window.addEventListener('orientationchange', rotated);
+      if (window.visualViewport) { window.visualViewport.addEventListener('resize', () => layout(false)); window.visualViewport.addEventListener('scroll', fitSheet); }
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => layout(false)).observe(stage);
       sendBtn.addEventListener('click', sendText);
       typeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendText(); } });
@@ -465,7 +645,7 @@
       go.addEventListener('click', start);
       pinIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); start(); } });
       endBtn.addEventListener('click', end);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden && session) loop(); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && session) { stamps.length = 0; pump(); } });   // hidden = no polling
       window.addEventListener('pagehide', () => {
         if (session) { try { api('/api/remote/end', { method: 'POST', json: {}, headers: hdr(), keepalive: true }); } catch (e) { /* idle expiry ends it */ } }
       });
@@ -474,12 +654,7 @@
       typeIn.setAttribute('autocapitalize', 'off'); typeIn.setAttribute('autocorrect', 'off');
       typeIn.setAttribute('autocomplete', 'off'); typeIn.spellcheck = false;
       pinIn.setAttribute('inputmode', 'numeric'); pinIn.setAttribute('autocomplete', 'off'); pinIn.type = 'password';
-      setInterval(() => {
-        if (!session) return;
-        const left = Math.max(0, Math.round(idleS - (Date.now() - lastAct) / 1000));
-        ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s without a touch — touch the screen to keep going' : idleText();
-        if (left <= 0) end('The remote session ended after ' + Math.round(idleS / 60) + ' minutes without touches.');
-      }, 1000);
+      setInterval(tick, 1000);
     }
 
     async function start() {
@@ -496,9 +671,10 @@
         endBtn.textContent = 'End';
         ui.idle.textContent = idleText();
         cur = { x: 0.5, y: 0.5 }; cursorEl.hidden = !trackpad;
-        problem = '';
+        problem = ''; etag = ''; quiet = 0; scale = 1; inflight = 0; errUntil = 0; stamps.length = 0; shownSeq = seq;
         say('Connecting…');
-        loop();
+        fitSheet();
+        pump();
       } catch (e) {
         const i = errInfo(e);
         if (i.code === 'bad_pin' && i.data.tries_left !== undefined) say('Wrong PIN. ' + i.data.tries_left + ' tries left.', true);
@@ -526,6 +702,7 @@
       clearClip();
       toPin('', false);
       sheet.hidden = false;
+      fitSheet();
       panel.hidden = true; ui.keys.setAttribute('aria-pressed', 'false');
       setTrackpad(false); setHold(false); resetMods();
       pinIn.focus();

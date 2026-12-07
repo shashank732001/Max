@@ -21,7 +21,7 @@ assert.deepEqual(P.clampView(v1, 390, 600, 390, 219.375), { s: 1, x: 0, y: (600 
 const z = P.zoomAt({ s: 1, x: 0, y: 190.3125 }, 2, 195, 300, 390, 600, 390, 219.375);
 assert.strictEqual(z.s, 2);
 assert.ok(z.x <= 0 && z.x >= 390 - 780);
-assert.strictEqual(P.zoomAt({ s: 5.9, x: 0, y: 0 }, 9, 0, 0, 390, 600, 390, 219).s, 6);
+assert.strictEqual(P.zoomAt({ s: 5.9, x: 0, y: 0 }, 9, 0, 0, 390, 600, 390, 219).s, 8);
 assert.deepEqual(P.toNorm({ s: 1, x: 0, y: 190 }, 390, 220, 195, 300), { x: 0.5, y: 110 / 220 });
 assert.deepEqual(P.toNorm({ s: 2, x: -100, y: 0 }, 400, 200, 9999, -9999), { x: 1, y: 0 });
 assert.deepEqual(P.toNorm({ s: 1, x: 0, y: 0 }, 0, 0, 5, 5), { x: 0, y: 0 });
@@ -39,6 +39,109 @@ assert.strictEqual(P.classify([s(0, 5, 5), s(100, 50, 5)], { drag: true }), 'dra
 assert.strictEqual(P.twoKind(50, 90, { x: 0, y: 0 }, { x: 1, y: 1 }), 'pinch');
 assert.strictEqual(P.twoKind(50, 52, { x: 0, y: 0 }, { x: 0, y: 30 }), 'scroll');
 assert.strictEqual(P.twoKind(50, 52, { x: 0, y: 0 }, { x: 2, y: 2 }), null);
+
+// ---- Pointer accuracy: a tap must land on the PC pixel under the finger, at any zoom, pan, orientation and desktop shape. ----
+// Mirror of src/desktop/remote.cpp norm_to_abs + what SendInput ABSOLUTE|VIRTUALDESK does with it (floor(abs * size / 65536)).
+const serverPixel = (n, size) => {
+  const px = Math.min(size - 1, Math.max(0, Math.floor(n * size)));
+  const a = Math.min(65535, Math.floor(((2 * px + 1) * 65536 + size) / (2 * size)));
+  return Math.floor((a * size) / 65536);
+};
+const rects = [
+  { x: 0, y: 0, w: 1920, h: 1080 },
+  { x: -1920, y: 0, w: 4480, h: 1440 },   // a second monitor on the left: negative origin
+  { x: 0, y: 0, w: 2720, h: 1200 },       // this PC: 1920x1200 at 150% + 800x600
+  { x: 0, y: -1080, w: 1920, h: 2160 },   // a monitor above
+];
+const stages = [{ w: 390, h: 640 }, { w: 640, h: 390 }, { w: 844, h: 320 }, { w: 320, h: 844 }]; // portrait, landscape, notch-sized
+const border = { left: 0, top: 0 };
+let worst = 0, checked = 0;
+for (const rect of rects) {
+  for (const st of stages) {
+    const f = P.fitSize(st.w, st.h, rect.w, rect.h);
+    for (const s of [1, 1.7, 3, 8]) {
+      for (const pan of [[0, 0], [-37.3, -11.9], [-1e6, -1e6]]) {
+        const v = P.clampView({ s, x: pan[0], y: pan[1] }, st.w, st.h, f.w, f.h);
+        for (let i = 0; i <= 12; i++) for (let j = 0; j <= 12; j++) {
+          // a finger somewhere on the stage; the page was scrolled/offset by (13, 29) css px and the stage sits 1 px inside a border
+          const cx = 13 + 1 + (st.w * i) / 12 * 0.999, cy = 29 + 1 + (st.h * j) / 12 * 0.999;
+          const sp = P.stagePoint({ left: 13, top: 29 }, 1, 1, cx, cy);
+          const n = P.toNorm(v, f.w, f.h, sp.x, sp.y);
+          // what is under the finger, worked out from the drawing alone (picture px = (stage - view) / s over the fitted size)
+          const ux = (sp.x - v.x) / v.s / f.w, uy = (sp.y - v.y) / v.s / f.h;
+          if (ux < 0 || ux >= 1 || uy < 0 || uy >= 1) continue;           // letterbox: clamped to the edge, checked below
+          const ex = Math.floor(ux * rect.w), ey = Math.floor(uy * rect.h);
+          const got = P.pcPoint(n, rect);
+          const dx = Math.abs(serverPixel(n.x, rect.w) - ex), dy = Math.abs(serverPixel(n.y, rect.h) - ey);
+          worst = Math.max(worst, dx, dy); checked++;
+          assert.ok(dx <= 1 && dy <= 1, 'tap off by ' + dx + ',' + dy + ' px');
+          assert.ok(Math.abs(got.x - rect.x - ex) <= 1 && Math.abs(got.y - rect.y - ey) <= 1);
+        }
+        // outside the picture: the nearest edge pixel, never off the desktop
+        const edge = P.toNorm(v, f.w, f.h, -1e9, 1e9);
+        assert.deepEqual(edge, { x: 0, y: 1 });
+      }
+    }
+  }
+}
+assert.ok(checked > 2000 && worst <= 1, 'checked ' + checked + ', worst ' + worst);
+// Rotating: a new stage shape, the picture is fitted again and the centre and corners still map exactly.
+{
+  const rect = rects[2];
+  for (const [w, h] of [[390, 640], [640, 390]]) {
+    const f = P.fitSize(w, h, rect.w, rect.h), v = P.clampView({ s: 1, x: 0, y: 0 }, w, h, f.w, f.h);
+    const c = P.toNorm(v, f.w, f.h, v.x + f.w / 2, v.y + f.h / 2);
+    assert.ok(Math.abs(c.x - 0.5) < 1e-9 && Math.abs(c.y - 0.5) < 1e-9);
+    assert.deepEqual(P.pcPoint(P.toNorm(v, f.w, f.h, v.x, v.y), rect), { x: 0, y: 0 });
+    assert.deepEqual(P.pcPoint(P.toNorm(v, f.w, f.h, v.x + f.w, v.y + f.h), rect), { x: 2719, y: 1199 });
+    assert.ok(f.w <= w + 1e-9 && f.h <= h + 1e-9 && (Math.abs(f.w - w) < 1e-6 || Math.abs(f.h - h) < 1e-6), 'the picture uses the whole width or height');
+    const back = P.fromNorm(v, f.w, f.h, 0.25, 0.75);
+    const n = P.toNorm(v, f.w, f.h, back.x, back.y);
+    assert.ok(Math.abs(n.x - 0.25) < 1e-9 && Math.abs(n.y - 0.75) < 1e-9);
+  }
+}
+assert.deepEqual(P.stagePoint({ left: 10, top: 20 }, 2, 3, 50, 60), { x: 38, y: 37 });
+assert.deepEqual(P.parseRect('-1920,0,4480,1440'), { x: -1920, y: 0, w: 4480, h: 1440 });
+assert.strictEqual(P.parseRect('1,2,0,4'), null);
+assert.strictEqual(P.parseRect('<script>'), null);
+assert.strictEqual(P.parseRect(null), null);
+
+// ---- Gestures ----
+assert.strictEqual(P.trackGain(0), 1);
+assert.ok(P.trackGain(0.5) > 1 && P.trackGain(0.5) < P.trackGain(1.5));
+assert.strictEqual(P.trackGain(50), 3.4);
+let g0 = 0; for (let v = 0; v < 3; v += 0.05) { const g = P.trackGain(v); assert.ok(g >= g0); g0 = g; }   // never slows as you speed up
+// 7 PC px per stage px at zoom 1: a 50 px swipe is 350 PC px = 3.5 notches; leftovers carry over (nothing lost, nothing doubled).
+let acc = 0, sent = 0;
+for (let i = 0; i < 50; i++) { acc += 1; const r = P.scrollStep(acc, 7); sent += r.notches; acc = r.rest; }
+assert.ok(Math.abs(sent - 3.5) <= 0.125);
+assert.ok(Math.abs((sent * 100) / 7 + acc - 50) < 1e-9, "nothing lost");
+assert.deepEqual(P.scrollStep(1, 7), { notches: 0, rest: 1 });                  // too little for 1/8 notch: kept
+assert.strictEqual(P.scrollStep(1e6, 7).notches, 15);                           // capped to what the server accepts
+assert.strictEqual(P.scrollStep(-1e6, 7).notches, -15);
+assert.ok(P.scrollStep(-30, 7).notches < 0);
+const m1 = P.momentumStep(1, 16), m2 = P.momentumStep(m1.v, 16);
+assert.ok(m1.v < 1 && m2.v < m1.v && m1.dist > 0 && m1.dist < 16);
+let mv = 2, total = 0; for (let i = 0; i < 400 && mv > 0.04; i++) { const r = P.momentumStep(mv, 40); mv = r.v; total += r.dist; }
+assert.ok(mv <= 0.04 && total > 50 && total < 2000, 'momentum dies out: ' + total);
+assert.strictEqual(P.twoKind(50, 52, { x: 0, y: 0 }, { x: 0, y: 12 }), null);
+assert.strictEqual(P.twoKind(50, 50, { x: 0, y: 0 }, { x: 0, y: -40 }), 'scroll');
+assert.strictEqual(P.twoKind(50, 100, { x: 0, y: 0 }, { x: 5, y: 5 }), 'pinch');
+assert.ok(P.isDoubleTap({ t: 0, x: 10, y: 10 }, { t: 300, x: 30, y: 12 }));
+assert.ok(!P.isDoubleTap({ t: 0, x: 10, y: 10 }, { t: 400, x: 10, y: 10 }));   // too slow
+assert.ok(!P.isDoubleTap({ t: 0, x: 10, y: 10 }, { t: 100, x: 90, y: 10 }));   // too far
+assert.ok(!P.isDoubleTap(null, { t: 100, x: 90, y: 10 }));
+
+// ---- Picture size and speed ----
+assert.strictEqual(P.frameEdge(390, 219, 3, 1, 1), 1280);     // an iPhone in portrait asks for what it can show, not the full desktop
+assert.strictEqual(P.frameEdge(844, 380, 3, 1, 1), 2560);     // landscape: wide, at the server's limit
+assert.strictEqual(P.frameEdge(100, 50, 1, 1, 1), 640);       // never tiny
+assert.ok(P.frameEdge(390, 219, 3, 4, 1) > P.frameEdge(390, 219, 3, 1, 1) && P.frameEdge(390, 219, 3, 9, 1) <= 2560);
+assert.ok(P.frameEdge(390, 219, 3, 1, 0.5) < P.frameEdge(390, 219, 3, 1, 1));
+assert.strictEqual(P.adaptScale(1, 5), 0.85);
+assert.strictEqual(P.adaptScale(0.55, 2), 0.5);
+assert.strictEqual(P.adaptScale(0.8, 10), 0.8);
+assert.strictEqual(P.adaptScale(0.95, 12), 1);
 
 // Key bar: every key name is one resolve_key accepts (names read from src/desktop/logic.cpp).
 const cpp = fs.readFileSync(path.join(root, 'src', 'desktop', 'logic.cpp'), 'utf8');
@@ -72,23 +175,23 @@ assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|style\s*=
 
 // Behaviour: the text field is cleared at once on send (fake DOM).
 function el(tag) {
-  const e = { tag, children: [], value: '', hidden: false, style: {}, attrs: {}, listeners: {}, classList: { toggle() {} },
+  const e = { tag, children: [], value: '', hidden: false, style: {}, attrs: {}, listeners: {}, classList: { toggle() {} }, closest() { return null; },
     appendChild(c) { this.children.push(c); return c; }, append(...c) { this.children.push(...c); },
     setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute() {}, addEventListener(n, f) { this.listeners[n] = f; },
     focus() {}, getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; }, set textContent(v) { this._t = v; if (v === '') this.children = []; }, get textContent() { return this._t || ''; } };
   return e;
 }
 const ids = {};
-for (const id of ['remote-sheet', 'remote-pin-row', 'remote-pin', 'remote-go', 'remote-msg', 'remote-stage', 'remote-img', 'remote-cursor', 'remote-kb', 'remote-panel', 'remote-help', 'remote-tools', 'remote-type', 'remote-send', 'remote-keys', 'remote-clip', 'remote-end']) ids[id] = el('x');
+for (const id of ['remote-sheet', 'remote-pin-row', 'remote-pin', 'remote-go', 'remote-msg', 'remote-stage', 'remote-img', 'remote-cursor', 'remote-kb', 'remote-panel', 'remote-help', 'remote-tools', 'remote-type', 'remote-send', 'remote-keys', 'remote-clip', 'remote-end', 'remote-handle', 'remote-fps']) ids[id] = el('x');
 const sb2 = { URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, setInterval() { return 1; }, setTimeout() { return 1; }, clearTimeout() {},
-  navigator: {}, Array, Math, Date, String, Map, RegExp, Promise,
+  requestAnimationFrame: (f) => f(), navigator: {}, Array, Math, Date, String, Map, RegExp, Promise,
   document: { getElementById: (i) => ids[i], createElement: el, createTextNode: (t) => ({ t }), addEventListener() {}, hidden: false } };
 sb2.window = sb2; sb2.addEventListener = () => {};
 vm.runInNewContext(src, sb2, { filename: 'remote.js' });
 const posts = [];
 const api = async (p, o) => {
   if (p === '/api/remote/start') return { session: 'a'.repeat(64), idle_s: 300, max_s: 3600 };
-  if (p.startsWith('/api/remote/frame')) return { blob: async () => ({}) };
+  if (p.startsWith('/api/remote/frame')) return { status: 200, headers: { get: () => null }, blob: async () => ({}) };
   posts.push({ p, body: o && o.json });
   return { ok: true };
 };

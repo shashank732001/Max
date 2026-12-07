@@ -253,6 +253,12 @@ tailscale = false                  # true = also accept peers from 100.64.0.0/10
 speak_on_pc = false                # true = also speak a phone answer on this PC
 voice_on_phone = true              # make the answer audio for the phone (it can still mute it)
 confirm_timeout_s = 60             # how long a risk-gate question waits for Yes / No on the phone (5-600); no answer = No
+idle_expiry_days = 30              # a paired phone not seen for this many days must pair again (0 = never expires)
+
+[reminders]                        # "remind me in 10 minutes" / "every weekday at 8 ..."; code defaults, read with fallbacks
+enabled = true                     # false = the reminder tools are not registered
+max_active = 50                    # most reminders that may be waiting at once
+late_grace_min = 10                # a reminder found overdue at start-up by up to this many minutes is still spoken; later ones are dropped (a follow-up action is always dropped)
 
 [memory]
 data_dir = "data"          # encrypted memory, secrets vault, logs

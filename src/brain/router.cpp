@@ -101,7 +101,6 @@ bool brevity_cue(const std::string& f) {
                      "in a word", "in a few sentences", "in two sentences", "in three sentences", "keep it short", "keep it brief", "tldr", "the short version"});
 }
 
-constexpr size_t kDeepWords = 45;     // a long multi-part question
 constexpr size_t kStandardWords = 14;  // several clauses
 
 }  // namespace
@@ -143,7 +142,6 @@ RouteDecision route_tier(const std::string& text_in, Tier prev, bool followup) {
                   "investigation", "comprehensive", "root cause", "detailed analysis", "detailed report", "in detail",
                   "analyse thoroughly", "analyze thoroughly"}))
     return {Tier::Deep, "depth cue"};
-  if (w.size() >= kDeepWords) return {Tier::Deep, "long request"};
 
   Tier tier = Tier::Light;
   std::string reason = "short command or chat";

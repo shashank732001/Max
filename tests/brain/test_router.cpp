@@ -57,9 +57,25 @@ TEST_CASE("router: fresh utterances land on the right tier") {
   }
 }
 
-TEST_CASE("router: a long multi-part request is deep") {
+TEST_CASE("router: a long multi-part request is standard, not deep") {
   std::string t;
   for (int i = 0; i < 12; ++i) t += "first part of the question number " + std::to_string(i) + ", ";
+  CHECK(route_tier(t, Tier::Light, false).tier == Tier::Standard);
+}
+
+TEST_CASE("router: a long plain request without a depth cue is standard") {
+  const std::string t =
+      "I was just sitting in the kitchen this morning looking out at the garden where the old apple tree still stands, "
+      "and honestly it made me happy to see the birds come back after such a cold winter, so maybe we can get some seed "
+      "for the window that faces south later on today if the shop is open";
+  CHECK(route_tier(t, Tier::Light, false).tier == Tier::Standard);
+}
+
+TEST_CASE("router: a long request with a depth cue is deep") {
+  const std::string t =
+      "I was just sitting in the kitchen this morning looking out at the garden where the old apple tree still stands, "
+      "and I want you to do some research on why those birds come back after such a cold winter, so maybe we can get "
+      "some seed for the window that faces south later on today if the shop is open";
   CHECK(route_tier(t, Tier::Light, false).tier == Tier::Deep);
 }
 

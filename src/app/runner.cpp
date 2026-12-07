@@ -11,6 +11,7 @@
 #include "app/computer_control.hpp"
 #include "app/gate_authorizer.hpp"
 #include "app/phone_remote.hpp"
+#include "app/reminders.hpp"
 #include "app/screen_share.hpp"
 #include "app/setup.hpp"
 #include "app/watch.hpp"
@@ -320,11 +321,18 @@ int AppRunner::run() {
   if (opts_.timing_report) brain_obj->set_turn_report([&io](const std::string& s) { io.tell(s); });
   // Watch mode: a poll thread looks at the watched window; when it ends the app loop is handed the stored follow-up.
   std::shared_ptr<WatchManager> watcher;
+  std::shared_ptr<ReminderManager> reminders;
   if (wiring.computer_control) {
     watcher = make_win32_watch_manager([&app_ref](const WatchFire& f) {
       if (MaxApp* a = app_ref.load()) a->post_announcement(f.line, f.then);
     });
     register_watch_tools(*registry, watcher);
+    if (section(cfg_, "reminders").value("enabled", true)) {
+      reminders = make_file_reminder_manager(cfg_, ddir, [&app_ref](const std::string& line, const std::string& then) {
+        if (MaxApp* a = app_ref.load()) a->post_announcement(line, then);
+      });
+      register_reminder_tools(*registry, reminders);
+    }
     register_screen_share_tool(*registry, screen_share_opts(cfg_));
   }
   if (!wiring.computer_control) io.tell(kComputerControlDisabledLine);
@@ -384,6 +392,7 @@ int AppRunner::run() {
   }
   MaxApp app(cfg_, ears, voice, brain_adapter, std::make_shared<MemoryAdapter>(*memory, [b = brain_obj](const std::string& t) { return b->summarize(t); }), ao);
   app_ref = &app;
+  if (reminders) reminders->start();  // after app_ref: a reminder that came due while Max was off is announced right away
 
   // The local ask endpoint (Triton asks Max questions): its own tool-less Claude session, started on the first question.
   // Starting only opens a loopback socket, so voice start-up is not delayed; any failure is just a warning.
@@ -428,6 +437,7 @@ int AppRunner::run() {
   if (phone) phone->stop();  // before the app goes away: it ends long polls and any waiting confirmation
   phone.reset();
   if (watcher) watcher->stop();
+  if (reminders) reminders->stop();
   wake_log("listen", "listening stopped: Max's run ended");
   {
     std::lock_guard lk(mu_);

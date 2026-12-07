@@ -502,7 +502,7 @@ void MaxApp::run_announcement(const Announcement& a) {
   chime_if_enabled("wake");
   say_model(a.line, nullptr);
   if (a.then.empty() || exit_requested_.load()) return;
-  std::string prompt = "[A watch the owner set up earlier has just ended and was announced aloud. They asked, in their own words, for this to be done now: \"";
+  std::string prompt = "[A watch or reminder the owner set up earlier has just come due and was announced aloud. They asked, in their own words, for this to be done now: \"";
   for (char c : a.then) prompt += (c == '"' || c == '\n' || c == '\r') ? ' ' : c;
   prompt += "\". Do exactly that, as a normal request. Reply with one short confirmation only.]";
   converse(prompt, true);

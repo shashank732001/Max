@@ -47,6 +47,12 @@
         </div>
       </div>
       <div class="top-actions">
+        <button id="clear" class="icon-btn" type="button" aria-label="Clear chat history">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M5 7h14M10 11v6M14 11v6M8 7l1-3h6l1 3M6.5 7l1 13h9l1-13" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <button id="siri-btn" class="icon-btn" type="button" aria-label="Set up Siri">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" fill="none" stroke="currentColor"
@@ -101,6 +107,13 @@
       <p id="notice" class="notice" role="status" hidden></p>
 
       <button id="stop" class="btn stop" type="button" hidden>Stop</button>
+
+      <div class="chips" role="group" aria-label="Quick requests">
+        <button class="chip" type="button" data-say="What's on my screen?">What's on my screen?</button>
+        <button class="chip" type="button" data-say="PC status">PC status</button>
+        <button class="chip" type="button" data-say="My reminders">My reminders</button>
+        <button class="chip" type="button" data-say="Play/pause music">Play/pause music</button>
+      </div>
 
       <form id="composer" class="composer glass" autocomplete="off">
         <label for="text" class="sr-only">Instruction for Max</label>

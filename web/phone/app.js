@@ -10,6 +10,9 @@
   const RELEASE_RACE_MS = 1500; // released this long after pressing while getUserMedia was pending = permission prompt
   const TAP_MS = 350;          // shorter press = tap-to-toggle instead of hold-to-talk
   const TERMINAL = { done: 1, error: 1, cancelled: 1, unknown: 1 };
+  const HISTORY_KEY = 'max.phone.history';
+  const BUSY_RETRIES = 5;       // a 409 (Max busy) is retried this many times...
+  const BUSY_WAIT_MS = 3000;    // ...this far apart. Confirm and cancel are never retried.
 
   const $ = (id) => document.getElementById(id);
   const el = {
@@ -20,7 +23,7 @@
     confirmYes: $('confirm-yes'), confirmNo: $('confirm-no'),
     notice: $('notice'), composer: $('composer'), text: $('text'), send: $('send'),
     stop: $('stop'), mic: $('mic'), ring: $('ring'), player: $('player'),
-    sendPc: $('send-pc'), fileInput: $('file-input'), sheet: $('upload-sheet'),
+    sendPc: $('send-pc'), fileInput: $('file-input'), sheet: $('upload-sheet'), clear: $('clear'),
   };
 
   // localStorage can throw (private window, blocked site data): never let it break the page.
@@ -42,6 +45,8 @@
   let answerUrl = '';
   let silentUrl = '';
   let pendingSpeech = null;   // an answer that could not be played yet (page hidden): { id, text, hasAudio }
+  let hist = MaxHistory.parse(store.get(HISTORY_KEY) || '');   // saved chat bubbles, see remember()
+  let retryRun = null;        // { cancelled } while a busy (409) request is being retried
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -103,12 +108,16 @@
   function showMain() {
     el.pair.hidden = true;
     el.main.hidden = false;
+    if (!el.chat.childElementCount) hist.forEach((h) => paintBubble(h.k, h.t));
     refreshStatus();
   }
 
   function forgetToken() {
     token = '';
     store.del(TOKEN_KEY);
+    hist = [];
+    store.del(HISTORY_KEY);
+    el.chat.replaceChildren();
     turn = null;
     hideConfirm();
     setBusy(false);
@@ -164,7 +173,7 @@
 
   // ---- Chat ----
 
-  function addBubble(kind, text) {
+  function paintBubble(kind, text) {
     const d = document.createElement('div');
     d.className = 'bubble ' + kind;
     d.textContent = text;
@@ -173,46 +182,108 @@
     return d;
   }
 
+  // Saves a finished bubble for the next visit. MaxHistory ignores pending kinds.
+  function remember(kind, text) {
+    hist = MaxHistory.add(hist, kind, text, Date.now());
+    store.set(HISTORY_KEY, JSON.stringify(hist));
+  }
+
+  function addBubble(kind, text) {
+    remember(kind, text);
+    return paintBubble(kind, text);
+  }
+
   function setBusy(on) {
     el.stop.hidden = !on;
     el.mic.disabled = on;
+    el.clear.disabled = on;
+    document.querySelectorAll('.chip').forEach((c) => { c.disabled = on; });
+  }
+
+  // Runs a request that Max may refuse with 409 (busy). Shows "retrying" and tries again every few seconds.
+  // Resolves to null when Stop cancelled the retries (the text or recording is kept by the caller).
+  async function sendRetrying(send) {
+    const run = { cancelled: false };
+    retryRun = run;
+    setBusy(true);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await send();
+        } catch (e) {
+          if (run.cancelled) return null;
+          if (e.status !== 409 || attempt >= BUSY_RETRIES) throw e;
+          notify('Max is busy - retrying...');
+          await sleep(BUSY_WAIT_MS);
+          if (run.cancelled) return null;
+        }
+      }
+    } finally {
+      retryRun = null;
+      setBusy(false);
+    }
   }
 
   // ---- Sending text or audio ----
 
-  el.composer.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const text = el.text.value.trim();
-    if (!text) return;
+  // Typed text and the quick chips share this path. A chip leaves whatever the user was typing alone.
+  async function sendTyped(text, fromField) {
     unlockAudio();   // this is the user gesture iOS needs for later playback
     let r;
     try {
-      r = await api('/api/say', { method: 'POST', json: { text } });
+      r = await sendRetrying(() => api('/api/say', { method: 'POST', json: { text } }));
     } catch (e) {
       notify(explain(e));   // keep the typed text so nothing is lost
       return;
     }
-    el.text.value = '';
+    if (!r) return;
+    if (fromField) el.text.value = '';
     startTurn(r.turn_id, text);
+  }
+
+  el.composer.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const text = el.text.value.trim();
+    if (!text || retryRun) return;
+    sendTyped(text, true);
+  });
+
+  document.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (!turn && !retryRun) sendTyped(chip.dataset.say, false);
+    });
   });
 
   async function sendAudio(pcm) {
     let r;
     try {
-      r = await api('/api/listen', {
+      r = await sendRetrying(() => api('/api/listen', {
         method: 'POST',
         headers: { 'Content-Type': 'audio/L16; rate=16000' },
         body: pcm,
-      });
+      }));
     } catch (e) {
       if (e.status === 422) addBubble('sys', "Didn't catch that");
       else notify(explain(e));
       return;
     }
+    if (!r) return;
     startTurn(r.turn_id, r.heard || '(voice)');
   }
 
+  el.clear.addEventListener('click', () => {
+    if (turn || retryRun) return;
+    hist = [];
+    store.del(HISTORY_KEY);
+    el.chat.replaceChildren();
+  });
+
   el.stop.addEventListener('click', async () => {
+    if (retryRun) {   // Stop while Max is busy cancels the retries, nothing is sent
+      retryRun.cancelled = true;
+      notify('Stopped trying.');
+      return;
+    }
     const t = turn;
     if (!t) return;
     el.stop.disabled = true;
@@ -280,6 +351,7 @@
 
   function finish(t, v) {
     if (turn !== t) return;
+    remember('max', t.bubble.textContent);   // the finished answer, not the pending placeholder
     turn = null;
     hideConfirm();
     setBusy(false);

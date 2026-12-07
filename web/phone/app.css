@@ -347,6 +347,33 @@ input:focus-visible {
   border-radius: 20px;
 }
 
+/* ---- Quick chips: one scrolling row above the composer ---- */
+.chips {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 0 2px;
+}
+.chips::-webkit-scrollbar { display: none; }
+.chip {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-edge);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.chip:disabled { opacity: 0.5; cursor: default; }
+
 /* ---- Mic (hold to talk) ---- */
 .mic-wrap {
   position: relative;

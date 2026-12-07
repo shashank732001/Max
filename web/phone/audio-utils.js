@@ -33,6 +33,27 @@
     return dv.buffer;
   }
 
+  // Chat history kept on the phone (localStorage). Pure: callers pass the list in and save the result.
+  const MaxHistory = {
+    MAX: 50,
+    TEXT_MAX: 2000,
+    KINDS: ['me', 'max', 'sys'],   // finished bubbles only: never pending ones, confirm questions or upload cards
+    clip(text) { return String(text == null ? '' : text).slice(0, MaxHistory.TEXT_MAX); },
+    trim(list, n) { return list.length > n ? list.slice(list.length - n) : list; },
+    add(list, kind, text, ts) {
+      if (MaxHistory.KINDS.indexOf(kind) < 0) return list;
+      return MaxHistory.trim(list.concat([{ k: kind, t: MaxHistory.clip(text), ts: ts }]), MaxHistory.MAX);
+    },
+    parse(json) {   // bad or foreign JSON gives an empty list, never an error
+      let v;
+      try { v = JSON.parse(json); } catch (e) { return []; }
+      if (!Array.isArray(v)) return [];
+      const ok = v.filter((e) => e && MaxHistory.KINDS.indexOf(e.k) >= 0 && typeof e.t === 'string');
+      return MaxHistory.trim(ok.map((e) => ({ k: e.k, t: MaxHistory.clip(e.t), ts: typeof e.ts === 'number' ? e.ts : 0 })), MaxHistory.MAX);
+    },
+  };
+  root.MaxHistory = MaxHistory;
+
   const api = { mixToMono, toPcm16 };
   root.MaxAudio = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

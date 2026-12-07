@@ -498,6 +498,38 @@ input:focus-visible {
 }
 .siri-steps li { margin-bottom: 8px; }
 
+/* ---- More sheet (voice input, Lock PC, Remote screen entry) and the Remote screen sheet ---- */
+.more-card h2,
+.remote-card h2 { margin: 0 0 6px; font-size: 20px; font-weight: 700; }
+.more-card .small,
+.remote-card .small { margin: 6px 0; }
+.more-card > .btn,
+.remote-card > .btn { width: 100%; margin-top: 12px; }
+.mic-mode { border: 0; margin: 14px 0 12px; padding: 0; min-width: 0; }
+.mic-mode legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 16px;
+  line-height: 1.3;
+}
+.radio input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent-a); }
+.more-actions { display: flex; gap: 10px; margin-top: 12px; }
+.more-actions .btn { flex: 1; margin-top: 0; }
+.remote-sheet { max-height: calc(100vh - var(--safe-t) - 12px); max-height: calc(100dvh - var(--safe-t) - 12px); }
+.remote-pin-row,
+.remote-type-row { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.remote-pin-row label { flex: none; color: var(--muted); font-size: 15px; }
+.remote-pin-row .field,
+.remote-type-row .field { flex: 1; min-width: 0; width: auto; }
+.remote-pin-row .btn,
+.remote-type-row .btn { flex: none; }
+.remote-pin-row .field { letter-spacing: 0.2em; }
+#remote-msg:empty { display: none; }
+#remote-msg { color: var(--warn); }
+
 /* ---- Motion and contrast ---- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

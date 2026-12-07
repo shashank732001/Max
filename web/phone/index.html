@@ -13,6 +13,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/remote.css">
 </head>
 <body>
   <div class="glow g1" aria-hidden="true"></div>
@@ -72,6 +73,13 @@
                   stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
           </svg>
         </button>
+        <button id="more-btn" class="icon-btn" type="button" aria-label="More" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <circle cx="5" cy="12" r="1.8" fill="currentColor"/>
+            <circle cx="12" cy="12" r="1.8" fill="currentColor"/>
+            <circle cx="19" cy="12" r="1.8" fill="currentColor"/>
+          </svg>
+        </button>
       </div>
     </header>
     <input id="file-input" type="file" multiple hidden>
@@ -90,6 +98,48 @@
         <ol id="siri-steps" class="siri-steps"></ol>
         <p class="muted small">Spoken replies keep playing when you lock the phone if you sent from the app with the speaker on; for fully hands-free use Siri.</p>
         <button id="siri-close" class="btn primary" type="button">Close</button>
+      </div>
+    </section>
+
+    <section id="more-sheet" class="upload-sheet more-sheet" role="dialog" aria-labelledby="more-title" hidden>
+      <div class="card glass upload more-card">
+        <h2 id="more-title">More</h2>
+        <fieldset class="mic-mode">
+          <legend>Voice input</legend>
+          <label class="radio"><input type="radio" name="mic-mode" value="dictation"> Keyboard dictation (no permission prompts)</label>
+          <label class="radio"><input type="radio" name="mic-mode" value="recorder"> Max's microphone (asks once per app launch)</label>
+        </fieldset>
+        <p class="muted small">Dictation: tap the microphone, then the keyboard's microphone, speak, and tap Send. Enable it in Settings &gt; General &gt; Keyboard &gt; Enable Dictation. "Hey Siri, Max" never prompts.</p>
+        <p class="muted small">If you prefer Max's own microphone without prompts, open https://&lt;pc&gt;:8780 in a Safari tab, then aA &gt; Website Settings &gt; Microphone &gt; Allow. The Home Screen app always asks once per launch (an iOS limit).</p>
+        <div class="more-actions">
+          <button id="lock-pc" class="btn" type="button">Lock PC</button>
+          <button id="remote-open" class="btn" type="button" hidden>Remote screen</button>
+        </div>
+        <button id="more-close" class="btn primary" type="button">Close</button>
+      </div>
+    </section>
+
+    <section id="remote-sheet" class="upload-sheet remote-sheet" role="dialog" aria-labelledby="remote-title" hidden>
+      <div class="card glass upload remote-card">
+        <h2 id="remote-title">Remote screen</h2>
+        <p class="muted small">Admin windows and the Windows lock screen can't be controlled from the phone.</p>
+        <div id="remote-pin-row" class="remote-pin-row">
+          <label for="remote-pin">Control PIN</label>
+          <input id="remote-pin" class="field" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
+          <button id="remote-go" class="btn primary" type="button">Start</button>
+        </div>
+        <p id="remote-msg" class="muted small" role="status"></p>
+        <div id="remote-stage" class="remote-stage">
+          <img id="remote-img" alt="PC screen" hidden>
+        </div>
+        <div id="remote-tools" class="remote-tools"></div>
+        <div class="remote-type-row">
+          <input id="remote-type" class="field" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Text to type on the PC">
+          <button id="remote-send" class="btn" type="button">Send text</button>
+        </div>
+        <div id="remote-keys" class="remote-keys"></div>
+        <div id="remote-clip" class="remote-clip"></div>
+        <button id="remote-end" class="btn" type="button">End</button>
       </div>
     </section>
 
@@ -137,6 +187,7 @@
 
   <audio id="player" preload="none"></audio>
   <script src="/audio-utils.js" defer></script>
+  <script src="/remote.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

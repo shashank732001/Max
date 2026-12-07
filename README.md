@@ -324,6 +324,15 @@ as if you had said it aloud, answer shown as text and optionally played on the p
 5. **Add to Home Screen** (Share > Add to Home Screen), open it, type the code and a name for the phone. The token stays in the
    phone; the code is dead after that. **Forget paired phones** (settings panel) revokes every phone at once.
 
+**Voice input.** In the Home Screen app the mic button opens the iOS keyboard for dictation (no permission prompt). Tap the
+More button (the three dots) to switch to Max's own microphone; a Safari tab keeps Max's microphone by default.
+
+**Remote screen (optional, off by default).** See the PC screen on the phone and click and type where Max cannot (passwords).
+Turn it on with `[phone] remote_control = true` and restart Max, then in the tray choose **Phone control PIN...** and set a
+6-12 digit PIN (set only at the PC). The phone's More sheet then shows **Remote screen**. A banner on the PC shows while the
+phone is in control; press `ctrl+alt+shift+x` (`remote_stop_hotkey`) to stop. Idle sessions end after `remote_idle_minutes`
+(5). The lock screen and UAC prompts cannot be seen or driven from the phone. Details: `docs/PHONE_PLAN.md`, "Remote screen".
+
 **Photo and document upload.** The page has an upload button that sends photos and documents from the phone to this PC (only paired phones can upload).
 
 - Files are saved byte for byte, with no re-compression, in `Pictures\Max uploads` (the Pictures folder Windows reports, so a

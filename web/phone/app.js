@@ -4,6 +4,8 @@
 
   const TOKEN_KEY = 'max.phone.token';
   const SPEAKER_KEY = 'max.phone.speaker';
+  const MIC_KEY = 'max.micMode';        // 'dictation' | 'recorder', see micModeFor()
+  const TIP_KEY = 'max.dictationTip';   // '1' once the one-time dictation tip has been shown
   const RATE = 16000;          // what the server expects: PCM16 LE mono
   const MAX_SECONDS = 30;
   const MIN_MS = 300;          // shorter recordings are not sent
@@ -48,10 +50,27 @@
   let hist = MaxHistory.parse(store.get(HISTORY_KEY) || '');   // saved chat bubbles, see remember()
   let retryRun = null;        // { cancelled } while a busy (409) request is being retried
 
+  // Voice input mode (docs/PHONE_PLAN.md, "Voice input on iPhone"). Dictation is iOS keyboard dictation: no web permission prompt.
+  // MIC-MODE-BEGIN
+  function defaultMicMode(opts) { return opts && opts.standalone ? 'dictation' : 'recorder'; }
+  function micModeFor(stored, opts) {
+    return stored === 'dictation' || stored === 'recorder' ? stored : defaultMicMode(opts);
+  }
+  // MIC-MODE-END
+  const standalone = navigator.standalone === true ||
+    (!!window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  let micMode = micModeFor(store.get(MIC_KEY), { standalone });
+
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  // code = the server's static error code (e.g. "pin", "busy"), data = the whole parsed error body.
   class ApiError extends Error {
-    constructor(status, message) { super(message); this.status = status; }
+    constructor(status, message, code, data) {
+      super(message);
+      this.status = status;
+      this.code = code || '';
+      this.data = data || null;
+    }
   }
 
   async function api(path, opt = {}) {
@@ -64,11 +83,20 @@
     if (token && path !== '/api/pair') headers.Authorization = 'Bearer ' + token;
     let res;
     try {
-      res = await fetch(path, { method: opt.method || 'GET', headers, body, cache: 'no-store', credentials: 'omit' });
+      res = await fetch(path, { method: opt.method || 'GET', headers, body, cache: 'no-store', credentials: 'omit',
+                                keepalive: !!opt.keepalive });
     } catch (e) {
       throw new ApiError(0, 'Network error');
     }
-    if (res.status === 401 && path !== '/api/pair') {
+    let data = null;
+    if (!opt.raw) {
+      try { data = await res.json(); } catch (e) { /* no JSON body */ }
+    }
+    const code = (data && data.code) || '';
+    // A 401 from a remote session route with code "session" means this session is gone, not that the pairing is.
+    // The device token is only dropped for any other 401 (the token itself is refused).
+    const sessionGone = path.indexOf('/api/remote/') === 0 && code === 'session';
+    if (res.status === 401 && path !== '/api/pair' && !sessionGone) {
       forgetToken();
       throw new ApiError(401, 'Pairing expired');
     }
@@ -76,9 +104,7 @@
       if (!res.ok) throw new ApiError(res.status, 'HTTP ' + res.status);
       return res;
     }
-    let data = null;
-    try { data = await res.json(); } catch (e) { /* no JSON body */ }
-    if (!res.ok) throw new ApiError(res.status, (data && data.error) || 'HTTP ' + res.status);
+    if (!res.ok) throw new ApiError(res.status, (data && data.error) || 'HTTP ' + res.status, code, data);
     return data;
   }
 
@@ -695,7 +721,9 @@
     el.mic.classList.toggle('recording', on);
     el.mic.setAttribute('aria-label', on
       ? 'Recording. Release to send, or tap to stop.'
-      : 'Hold to talk. Or tap to start, tap again to stop.');
+      : (micMode === 'dictation'
+        ? 'Dictate. Opens the keyboard, then use its microphone.'
+        : 'Hold to talk. Or tap to start, tap again to stop.'));
     el.ring.classList.toggle('live', on);
     if (!on) setRing(0);
   }
@@ -704,8 +732,18 @@
     el.ring.style.setProperty('--lvl', level.toFixed(3));
   }
 
+  // Dictation mode never touches the microphone: focusing the text box opens the keyboard, and its mic key does the listening.
+  function dictationFocus() {
+    el.text.focus();
+    if (store.get(TIP_KEY) !== '1') {
+      store.set(TIP_KEY, '1');
+      notify('Tap the microphone on the keyboard, speak, then tap Send.');
+    }
+  }
+
   el.mic.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
+    if (micMode === 'dictation') return dictationFocus();
     if (mic && mic.state === 'recording' && mic.mode === 'toggle') return finishRecording();
     if (mic) return;
     try { el.mic.setPointerCapture(ev.pointerId); } catch (e) { /* optional */ }
@@ -739,6 +777,7 @@
   el.mic.addEventListener('keydown', (ev) => {
     if ((ev.key !== 'Enter' && ev.key !== ' ') || ev.repeat) return;
     ev.preventDefault();
+    if (micMode === 'dictation') return dictationFocus();
     if (mic && mic.state === 'recording') finishRecording();
     else if (!mic) micStart(false);
   });
@@ -948,6 +987,51 @@
     siri.copied.hidden = false;
   });
 
+  // ---- More sheet: voice input, Lock PC, Remote screen (remote.js owns the Remote screen) ----
+
+  const more = { btn: $('more-btn'), sheet: $('more-sheet'), close: $('more-close'), lock: $('lock-pc'), remote: $('remote-open') };
+
+  function paintMicMode() {
+    document.querySelectorAll('input[name="mic-mode"]').forEach((r) => { r.checked = r.value === micMode; });
+    setMicUI(!!mic);
+  }
+
+  document.querySelectorAll('input[name="mic-mode"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      if (mic) { paintMicMode(); return notify('Finish the recording first.'); }
+      micMode = r.value;
+      store.set(MIC_KEY, micMode);
+      paintMicMode();
+    });
+  });
+
+  more.btn.addEventListener('click', () => {
+    paintMicMode();
+    more.remote.hidden = true;   // shown only when the PC has remote control on
+    more.sheet.hidden = false;
+    api('/api/remote/status').then((s) => { more.remote.hidden = !s.enabled; }).catch(() => { /* stays hidden */ });
+  });
+  more.close.addEventListener('click', () => { more.sheet.hidden = true; });
+
+  more.lock.addEventListener('click', async () => {
+    more.lock.disabled = true;
+    try {
+      await api('/api/remote/lock', { method: 'POST', json: {} });
+      more.sheet.hidden = true;
+      notify('PC locked');
+    } catch (e) {
+      notify(explain(e));
+    } finally {
+      more.lock.disabled = false;
+    }
+  });
+
+  more.remote.addEventListener('click', () => {
+    more.sheet.hidden = true;
+    if (window.MaxRemote) window.MaxRemote.open(api, notify);
+    else notify("Remote screen didn't load. Reload the page.");
+  });
+
   // ---- Start-up ----
 
   window.addEventListener('pagehide', releaseStream);
@@ -963,6 +1047,7 @@
   setInterval(refreshStatus, 30000);
 
   paintSpeaker();
+  paintMicMode();
   if (token) showMain();
   else showPair();
 })();

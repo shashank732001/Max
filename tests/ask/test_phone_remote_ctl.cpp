@@ -167,7 +167,9 @@ TEST_CASE("remote sessions: idle limit, hard cap and stop on the PC") {
   CHECK(r.rs->touch(r.a.id, s.session));  // refreshes
   r.t += 299;
   CHECK(r.rs->touch(r.a.id, s.session));
-  r.t += 301;
+  r.t += 299;
+  CHECK(r.rs->touch(r.a.id, s.session, false));  // polling the screen does not keep the session alive
+  r.t += 2;
   r.rs->expire();
   CHECK_FALSE(r.rs->status(r.a.id).active);
   CHECK(r.desk->releases == 1);

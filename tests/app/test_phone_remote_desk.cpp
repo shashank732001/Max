@@ -1,6 +1,9 @@
 // maxapp: DesktopRemote (the PC side of the phone Remote screen) with fake backends: nothing is injected for real.
 #include <doctest/doctest.h>
 
+#include <cstdlib>
+#include <thread>
+
 #include "app/phone_remote.hpp"
 
 using namespace max;
@@ -59,4 +62,23 @@ TEST_CASE("DesktopRemote: clipboard, lock and the secure desktop") {
   in->secure = true;
   CHECK_FALSE(d->clipboard_get(code).has_value());
   CHECK(code == "secure_desktop");
+}
+
+// Opt-in (MAX_DESKTOP_LIVE=1): the REAL capture + WIC encoder, called from a plain worker thread like the phone server's.  Capture only:
+// nothing is injected and the frame is not kept.
+TEST_CASE("DesktopRemote: live frame from a worker thread is a real JPEG" * doctest::skip(!std::getenv("MAX_DESKTOP_LIVE"))) {
+  auto d = app::make_desktop_remote();
+  std::string code;
+  std::optional<ask::RemoteDesktop::Frame> f;
+  std::thread([&] { f = d->frame(1600, code); }).join();
+  INFO("code=" << code);
+  REQUIRE(f.has_value());
+  CHECK(f->w > 0);
+  CHECK(f->h > 0);
+  REQUIRE(f->jpeg.size() > 1000);
+  CHECK(f->jpeg[0] == 0xFF);
+  CHECK(f->jpeg[1] == 0xD8);
+  CHECK(f->jpeg[f->jpeg.size() - 2] == 0xFF);
+  CHECK(f->jpeg.back() == 0xD9);
+  MESSAGE("frame " << f->w << "x" << f->h << ", " << f->jpeg.size() << " bytes");
 }

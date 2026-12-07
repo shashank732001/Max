@@ -12,11 +12,23 @@ sandbox.window = sandbox;
 vm.runInNewContext(src, sandbox, { filename: 'remote.js' });
 const P = sandbox.MaxRemote.pure;
 
-// Coordinates: image scrolled/offset and zoomed 2x; always inside [0,1].
-const rect = { left: -100, top: 20, width: 2000, height: 1000 };
-assert.deepEqual(P.normalize(rect, 900, 520), { x: 0.5, y: 0.5 });
-assert.deepEqual(P.normalize(rect, -500, 9999), { x: 0, y: 1 });
-assert.deepEqual(P.normalize({ left: 0, top: 0, width: 0, height: 0 }, 5, 5), { x: 0, y: 0 });
+// Layout: the picture fits the stage; zoom keeps the picture covering the stage; coordinates stay inside [0,1].
+assert.deepEqual(P.fitSize(390, 600, 1600, 900), { w: 390, h: 219.375 });
+assert.ok(Math.abs(P.fitSize(800, 300, 1600, 900).w - 533.3333) < 1e-3);
+assert.deepEqual(P.fitSize(0, 0, 1, 1), { w: 0, h: 0 });
+const v1 = { s: 1, x: 0, y: 190 };
+assert.deepEqual(P.clampView(v1, 390, 600, 390, 219.375), { s: 1, x: 0, y: (600 - 219.375) / 2 }); // centred
+const z = P.zoomAt({ s: 1, x: 0, y: 190.3125 }, 2, 195, 300, 390, 600, 390, 219.375);
+assert.strictEqual(z.s, 2);
+assert.ok(z.x <= 0 && z.x >= 390 - 780);
+assert.strictEqual(P.zoomAt({ s: 5.9, x: 0, y: 0 }, 9, 0, 0, 390, 600, 390, 219).s, 6);
+assert.deepEqual(P.toNorm({ s: 1, x: 0, y: 190 }, 390, 220, 195, 300), { x: 0.5, y: 110 / 220 });
+assert.deepEqual(P.toNorm({ s: 2, x: -100, y: 0 }, 400, 200, 9999, -9999), { x: 1, y: 0 });
+assert.deepEqual(P.toNorm({ s: 1, x: 0, y: 0 }, 0, 0, 5, 5), { x: 0, y: 0 });
+const mc = P.moveCursor({ x: 0.5, y: 0.5 }, 100, -9999, { s: 1, x: 0, y: 0 }, 400, 200);
+assert.strictEqual(mc.y, 0);
+assert.ok(mc.x > 0.5 && mc.x < 1);
+assert.ok(P.moveCursor({ x: 0.5, y: 0.5 }, 100, 0, { s: 2, x: 0, y: 0 }, 400, 200).x < mc.x); // zoomed in = finer
 
 // Gestures.
 const s = (t, x, y) => ({ t, x, y });
@@ -24,10 +36,9 @@ assert.strictEqual(P.classify([s(0, 5, 5), s(80, 7, 6)]), 'tap');
 assert.strictEqual(P.classify([s(0, 5, 5), s(600, 5, 5)]), 'long');
 assert.strictEqual(P.classify([s(0, 5, 5), s(100, 50, 5)]), 'move');
 assert.strictEqual(P.classify([s(0, 5, 5), s(100, 50, 5)], { drag: true }), 'drag');
-assert.strictEqual(P.isDouble(s(0, 10, 10), s(250, 15, 12)), true);
-assert.strictEqual(P.isDouble(s(0, 10, 10), s(400, 10, 10)), false);
-assert.strictEqual(P.isDouble(s(0, 10, 10), s(100, 200, 10)), false);
-assert.strictEqual(P.isDouble(null, s(0, 0, 0)), false);
+assert.strictEqual(P.twoKind(50, 90, { x: 0, y: 0 }, { x: 1, y: 1 }), 'pinch');
+assert.strictEqual(P.twoKind(50, 52, { x: 0, y: 0 }, { x: 0, y: 30 }), 'scroll');
+assert.strictEqual(P.twoKind(50, 52, { x: 0, y: 0 }, { x: 2, y: 2 }), null);
 
 // Key bar: every key name is one resolve_key accepts (names read from src/desktop/logic.cpp).
 const cpp = fs.readFileSync(path.join(root, 'src', 'desktop', 'logic.cpp'), 'utf8');
@@ -40,6 +51,10 @@ for (const [label, combo] of P.KEYS) {
   for (const n of parts) assert.ok(ok(n), label + ': ' + n);
 }
 assert.strictEqual(P.keyString(['ctrl'], 'c'), 'ctrl+c');
+assert.strictEqual(P.OSK, 'win+ctrl+o');
+assert.deepEqual(P.typedEvents('c', ['ctrl']), [{ t: 'key', keys: 'ctrl+c' }]);
+assert.deepEqual(P.typedEvents('hello', ['ctrl']), [{ t: 'text', s: 'hello' }]);
+assert.deepEqual(P.typedEvents('', []), []);
 assert.strictEqual(P.keyString(['ctrl', 'shift'], 'ctrl+shift+esc'), 'ctrl+shift+esc');
 assert.strictEqual(P.keyString(['alt', 'win'], 'ctrl+shift+esc'), null); // 5 keys
 assert.strictEqual(P.keyString([], 'enter'), 'enter');
@@ -48,6 +63,9 @@ assert.strictEqual(P.keyString([], 'enter'), 'enter');
 const ev = P.textEvents('a'.repeat(1001));
 assert.deepEqual(ev.map((e) => e.s.length), [500, 500, 1]);
 assert.strictEqual(P.textEvents('\u{1F600}'.repeat(501)).length, 2);
+
+// Plain words: no jargon on screen.
+assert.ok(!/idle limit/i.test(src), 'jargon');
 
 // Source rules: no inline code, no innerHTML, no storage of text or session.
 assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|style\s*=\s*['"]|\.on[a-z]+\s*=|localStorage|sessionStorage|console\.[a-z]/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), 'forbidden construct');
@@ -61,7 +79,7 @@ function el(tag) {
   return e;
 }
 const ids = {};
-for (const id of ['remote-sheet', 'remote-pin-row', 'remote-pin', 'remote-go', 'remote-msg', 'remote-stage', 'remote-img', 'remote-tools', 'remote-type', 'remote-send', 'remote-keys', 'remote-clip', 'remote-end']) ids[id] = el('x');
+for (const id of ['remote-sheet', 'remote-pin-row', 'remote-pin', 'remote-go', 'remote-msg', 'remote-stage', 'remote-img', 'remote-cursor', 'remote-kb', 'remote-panel', 'remote-help', 'remote-tools', 'remote-type', 'remote-send', 'remote-keys', 'remote-clip', 'remote-end']) ids[id] = el('x');
 const sb2 = { URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, setInterval() { return 1; }, setTimeout() { return 1; }, clearTimeout() {},
   navigator: {}, Array, Math, Date, String, Map, RegExp, Promise,
   document: { getElementById: (i) => ids[i], createElement: el, createTextNode: (t) => ({ t }), addEventListener() {}, hidden: false } };

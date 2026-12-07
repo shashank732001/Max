@@ -168,11 +168,11 @@ void RemoteSessions::expire() {
   finish(e, why);
 }
 
-bool RemoteSessions::touch(const std::string& device_id, const std::string& session) {
+bool RemoteSessions::touch(const std::string& device_id, const std::string& session, bool refresh) {
   expire();
   std::lock_guard lk(mu_);
   if (!s_ || s_->device_id != device_id || !constant_time_equal(session, s_->id)) return false;
-  s_->last = now();
+  if (refresh) s_->last = now();
   return true;
 }
 

@@ -89,8 +89,8 @@ class RemoteSessions {
   RemoteSessions(Opts, std::shared_ptr<ControlPin>, std::shared_ptr<RemoteDesktop>);
 
   RemoteStartResult start(const PhoneDevice&, const std::string& pin);
-  /// The session is live and belongs to this device: refreshes the idle timer.
-  bool touch(const std::string& device_id, const std::string& session);
+  /// The session is live and belongs to this device: refreshes the idle timer unless `refresh` is false (screen polling is not a touch).
+  bool touch(const std::string& device_id, const std::string& session, bool refresh = true);
   void end(const std::string& device_id, const std::string& session, const char* reason);
   /// The PC's owner pressed stop: end, and refuse starts until allow_again().
   void stop_on_pc();

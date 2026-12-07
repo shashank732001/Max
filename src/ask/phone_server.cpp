@@ -462,7 +462,7 @@ std::string handle_remote(Ctx& c, const Routed& rt, const HttpHead& head, std::s
   const std::string& session = sh->second;
   if (session.size() != 64 || !std::all_of(session.begin(), session.end(), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); }))
     return rerr(400, "session", "X-Max-Session must be 64 lowercase hex characters.");
-  if (!r->touch(dev.id, session)) return rerr(401, "session", "Start remote control again.");
+  if (!r->touch(dev.id, session, rt.kind != Kind::RemFrame)) return rerr(401, "session", "Start remote control again.");
   const uint32_t key = key_of(dev.id);
   auto too_fast = [] { return rerr(429, "rate", "Slow down."); };
   switch (rt.kind) {

@@ -527,8 +527,6 @@ input:focus-visible {
 .remote-pin-row .btn,
 .remote-type-row .btn { flex: none; }
 .remote-pin-row .field { letter-spacing: 0.2em; }
-#remote-msg:empty { display: none; }
-#remote-msg { color: var(--warn); }
 
 /* ---- Motion and contrast ---- */
 @media (prefers-reduced-motion: reduce) {

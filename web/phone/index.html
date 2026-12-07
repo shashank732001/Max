@@ -119,28 +119,32 @@
       </div>
     </section>
 
-    <section id="remote-sheet" class="upload-sheet remote-sheet" role="dialog" aria-labelledby="remote-title" hidden>
-      <div class="card glass upload remote-card">
+    <section id="remote-sheet" class="remote-sheet" role="dialog" aria-labelledby="remote-title" hidden>
+      <div id="remote-top">
         <h2 id="remote-title">Remote screen</h2>
-        <p class="muted small">Admin windows and the Windows lock screen can't be controlled from the phone.</p>
-        <div id="remote-pin-row" class="remote-pin-row">
-          <label for="remote-pin">Control PIN</label>
-          <input id="remote-pin" class="field" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
-          <button id="remote-go" class="btn primary" type="button">Start</button>
-        </div>
-        <p id="remote-msg" class="muted small" role="status"></p>
-        <div id="remote-stage" class="remote-stage">
-          <img id="remote-img" alt="PC screen" hidden>
-        </div>
-        <div id="remote-tools" class="remote-tools"></div>
+        <button id="remote-end" class="remote-end" type="button">Close</button>
+      </div>
+      <p id="remote-msg" class="remote-msg" role="status"></p>
+      <div id="remote-pin-row" class="remote-pin-row">
+        <label for="remote-pin">Control PIN</label>
+        <input id="remote-pin" class="field" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
+        <button id="remote-go" class="btn primary" type="button">Start</button>
+      </div>
+      <p id="remote-help" class="remote-note">Type the control PIN you set on the PC. You will see the whole PC screen and can use its mouse and keyboard. Admin windows and the Windows lock screen can't be controlled, and Ctrl+Alt+Del can't be sent from a phone.</p>
+      <div id="remote-stage" class="remote-stage" hidden>
+        <img id="remote-img" alt="PC screen" draggable="false">
+        <div id="remote-cursor" class="remote-cursor" hidden></div>
+      </div>
+      <div id="remote-tools" class="remote-tools" hidden></div>
+      <div id="remote-panel" class="remote-panel" hidden>
+        <div id="remote-keys" class="remote-keys"></div>
         <div class="remote-type-row">
           <input id="remote-type" class="field" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Text to type on the PC">
           <button id="remote-send" class="btn" type="button">Send text</button>
         </div>
-        <div id="remote-keys" class="remote-keys"></div>
         <div id="remote-clip" class="remote-clip"></div>
-        <button id="remote-end" class="btn" type="button">End</button>
       </div>
+      <input id="remote-kb" class="remote-kb" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Typing goes to the PC" tabindex="-1">
     </section>
 
     <div id="chat" class="chat" role="log" aria-live="polite"></div>

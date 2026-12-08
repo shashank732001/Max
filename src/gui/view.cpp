@@ -89,14 +89,14 @@ bool View::create() {
       f->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
     return f;
   };
-  fonts.body = make(f_text, 14.5f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.body = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_NORMAL);
   if (fonts.body) fonts.body->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 20.0f, 16.0f);  // uniform 20 DIP lines
-  fonts.small_text = make(f_small, 12.5f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.small_text = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
   fonts.hint = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.caption = make(f_small, 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.banner = make(f_text, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.title = make(f_display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-  fonts.button = make(f_text, 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
+  fonts.caption = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.banner = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM);
+  fonts.title = make(f_display, 20.0f, DWRITE_FONT_WEIGHT_MEDIUM);
+  fonts.button = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, false);
   if (icon_font) fonts.icons = make(f_icons, 18.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
   if (fonts.icons) {
     fonts.icons->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -124,9 +124,9 @@ bool View::create() {
   forget_btn = {56.0f, 404.0f, 308.0f, 56.0f};
   float w = 0, h = 0;
   panel_title = make_layout("Settings", fonts.title.Get(), 240.0f, w, h, false);
-  panel_cap_general = make_layout("GENERAL", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
-  panel_cap_diag = make_layout("DIAGNOSTICS", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
-  panel_cap_phone = make_layout("PHONE", fonts.caption.Get(), 240.0f, w, h, false, 0.8f);
+  panel_cap_general = make_layout("General", fonts.caption.Get(), 240.0f, w, h, false);
+  panel_cap_diag = make_layout("Diagnostics", fonts.caption.Get(), 240.0f, w, h, false);
+  panel_cap_phone = make_layout("Phone", fonts.caption.Get(), 240.0f, w, h, false);
   set_label();
   relayout();
   return true;
@@ -184,7 +184,7 @@ void View::set_banner_prompt(const std::string& prompt) {
 void View::layout_banner(const std::string& prompt) {
   constexpr float kInner = 316.0f;  // 352 - 2 * 18
   float cw = 0, ch = 0, pw = 0, ph = 0, hw = 0, hh = 0;
-  banner_caption = make_layout("MAX IS ASKING", fonts.caption.Get(), kInner, cw, ch, false, 0.8f);
+  banner_caption = make_layout("Max is asking", fonts.caption.Get(), kInner, cw, ch, false);
   banner_prompt = make_layout(prompt, fonts.banner.Get(), kInner, pw, ph, false);
   banner_hint = make_layout("Answer out loud, there is no button for this.", fonts.hint.Get(), kInner, hw, hh, false);
   const float top = kCardTop;

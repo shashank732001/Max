@@ -1,61 +1,65 @@
-# Max UI redesign: premium glass (Acrylic + Direct2D), plan
+# Max UI redesign: restrained native Windows 11 (Mica/Acrylic + Direct2D), plan
 
 Scope: `src/gui` only. Keep the system caption (coloured through DWM); no frameless window. Two work packages (WP-A, WP-B) edit **disjoint files** and meet at one interface (section 2).
 
-## 0. Design sources used (ui-ux-pro-max v2.15.0, `scripts/search.py`)
+> **Revision 2 (current design).** The first "premium glass" pass (indigo to violet gradient accent, drifting glow blobs, sheen, lit edges, glossy orb) read as AI-generated and was replaced following the unslop audit. Sections 0, 1.1-1.3 describe the current tokens. Where sections 3.1-3.6 still mention glow, sheen, gradients, the lit edge, two ambient blobs or the sphere orb, they are **superseded** by section 1.5.
 
-| Query (domain) | Used for |
+## 0. Design sources
+
+Direction. Product: a voice assistant that lives in a small utility window for one Windows user. Character: calm, exact, native. World: Windows 11 system UI (Mica, Fluent neutrals). Moment: the state disc, the one place with colour. Signature: the state disc plus its one-word label.
+
+| Source | Rule used |
 |---|---|
-| `glassmorphism dark liquid glass` (style) -> `liquid-glass` | Glass only on controls and panels, content on its own layer, colour used sparingly, **must honour reduced transparency and reduced motion**, verify 4.5:1 text contrast, solid fallback |
-| `AI voice assistant desktop` (--design-system) | Returned Minimalism/Swiss + Inter ("dark, cinematic, premium, AI dashboards") + "recording red + waveform blue" note. I kept the type direction (clean grotesque) and the red/blue semantics, but overrode the style: the owner asked for glass |
-| `glass dark` / color | "Podcast Platform: dark audio + warm accent" (deep navy base #0F0F23, warm amber accent, destructive #EF4444) and "Spatial OS: glass white + blue": the basis for indigo/violet accent + amber confirm + red danger |
-| `modern clean assistant` / typography | DM Sans, "Premium Sans"; Inter. Not bundled: Segoe UI Variable (Win11 native, same grotesque family, free in DirectWrite, no asset) is used. Hierarchy and weights follow the pairing notes |
-| `reduced motion easing duration` (ux) | Reduced Motion (High): honour the OS setting. Duration Timing: duration scales with distance and complexity; one duration for everything is an anti-pattern. Exit faster than enter (quick-reference 7) |
-| quick-reference priorities 1, 2, 6, 7 | Contrast 4.5:1, visible focus, 44 px targets (buttons here are 46-48), semantic tokens not raw hex, no instant 0 ms state changes |
+| unslop `signs.md` audit | Remove: violet-to-blue gradients (accent button, user bubble, toggle), colored glows and blurred blobs (window background, orb halo, button underglow), sheen and lit-edge "glass" highlight, glossy sphere orb (specular, violet shift), uppercase tracked labels, pulsing non-live dot, pill-everything, 600-weight text |
+| unslop `tokens.md` | Tinted-neutral ramp (graphite), three text roles, one accent, hairlines at about 9 % opacity, no shadow in dark and one small neutral shadow in light, radii 8 (controls) / 12 (cards, panels, bubbles), 4 px grid, sentence case, weights 400 and 500 |
+| ui-ux-pro-max `--design-system "voice assistant desktop utility windows"` | Minimalism / Swiss style, "recording red + waveform blue" semantics, checklist: 4.5:1 text contrast, no emoji icons, visible focus, reduced motion |
+| ui-ux-pro-max `ux` queries (contrast, reduced motion) | Contrast 4.5:1 minimum, honour reduced motion, animate one or two key elements only |
+| Windows 11 (Fluent) | Segoe UI Variable, neutral `#202020` / `#F3F3F3`, accent `#0067C0` / `#60CDFF`, caution amber, critical red, rounded 8 px controls |
 
-Contrast ratios below were computed (WCAG relative luminance) against a **worst-case backdrop**: pure white behind dark glass, pure black behind light glass, with no help from DWM's own tint.
+Contrast ratios are computed (WCAG relative luminance) against a **worst-case backdrop**: pure white behind the dark scrim, pure black behind the light scrim, with no help from DWM's own tint. `tests/gui/test_palette.cpp` enforces them.
 
 ## 1. Design tokens
 
-### 1.1 Colour (dark / light). All alpha values are straight (non-premultiplied) RGBA over the layer below.
+### 1.1 Colour (dark / light). Straight (non-premultiplied) RGBA over the layer below.
 
-| Token | Dark | Light | Notes |
+| Token | Dark | Light | Contrast / notes |
 |---|---|---|---|
-| `scrim` (window tint over the backdrop) | #0B0D17 @ 0.62 Acrylic, 0.74 Mica, 1.0 solid | #EEF0F7 @ 0.60 / 0.72 / 1.0 | replaces the 0.90 scrim that hid the backdrop |
-| `glow_a` / `glow_b` (ambient blobs) | #5B6CFF @ 0.30 / #8B5CF6 @ 0.22 | #AFC0FF @ 0.55 / #FFC4E4 @ 0.40 | slow drift, see 4.1 |
-| `card` glass fill | #121422 @ 0.45 | #FFFFFF @ 0.62 | darkening glass in dark mode keeps text legible |
-| `edge_top` / `edge_bot` (hairline gradient) | white @ 0.28 / 0.06 | white @ 0.95 / 0.55 (+ 1 px #0000 0.06 outer) | the specular "lit edge" |
-| `sheen` (top highlight gradient, 0 -> 40 % height) | white @ 0.10 -> 0 | white @ 0.55 -> 0 | |
-| `bubble` (Max) fill / edge | #1A1D2E @ 0.78 / edge_top | #FFFFFF @ 0.80 / edge_top | |
-| `user` bubble gradient (left -> right) | #4F5FE8 -> #7B4FE0 | #3F52E0 -> #6A3FD0 | white text: 5.08 / 5.20 dark, 6.01 / 6.49 light |
-| `accent` (text, ring, link) | #A9B4FF | #3342C2 | 5.00 on card dark worst case, 5.29 light |
-| `accent_a/b` (button gradient) | #4F5FE8 / #7B4FE0 | #3F52E0 / #6A3FD0 | hover +8 % lightness, press -8 % |
-| `fg` | #F2F4FA | #171923 | 8.96 on card (worst), 11.91 light |
-| `muted` (only on plates, never free on the scrim) | #B4BACD | #444B61 | 5.09 on card worst, 5.89 light |
-| `amber` (text/icon) / `amber_fill` | #FFC75A / #2B2210 @ 0.86 | #7A4B00 / #FFF3D1 @ 0.94 | banner: 8.9 amber on fill, 11.5 body text (#FFE9B8); light 6.35 / 9.99 (#4A3500) |
-| `danger` (text) / `danger_fill` (orb) | #FF7A88 / #F55C68 | #A3182A / #E03C48 | dark 5.22 on bubble |
-| `track_off` | white @ 0.34 + 1 px white @ 0.50 | #0000 @ 0.22 + 1 px #0000 @ 0.45 | verify >= 3:1 on the screenshot |
-| `shadow` | black @ 0.10 / 0.06 / 0.03 (3 layers) | #1A2040 @ 0.10 / 0.06 / 0.03 | see 3.1 |
-| `focus` ring | #A9B4FF, 2 px, 2 px offset | #3342C2 | |
-| High contrast | from `GetSysColor`: bg WINDOW, fg/muted WINDOWTEXT, accent HOTLIGHT, button face BTNFACE, on_accent HIGHLIGHTTEXT | same | 2 px WINDOWTEXT edges, no gradients, no blur, no shadow, no glow |
+| `scrim` over the backdrop | #202020 @ 0.70 Acrylic, 0.74 Mica, 1.0 opaque | #F3F3F3 @ 0.60 / 0.72 / 1.0 | system backdrop stays visible |
+| `card` surface | #2B2B2B @ 0.86 | #FFFFFF @ 0.88 | |
+| `bubble` (Max) | #383838 @ 0.94 | #F3F3F3 @ 0.96 | one step from the card |
+| `pop` (settings panel) | #2C2C2C | #FBFBFB | opaque |
+| `fg` primary text | #F5F5F5 | #1A1A1A | 11.8 / 16.0 on card |
+| `muted` secondary text | #B0B0B0 | #5A5A5A | 5.9 / 6.3 on card |
+| `accent` (text, focus, active glyph) | #60CDFF | #005FB8 | 7.2 / 5.8 on card |
+| `accent_deep` (fill: Start, user bubble, toggle) | #0067C0 | #0067C0 | white text 5.7 |
+| `user` bubble | solid `accent_deep` | solid `accent_deep` | no gradient |
+| `btn` / hover / press | white @ 0.06 / 0.10 / 0.04 | black @ 0.04 / 0.07 / 0.03 | |
+| `edge_*`, `divider`, `*_edge` | white @ 0.09 | black @ 0.09 / 0.08 | one hairline |
+| `amber` text / `amber_fill` / `banner_fg` | #FCE100 / #433519 @ 0.94 / #FFF4CE | #7A4B00 / #FFF4CE @ 0.96 / #4A3500 | 9.1 / 6.7 on fill |
+| `danger` text / `danger_fill` | #FF99A4 / #EB5A5A | #A3182A / #C42B1C | 6.4 / 7.1 on card |
+| `track_off` | white @ 0.40 | black @ 0.56 | with a 1 px outline |
+| `shadow` | none | black @ 0.06 | |
+| `glow_a`, `glow_b`, `sheen`, `orb_rim`, `user_edge` | alpha 0 | alpha 0 | legacy fields, kept for the interface |
+| State discs `tone` | accent #0080E0, amber #C47E00, grey #808080, red #E04040 | #0067C0, #9D5D00, #6E6E6E, #C42B1C | white glyphs >= 3:1, disc vs card >= 3:1 |
+| High contrast | from `GetSysColor`, unchanged | same | 2 px WINDOWTEXT edges, no shadow |
 
-Opaque ("glass off") palette = every translucent fill composited over the opaque `bg` (`flatten()`); scrim alpha 1.0.
+State colours carry meaning: blue = Max is active (listening, thinking, speaking, idle); amber = waiting for the user's confirmation; grey = locked, stopped, starting; red = error and Stop. The animation, not the hue, tells listening, thinking and speaking apart.
+
+Opaque palette = every translucent fill composited over the opaque `bg` (`flatten()`); scrim alpha 1.0.
 
 ### 1.2 Radii and spacing
-Radii: 8 (rows, small), 12 (toggle track uses h/2), 18 (bubbles; tail corner 6), 24 (cards, panels, pills use h/2), full (circle buttons).
-Spacing (DIP): 4, 8, 12, 16, 20, 24. Card inner pad 12 (kept), bubble pad 14 x 10 (kept), gaps 10/8 (kept: layout code unchanged).
+Radii: 8 (buttons, icon plates, overlay pill), 12 (cards, panels, banner, bubbles; tail corner 4), toggle track h/2, circle for the state disc.
+Spacing (DIP, 4 px grid): 4, 8, 12, 16, 20, 24. Card inner pad 12, bubble pad 14 x 10, layout code unchanged.
 
-### 1.3 Typography (DirectWrite, Segoe UI Variable, fall back to Segoe UI)
+### 1.3 Typography (DirectWrite, Segoe UI Variable, fall back to Segoe UI; weights 400 and 500 only)
 | Role | Family | Size / weight | Use |
 |---|---|---|---|
-| title | Segoe UI Variable **Display** | 20 / 600 | state label, "Settings" |
-| body | Variable **Text** | 14.5 / 400, uniform line 20 | bubbles |
-| button | Text | 15 / 600 | |
-| banner | Text | 15 / 600 | |
-| small | Variable **Small** | 12.5 / 400 | system lines, row sublabels |
-| hint | Small | 12 / 400 | |
-| caption | Small | 11 / 600, +0.8 DIP tracking (`IDWriteTextLayout1::SetCharacterSpacing`), UPPERCASE | "MAX IS ASKING", "GENERAL" |
-Icons: **Segoe Fluent Icons** glyphs (Settings E713, Power E7E8, Close E711, Chevron E76C, Play E768, Stop E71A) from the same DWrite collection, fallback "Segoe MDL2 Assets", then the existing hand-drawn gear/power.
+| title | Variable **Display** | 20 / 500 | state label, "Settings" |
+| body | Variable **Text** | 14 / 400, uniform line 20 | bubbles |
+| button, banner | Text | 14 / 500 | |
+| small | Variable **Small** | 12 / 400 | system lines, row sublabels |
+| hint, caption | Small | 12 / 400, sentence case, no tracking | "Max is asking", "General", "Diagnostics", "Phone" |
+Icons: **Segoe Fluent Icons** glyphs (Settings E713, Power E7E8, Close E711, Chevron E76C, Play E768, Stop E71A), fallback "Segoe MDL2 Assets", then the hand-drawn shapes. Icon colour is a text role (`fg`, or `accent` when active).
 
 ### 1.4 Motion tokens
 | Token | Value |
@@ -70,6 +74,14 @@ Icons: **Segoe Fluent Icons** glyphs (Settings E713, Power E7E8, Close E711, Che
 | banner entrance | 240 ms: alpha + rise 8 DIP |
 | orb state cross-fade | weights `k = 1 - exp(-dt * 9)` (~250 ms), tone same |
 
+### 1.5 Painting rules (supersede 3.1 to 3.6)
+- Surface (`draw_glass`): optional small neutral shadow (light only), flat fill, 1 px hairline. No sheen, no gradient edge.
+- Background: the scrim only. No ambient blobs, no drift.
+- State disc: one flat fill in the `tone` colour. Listening: two ripple rings; thinking: a rotating white arc; speaking: bars; confirming: ring plus dots. Reduced motion keeps the static forms. No halo, specular, rim or second hue.
+- Buttons and toggle: solid `accent_deep`, hover/press as a 8 % white/black overlay; no underglow.
+- The confirm banner's amber dot is static.
+- Overlay pill (`OrbOverlay`): flat opaque-ish fill, hairline, radius 8, no shadow layers.
+
 ## 2. Interface between the packages (frozen)
 
 Owner: **WP-A** (`src/gui/palette.hpp`, new, header-only, no Windows headers; included by `view.hpp`). WP-B only consumes it.
@@ -80,7 +92,7 @@ struct RenderPrefs {
   bool reduced_motion = false;  // OS "Animation effects" off
   bool high_contrast  = false;  // OS high-contrast theme on
   bool glass          = true;   // false: transparency off or no system backdrop -> opaque surfaces
-  bool acrylic        = false;  // true: Acrylic behind (live blur, scrim 0.62); false with glass: Mica (scrim 0.74)
+  bool acrylic        = false;  // true: Acrylic behind (live blur, scrim 0.70); false with glass: Mica (scrim 0.74)
 };
 ```
 WP-A also provides, in `view.hpp` (all existing names and meanings are kept; additions only):
@@ -137,7 +149,7 @@ Reduced motion: 120 ms cross-fade instead of the slide.
 Amber glass (Kind Card tinted with `amber_fill`), radius 24, 1 px amber @0.45 hairline, a 3 DIP left accent is **not** used (avoid side-stripe clichés); a pulsing amber dot (1.6 s, static when reduced) before the caption, prompt 15/600 in `banner_fg`, hint "Answer out loud, there is no button for this." in 12 amber. Entrance per 1.4 (the card below still snaps to its new top: layout is not animated, a known limit). Text and boxes unchanged in `layout_banner` except fonts.
 
 ### 3.6 Background (`Renderer::paint`)
-`Clear(transparent)`, fill scrim (alpha by prefs: Acrylic 0.62, Mica 0.74, solid 1.0), two ambient blobs through the cached glow mask, drift +/-14 DIP over 24 s sine (off when reduced, static position), then orb, label, banner, card, bar, panel. DwmExtendFrame stays, so the caption shows the same backdrop.
+`Clear(transparent)`, fill scrim (alpha by prefs: Acrylic 0.70, Mica 0.74, solid 1.0), then orb, label, banner, card, bar, panel. DwmExtendFrame stays, so the caption shows the same backdrop.
 
 ### 3.7 Passphrase dialog (keep the Win32 classic window and the "Show while typing" checkbox)
 Opaque (a dialog needs a stable, readable surface), themed with DWM and owner-draw. Local colours (do not depend on WP-A): dark sheet #1B1E2E, field #12141F, border #2C3047, text #F2F4FA, muted #B4BACD, accent #4F5FE8 / press #3F4CC8, focus #A9B4FF; light sheet #F6F7FB, field #FFFFFF, border #CDD2E3, text #171923, accent #3F52E0.

@@ -212,17 +212,17 @@ ComPtr<ID2D1RadialGradientBrush> Renderer::radial(Rgba centre, Rgba edge) {
 // Gradient brushes depend on the palette; they are rebuilt only when dark / light / glass / contrast changes.
 void Renderer::ensure_cache(const View& v) {
   const int key = (v.dark ? 1 : 0) | (v.prefs.glass ? 2 : 0) | (v.prefs.high_contrast ? 4 : 0) | (v.prefs.acrylic ? 8 : 0);
-  if (key == cache_key_ && sheen_) return;
+  if (key == cache_key_) return;
   cache_key_ = key;
-  const Palette& p = v.pal;
-  sheen_ = linear(p.sheen, with_alpha(p.sheen, 0.0f));
-  edge_ = linear(p.edge_top, p.edge_bot);
-  accent_grad_ = linear(p.accent_deep, p.accent_b);
-  user_grad_ = linear(p.user, p.user_b);
-  rim_ = linear(p.orb_rim, with_alpha(p.orb_rim, 0.0f));
-  spec_ = radial(Rgba{1, 1, 1, 0.55f}, Rgba{1, 1, 1, 0.0f});
-  bounce_ = radial(Rgba{1, 1, 1, 0.12f}, Rgba{1, 1, 1, 0.0f});
-  violet_ = radial(Rgba{123.0f / 255, 79.0f / 255, 224.0f / 255, 0.35f}, Rgba{123.0f / 255, 79.0f / 255, 224.0f / 255, 0.0f});
+  // The restrained design (docs/UI_REDESIGN_PLAN.md) draws only flat fills and hairlines: no gradient brushes are cached.
+  sheen_.Reset();
+  edge_.Reset();
+  accent_grad_.Reset();
+  user_grad_.Reset();
+  rim_.Reset();
+  spec_.Reset();
+  bounce_.Reset();
+  violet_.Reset();
 }
 
 // ---------------------------------------------------------------------------------------------- animation
@@ -253,7 +253,6 @@ void Renderer::step_animation(const View& v, double t, double dt) {
   toggle_t_ += std::clamp(want_toggle - toggle_t_, -d / 0.18f, d / 0.18f);
   panel_p_ = clamp01(panel_p_ + (v.popover ? d / (reduced_ ? 0.12f : 0.32f) : -d / (reduced_ ? 0.12f : 0.22f)));
   banner_p_ = v.has_banner ? clamp01(banner_p_ + d / (reduced_ ? 0.12f : 0.24f)) : 0.0f;
-  if (!reduced_) drift_t_ += std::min(dt, 0.05);  // slow ambient drift; no jump after an idle gap
 
   // speaking bars: attack 80 ms, release 220 ms
   for (int i = 0; i < 9; ++i) {
@@ -396,7 +395,7 @@ ComPtr<ID2D1PathGeometry> Renderer::bubble_path(float w, float h, bool tail_righ
   if (auto it = bubble_paths_.find(key); it != bubble_paths_.end()) return it->second;
   if (bubble_paths_.size() > 256) bubble_paths_.clear();
   const float fw = static_cast<float>(qw), fh = static_cast<float>(qh);
-  const float big = std::min(18.0f, std::min(fw, fh) / 2), tail = std::min(6.0f, big);
+  const float big = std::min(12.0f, std::min(fw, fh) / 2), tail = std::min(4.0f, big);
   const float tl = big, tr = big, br = tail_right ? tail : big, bl = tail_right ? big : tail;
   ComPtr<ID2D1PathGeometry> g;
   if (FAILED(d2d_->CreatePathGeometry(&g))) return nullptr;
@@ -447,7 +446,7 @@ void Renderer::draw_glyph(View& v, wchar_t glyph, const Box& b, Rgba c) {
 
 // ---------------------------------------------------------------------------------------------- glass
 
-// Glass recipe: soft shadow (three expanding fills), tinted fill, top sheen, lit-edge hairline.  High contrast: flat, 2 px edge.
+// Surface recipe: a small neutral shadow (light theme only), a flat fill over the backdrop, a hairline edge.  High contrast: flat, 2 px edge.
 void Renderer::draw_glass(View& v, const Box& b, float radius, Kind kind, const GlassOpts& o) {
   const Palette& p = v.pal;
   const bool hc = v.prefs.high_contrast;
@@ -459,7 +458,7 @@ void Renderer::draw_glass(View& v, const Box& b, float radius, Kind kind, const 
     stroke_rr(b, radius, p.fg, 2.0f);
     return;
   }
-  if (glass) {
+  if (glass && p.shadow.a > 0.001f) {  // light theme only: one small neutral shadow; dark depth comes from surface steps
     const bool big = kind == Kind::Card || kind == Kind::Panel;
     const float grow[3] = {12.0f, 6.0f, 2.0f}, level[3] = {0.3f, 0.6f, 1.0f};
     const float s = big ? 1.0f : 0.5f;
@@ -473,20 +472,7 @@ void Renderer::draw_glass(View& v, const Box& b, float radius, Kind kind, const 
     }
   }
   fill_rr(b, radius, fill);
-  if (glass && sheen_) {
-    sheen_->SetStartPoint(D2D1::Point2F(b.x, b.y));
-    sheen_->SetEndPoint(D2D1::Point2F(b.x, b.y + b.h * 0.4f));
-    fill_rr_b(b, radius, sheen_.Get());
-  }
-  if (o.edge) {
-    stroke_rr(b, radius, *o.edge, 1.0f);
-  } else if (edge_) {
-    edge_->SetStartPoint(D2D1::Point2F(b.x, b.y));
-    edge_->SetEndPoint(D2D1::Point2F(b.x, b.y + b.h));
-    stroke_rr_b(b, radius, edge_.Get(), 1.0f);
-  } else {
-    stroke_rr(b, radius, p.edge_top, 1.0f);
-  }
+  stroke_rr(b, radius, o.edge ? *o.edge : p.edge_top, 1.0f);
 }
 
 // ---------------------------------------------------------------------------------------------- orb
@@ -496,7 +482,6 @@ void Renderer::draw_orb(View& v, double t, double dt) {
   const Palette& p = v.pal;
   const bool hc = v.prefs.high_contrast, rm = reduced_;
   const float w_sleep = weight_[0], w_listen = weight_[1], w_think = weight_[2], w_speak = weight_[3], w_confirm = weight_[4];
-  const float w_idle = weight_[5] + weight_[6];  // locked / error / stopped: static
   const float breath = rm ? 0.5f : osc(t, 4.0);
   const float pulse = rm ? 0.5f : osc(t, 1.4);
   const float talk = rm ? 0.5f : osc(t, 0.9);
@@ -532,11 +517,6 @@ void Renderer::draw_orb(View& v, double t, double dt) {
     return;
   }
 
-  // layered glow, strength per state
-  const float level = w_sleep * (0.22f + 0.08f * breath) + w_listen * 0.40f + w_think * 0.30f + w_speak * 0.32f + w_confirm * 0.36f + w_idle * 0.10f;
-  glow(kOrbX, kOrbY, r * 2.5f, with_alpha(tone, level * 0.85f));
-  glow(kOrbX, kOrbY, r * 1.6f, with_alpha(tone, level * 0.7f));
-
   if (w_listen > 0.01f) {
     if (rm) {
       stroke_circle(kOrbX, kOrbY, r + 14.0f, with_alpha(tone, 0.35f * w_listen), 1.5f);
@@ -564,49 +544,8 @@ void Renderer::draw_orb(View& v, double t, double dt) {
     }
   }
 
-  // the sphere: radial gradient lit from the upper left, a violet second hue on the lower right
-  const Rgba hi = mix(tone, Rgba{1, 1, 1, 1}, 0.45f);
-  const Rgba lo = mix(tone, Rgba{0, 0, 0, 1}, 0.30f);
-  const D2D1_GRADIENT_STOP stops[3] = {{0.0f, col(hi, alpha_)}, {0.6f, col(tone, alpha_)}, {1.0f, col(lo, alpha_)}};
-  const D2D1_ELLIPSE disc = D2D1::Ellipse(D2D1::Point2F(kOrbX, kOrbY), r, r);
-  ComPtr<ID2D1GradientStopCollection> coll;
-  if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll))) {
-    ComPtr<ID2D1RadialGradientBrush> sphere;
-    const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES sprops = D2D1::RadialGradientBrushProperties(
-        D2D1::Point2F(kOrbX - r * 0.25f, kOrbY - r * 0.3f), D2D1::Point2F(0, 0), r * 1.3f, r * 1.3f);
-    const D2D1_BRUSH_PROPERTIES* no_props = nullptr;
-    if (SUCCEEDED(dc_->CreateRadialGradientBrush(&sprops, no_props, coll.Get(), sphere.GetAddressOf()))) dc_->FillEllipse(disc, sphere.Get());
-  }
-  if (violet_) {
-    violet_->SetCenter(D2D1::Point2F(kOrbX + r * 0.55f, kOrbY + r * 0.55f));
-    violet_->SetRadiusX(r * 1.05f);
-    violet_->SetRadiusY(r * 1.05f);
-    violet_->SetOpacity(alpha_);
-    dc_->FillEllipse(disc, violet_.Get());
-  }
-  if (bounce_) {
-    bounce_->SetCenter(D2D1::Point2F(kOrbX, kOrbY + r * 0.7f));
-    bounce_->SetRadiusX(r * 0.7f);
-    bounce_->SetRadiusY(r * 0.5f);
-    bounce_->SetOpacity(alpha_);
-    dc_->FillEllipse(disc, bounce_.Get());
-  }
-  if (spec_) {
-    const float ang = static_cast<float>(kTau * t / 3.2);
-    const float ox = rm ? 0.0f : 0.18f * r * std::cos(ang) * w_think, oy = rm ? 0.0f : 0.18f * r * std::sin(ang) * w_think;
-    const D2D1_POINT_2F c = D2D1::Point2F(kOrbX - 0.30f * r + ox, kOrbY - 0.38f * r + oy);
-    spec_->SetCenter(c);
-    spec_->SetRadiusX(r * 0.34f);
-    spec_->SetRadiusY(r * 0.34f);
-    spec_->SetOpacity(alpha_);
-    dc_->FillEllipse(D2D1::Ellipse(c, r * 0.34f, r * 0.34f), spec_.Get());
-  }
-  if (rim_) {
-    rim_->SetStartPoint(D2D1::Point2F(kOrbX, kOrbY - r));
-    rim_->SetEndPoint(D2D1::Point2F(kOrbX, kOrbY + r));
-    rim_->SetOpacity(alpha_);
-    dc_->DrawEllipse(disc, rim_.Get(), 1.2f, round_.Get());
-  }
+  // the state disc: one flat fill in the state colour, nothing else on it
+  fill_circle(kOrbX, kOrbY, r, tone);
 
   if (w_confirm > 0.01f) {
     const float ring = rm ? 0.7f : 0.45f + 0.55f * (0.5f - 0.5f * std::cos(static_cast<float>(kTau * t / 1.8)));
@@ -618,7 +557,7 @@ void Renderer::draw_orb(View& v, double t, double dt) {
       dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(kOrbX, kOrbY), r + 17.0f, r + 17.0f), brush_.Get(), 1.5f, dashed_.Get());
       dc_->SetTransform(keep);
     }
-    for (int i = 0; i < 9; ++i) fill_circle(kOrbX + static_cast<float>(i - 4) * 7.0f, kOrbY, 1.8f, Rgba{1, 1, 1, 0.55f * w_confirm});
+    for (int i = 0; i < 9; ++i) fill_circle(kOrbX + static_cast<float>(i - 4) * 7.0f, kOrbY, 1.8f, Rgba{1, 1, 1, 0.85f * w_confirm});
   }
 
   if (w_speak > 0.01f) {
@@ -665,32 +604,11 @@ void Renderer::draw_bubble(View& v, const Item& it, float y, double t) {
   }
   const Box bb{it.box.x, y, it.box.w, it.box.h};
   if (ComPtr<ID2D1PathGeometry> g = bubble_path(bb.w - 1.0f, bb.h - 1.0f, user)) {
-    const float qh = std::max(8.0f, std::floor(bb.h - 1.0f + 0.5f));
     dc_->SetTransform(D2D1::Matrix3x2F::Translation(bb.x + 0.5f, bb.y + 0.5f));
-    if (user && !hc && user_grad_) {
-      user_grad_->SetStartPoint(D2D1::Point2F(0, 0));
-      user_grad_->SetEndPoint(D2D1::Point2F(bb.w, 0));
-      user_grad_->SetOpacity(alpha_);
-      dc_->FillGeometry(g.Get(), user_grad_.Get());
-    } else {
-      set_color(fill);
-      dc_->FillGeometry(g.Get(), brush_.Get());
-    }
-    if (user && v.prefs.glass && !hc && sheen_) {
-      sheen_->SetStartPoint(D2D1::Point2F(0, 0));
-      sheen_->SetEndPoint(D2D1::Point2F(0, qh * 0.5f));
-      sheen_->SetOpacity(alpha_);
-      dc_->FillGeometry(g.Get(), sheen_.Get());
-    }
-    if (!user && !confirm && !hc && edge_) {
-      edge_->SetStartPoint(D2D1::Point2F(0, 0));
-      edge_->SetEndPoint(D2D1::Point2F(0, qh));
-      edge_->SetOpacity(alpha_);
-      dc_->DrawGeometry(g.Get(), edge_.Get(), 1.0f, round_.Get());
-    } else {
-      set_color(hc ? p.fg : edge);
-      dc_->DrawGeometry(g.Get(), brush_.Get(), hc ? 2.0f : 1.0f, round_.Get());
-    }
+    set_color(fill);  // solid fills only (no gradient, no sheen)
+    dc_->FillGeometry(g.Get(), brush_.Get());
+    set_color(hc ? p.fg : edge);
+    dc_->DrawGeometry(g.Get(), brush_.Get(), hc ? 2.0f : 1.0f, round_.Get());
     dc_->SetTransform(D2D1::Matrix3x2F::Identity());
   }
   if (it.layout) {
@@ -713,9 +631,9 @@ void Renderer::draw_banner(View& v, double t) {
   GlassOpts o;
   o.fill = &p.amber_fill;
   o.edge = &edge;
-  draw_glass(v, b, 24.0f, Kind::Card, o);
-  const float pulse = reduced_ ? 1.0f : 0.55f + 0.45f * osc(t, 1.6);
-  fill_circle(b.x + 26.0f, v.banner_caption_box.y + v.banner_caption_box.h / 2, 3.5f, with_alpha(p.amber, pulse));
+  draw_glass(v, b, 12.0f, Kind::Card, o);
+  (void)t;  // the amber dot is static: it marks a waiting prompt, not a live signal
+  fill_circle(b.x + 26.0f, v.banner_caption_box.y + v.banner_caption_box.h / 2, 3.5f, p.amber);
   if (v.banner_caption) {
     set_color(p.amber);
     dc_->DrawTextLayout(D2D1::Point2F(v.banner_caption_box.x + 16.0f, v.banner_caption_box.y), v.banner_caption.Get(), brush_.Get());
@@ -735,7 +653,7 @@ void Renderer::draw_banner(View& v, double t) {
 void Renderer::draw_card(View& v, double t) {
   const Palette& p = v.pal;
   const Box& c = v.card;
-  draw_glass(v, c, 24.0f, Kind::Card);
+  draw_glass(v, c, 12.0f, Kind::Card);
 
   // items first painted now (not the ones scrolled into view later) get an entrance
   for (std::size_t i = 0; i < v.items.size(); ++i) {
@@ -819,7 +737,6 @@ void Renderer::draw_bar(View& v, double t) {
   (void)t;
   const Palette& p = v.pal;
   const bool hc = v.prefs.high_contrast;
-  const bool glass = v.prefs.glass && !hc;
   line(0.0f, kBarDivider, View::kWidth, kBarDivider, p.divider, hc ? 2.0f : 1.0f);
 
   // ---- Start / Stop pill
@@ -834,31 +751,12 @@ void Renderer::draw_bar(View& v, double t) {
   if (primary) {
     ink = p.on_accent;
     if (hc) {
-      fill_rr(pill, pill.h / 2, p.accent_deep);
-      stroke_rr(pill, pill.h / 2, p.fg, 2.0f);
+      fill_rr(pill, 8.0f, p.accent_deep);
+      stroke_rr(pill, 8.0f, p.fg, 2.0f);
     } else {
-      if (glass) {  // the accent glow under the pill: two soft layers
-        Box g2 = inflate(pill, 4.0f);
-        g2.y += 6.0f;
-        fill_rr(g2, g2.h / 2, with_alpha(p.accent_deep, 0.14f));
-        Box g1 = inflate(pill, 1.0f);
-        g1.y += 3.0f;
-        fill_rr(g1, g1.h / 2, with_alpha(p.accent_deep, 0.30f));
-      }
-      if (accent_grad_) {
-        accent_grad_->SetStartPoint(D2D1::Point2F(pill.x, pill.y));
-        accent_grad_->SetEndPoint(D2D1::Point2F(pill.x + pill.w, pill.y));
-        fill_rr_b(pill, pill.h / 2, accent_grad_.Get());
-      } else {
-        fill_rr(pill, pill.h / 2, p.accent_deep);
-      }
-      if (glass && sheen_) {
-        sheen_->SetStartPoint(D2D1::Point2F(pill.x, pill.y));
-        sheen_->SetEndPoint(D2D1::Point2F(pill.x, pill.y + pill.h * 0.5f));
-        fill_rr_b(pill, pill.h / 2, sheen_.Get());
-      }
-      if (hv > 0.003f) fill_rr(pill, pill.h / 2, Rgba{1, 1, 1, 0.08f * hv});
-      if (pr > 0.003f) fill_rr(pill, pill.h / 2, Rgba{0, 0, 0, 0.08f * pr});
+      fill_rr(pill, 8.0f, p.accent_deep);
+      if (hv > 0.003f) fill_rr(pill, 8.0f, Rgba{1, 1, 1, 0.08f * hv});
+      if (pr > 0.003f) fill_rr(pill, 8.0f, Rgba{0, 0, 0, 0.08f * pr});
     }
   } else {
     Rgba fill = mix(mix(p.btn, p.btn_hover, hv), p.btn_press, pr);
@@ -868,7 +766,7 @@ void Renderer::draw_bar(View& v, double t) {
     }
     GlassOpts o;
     o.fill = &fill;
-    draw_glass(v, pill, pill.h / 2, Kind::Pill, o);
+    draw_glass(v, pill, 8.0f, Kind::Pill, o);
   }
   const char* label = v.stopping ? "Stopping…" : (v.running ? "Stop" : "Start");
   ComPtr<IDWriteTextLayout> lay = text(v, label, v.fonts.button.Get(), pill.w, pill.h, true);
@@ -900,8 +798,8 @@ void Renderer::draw_bar(View& v, double t) {
     Rgba fill = mix(mix(p.btn, p.btn_hover, hover), p.btn_press, press);
     GlassOpts o;
     o.fill = &fill;
-    draw_glass(v, b, b.w / 2, Kind::Plate, o);
-    if (active && !hc) fill_circle(bx, by, b.w / 2 - 1.0f, with_alpha(p.accent, 0.22f));
+    draw_glass(v, b, 8.0f, Kind::Plate, o);
+    if (active && !hc) fill_rr(Box{b.x + 1.0f, b.y + 1.0f, b.w - 2.0f, b.h - 2.0f}, 7.0f, with_alpha(p.accent, 0.20f));
     const Rgba glyph_ink = active && !hc ? p.accent : p.fg;
     if (v.icon_font) {
       draw_glyph(v, glyph, b, glyph_ink);
@@ -939,13 +837,7 @@ void Renderer::draw_toggle(View& v) {
     fill_rr(tg, r, v.autostart ? p.accent_deep : p.bg);
     stroke_rr(tg, r, p.fg, 2.0f);
   } else if (v.autostart || e > 0.5f) {
-    if (accent_grad_) {
-      accent_grad_->SetStartPoint(D2D1::Point2F(tg.x, tg.y));
-      accent_grad_->SetEndPoint(D2D1::Point2F(tg.x + tg.w, tg.y));
-      fill_rr_b(tg, r, accent_grad_.Get());
-    } else {
-      fill_rr(tg, r, p.accent_deep);
-    }
+    fill_rr(tg, r, p.accent_deep);
   } else {
     fill_rr(tg, r, p.track_off);
     stroke_rr(tg, r, with_alpha(p.fg, 0.5f), 1.0f);
@@ -967,7 +859,7 @@ void Renderer::draw_panel(View& v) {
   fill_rr(Box{0.0f, 0.0f, View::kWidth, View::kPanelBottom}, 0.0f, Rgba{0, 0, 0, (hc ? 0.5f : 0.35f) * e});
   if (reduced_) alpha_ = saved_alpha * e;
   dc_->SetTransform(D2D1::Matrix3x2F::Translation(dx, 0.0f));
-  draw_glass(v, v.popover_box, 24.0f, Kind::Panel);
+  draw_glass(v, v.popover_box, 12.0f, Kind::Panel);
 
   // header
   if (v.panel_title) {
@@ -980,7 +872,7 @@ void Renderer::draw_panel(View& v) {
     Rgba fill = mix(p.btn, p.btn_hover, hover);
     GlassOpts o;
     o.fill = &fill;
-    draw_glass(v, cb, cb.w / 2, Kind::Plate, o);
+    draw_glass(v, cb, 8.0f, Kind::Plate, o);
     if (v.icon_font) {
       draw_glyph(v, kGlyphClose, cb, p.fg);
     } else {
@@ -1057,15 +949,9 @@ void Renderer::paint(View& v, double t, double dt) {
   dc_->BeginDraw();
   dc_->Clear(&transparent);
   alpha_ = 1.0f;
-  // Background: the scrim tints the system backdrop (alpha by prefs: Acrylic 0.62, Mica 0.74, opaque 1.0), then two ambient blobs.
+  // Background: the scrim tints the system backdrop (alpha by prefs: Acrylic 0.70, Mica 0.74, opaque 1.0); nothing else.
   set_color(p.scrim);
   dc_->FillRectangle(D2D1::RectF(0, 0, View::kWidth, View::kHeight), brush_.Get());
-  if (!hc && v.prefs.glass) {
-    const float ph = static_cast<float>(kTau * drift_t_ / 24.0);
-    const float dxa = 14.0f * std::sin(ph), dya = 14.0f * std::cos(ph * 0.8f);
-    glow(120.0f + dxa, 40.0f + dya, 230.0f, p.glow_a);
-    glow(330.0f - dxa, 150.0f - dya, 200.0f, p.glow_b);
-  }
 
   draw_orb(v, t, dt);
 

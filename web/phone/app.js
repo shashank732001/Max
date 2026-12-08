@@ -819,7 +819,7 @@
 
   function addUploadCard(run) {
     const root = document.createElement('div');
-    root.className = 'card glass upload';
+    root.className = 'card upload';
     const title = document.createElement('p');
     title.className = 'upload-title';
     const bar = document.createElement('div');

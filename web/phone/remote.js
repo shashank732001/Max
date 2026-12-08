@@ -22,6 +22,7 @@
     ['Vol-', 'volumedown'], ['Vol+', 'volumeup'], ['Mute', 'mute'], ['Play/Pause', 'playpause'],
     ['Prev', 'prevtrack'], ['Next', 'nexttrack'],
   ];
+  const KEY_BREAKS = new Set([0, 5, 9, 14, 18, 22]);
   const OSK = 'win+ctrl+o';  // Windows' own on-screen keyboard toggle
   const MODS = [['ctrl', 'Ctrl'], ['alt', 'Alt'], ['shift', 'Shift'], ['win', 'Windows key']];
 
@@ -224,12 +225,31 @@
     const hdr = () => ({ 'X-Max-Session': session });
     const errInfo = (e) => ({ status: e && e.status, code: (e && (e.code || (e.data && e.data.code))) || '', data: (e && e.data) || {}, text: (e && e.message) || '' });
     const say = (t, bad) => {
-      msg.textContent = t; msg.classList.toggle('remote-bad', !!bad);
+      msg.textContent = t; msg.classList.toggle('remote-bad', !!bad); msg.classList.toggle('remote-wait', !bad && /\u2026$/.test(t));
       if (bad && minimal) setMinimal(false);     // a problem must not stay hidden behind the collapsed bar
     };
     const SECURE = 'PC screen locked — unlock the PC first (the lock screen and Windows security prompts can\'t be shown here).';
     const idleText = () => 'Ends after ' + Math.round(idleS / 60) + ' minutes without touches';
-    const okText = () => (trackpad ? 'Connected — drag to move the pointer, tap to click' : 'Connected — tap to click');
+    const ICONS = {   // simple stroke icons (24 grid) built with createElementNS, no external files
+      pointer: 'M5 3l14 7-6 2-2 6z',
+      keyboard: 'M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10',
+      keys: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3',
+      lock: 'M7 11h10a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2zM8 11V8a4 4 0 0 1 8 0v3',
+      fit: 'M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3',
+      expand: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+      shrink: 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7',
+    };
+    function icon(name) {
+      if (typeof document.createElementNS !== 'function' || !ICONS[name]) return null;
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', ICONS[name]);
+      svg.appendChild(p);
+      return svg;
+    }
+    const okText = () => (trackpad ? 'Connected \u00B7 drag to move' : 'Connected \u00B7 tap to click');
     const dpr = () => window.devicePixelRatio || 1;
 
     // ---- sheet + picture layout ----
@@ -283,7 +303,10 @@
     function setMinimal(v) {
       minimal = v;
       sheet.classList.toggle('remote-min', v);
-      handle.textContent = v ? 'Controls' : 'Hide controls';
+      handle.textContent = '';
+      const ic = icon(v ? 'shrink' : 'expand');
+      if (ic) handle.appendChild(ic); else handle.textContent = v ? 'Controls' : 'Hide controls';
+      handle.setAttribute('aria-label', v ? 'Show controls' : 'Hide controls');
       handle.setAttribute('aria-expanded', String(!v));
       requestAnimationFrame(() => layout(false));
     }
@@ -320,6 +343,7 @@
       abortAll(); fails = 0; reconnecting = false;
       dropImg();
       stage.hidden = tools.hidden = panel.hidden = cursorEl.hidden = true;
+      sheet.classList.toggle('remote-live', false);
       pinRow.hidden = help.hidden = false;
       setMinimal(false);
       endBtn.textContent = 'Close';
@@ -432,7 +456,8 @@
       fpsEl.textContent = document.hidden ? '' : (quiet > 6 ? 'still' : fps.toFixed(1) + ' fps');
       if (!document.hidden && quiet === 0 && stamps.length >= 6) scale = adaptScale(scale, fps);
       const left = Math.max(0, Math.round(idleS - (Date.now() - lastAct) / 1000));
-      ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s without a touch — touch the screen to keep going' : idleText();
+      ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s. Touch the screen to keep going' : idleText();
+      ui.idle.classList.toggle('remote-warn', left <= 60);
       if (left <= 0) end('The remote session ended after ' + Math.round(idleS / 60) + ' minutes without touches.');
     }
 
@@ -602,9 +627,19 @@
       if (tag === 'button') b.type = 'button';
       return b;
     }
+    // A toolbar button: stroke icon over a short label. The label span is kept in .lbl so state changes never touch the icon.
+    function tb(name, label, fn) {
+      const b = mk('button', '', 'remote-btn remote-tb', fn);
+      const ic = icon(name);
+      if (ic) b.appendChild(ic);
+      b.setAttribute('title', label);
+      b.lbl = mk('span', label, 'remote-lbl');
+      b.appendChild(b.lbl);
+      return b;
+    }
     function setTrackpad(v) {
       trackpad = v;
-      ui.mode.textContent = v ? 'Mode: Trackpad' : 'Mode: Tap on screen';
+      ui.mode.lbl.textContent = 'Trackpad';
       ui.mode.setAttribute('aria-pressed', String(v));
       cursorEl.hidden = !v || !session;
       if (session) { if (v) { followCursor(); paint(); } if (!problem) say(okText()); }
@@ -612,7 +647,7 @@
     function setHold(v) {
       dragHold = v;
       ui.drag.setAttribute('aria-pressed', String(v));
-      ui.drag.textContent = v ? 'Drag lock: on' : 'Drag lock: off';
+      ui.drag.lbl.textContent = 'Drag lock';
     }
     function resetMods() { mods.length = 0; for (const b of ui.mods) b.setAttribute('aria-pressed', 'false'); }
     async function sendText() {
@@ -652,16 +687,15 @@
 
     function build() {
       tools.textContent = ''; keysBox.textContent = ''; clipBox.textContent = '';
-      ui.mode = mk('button', '', 'remote-btn', () => setTrackpad(!trackpad));
-      ui.kb = mk('button', 'Keyboard', 'remote-btn', () => { lastAct = Date.now(); kb.focus(); });
-      ui.keys = mk('button', 'Keys', 'remote-btn', () => { panel.hidden = !panel.hidden; ui.keys.setAttribute('aria-pressed', String(!panel.hidden)); requestAnimationFrame(() => layout(false)); });
+      ui.mode = tb('pointer', 'Trackpad', () => setTrackpad(!trackpad));
+      ui.kb = tb('keyboard', 'Keyboard', () => { lastAct = Date.now(); kb.focus(); });
+      ui.keys = tb('keys', 'Keys', () => { panel.hidden = !panel.hidden; ui.keys.setAttribute('aria-pressed', String(!panel.hidden)); requestAnimationFrame(() => layout(false)); });
       ui.keys.setAttribute('aria-pressed', 'false');
-      ui.drag = mk('button', '', 'remote-btn', () => setHold(!dragHold));
-      const fit = mk('button', 'Fit screen', 'remote-btn', () => { layout(true); cur = { x: 0.5, y: 0.5 }; paint(); });
+      ui.drag = tb('lock', 'Drag lock', () => setHold(!dragHold));
+      const fit = tb('fit', 'Fit', () => { layout(true); cur = { x: 0.5, y: 0.5 }; paint(); });
       tools.append(ui.mode, ui.kb, ui.keys, ui.drag, fit);
       ui.idle = mk('span', '', 'remote-idle');
       tools.appendChild(ui.idle);
-      tools.appendChild(mk('p', 'Two fingers: swipe to scroll, pinch to zoom, tap for right click. Long press = right click. Double tap = double click.', 'remote-note'));
 
       ui.mods = MODS.map(([m, label]) => {
         const b = mk('button', label, 'remote-btn', () => {
@@ -673,7 +707,10 @@
         return b;
       });
       keysBox.append(...ui.mods);
-      for (const [label, combo] of KEYS) keysBox.appendChild(mk('button', label, 'remote-btn', () => key(combo)));
+      for (const [i, [label, combo]] of KEYS.entries()) {
+        if (KEY_BREAKS.has(i)) keysBox.appendChild(mk('span', '', 'remote-brk'));   // groups: edit, arrows, navigation, shortcuts, windows, media
+        keysBox.appendChild(mk('button', label, 'remote-btn', () => key(combo)));
+      }
       keysBox.appendChild(mk('button', 'Windows keyboard', 'remote-btn', () => { resetMods(); input([{ t: 'key', keys: OSK }]); }));
       const lbl = mk('label', '', 'remote-check');
       const cb = document.createElement('input');
@@ -691,6 +728,7 @@
       });
       ui.clipCopy.hidden = true;
       clipBox.append(ui.clipSend, ui.clipGet, ui.clipOut, ui.clipCopy);
+      clipBox.appendChild(mk('p', 'Two fingers: scroll or pinch to zoom. Tap with two fingers or long press for right click. Double tap to double click.', 'remote-note'));
       clipBox.appendChild(mk('p', "Ctrl+Alt+Del can't be sent from a phone. Admin windows and the Windows lock screen can't be controlled.", 'remote-note'));
 
       for (const [n, f] of [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onCancel]]) stage.addEventListener(n, f);
@@ -753,6 +791,7 @@
         session = r.session; idleS = r.idle_s > 0 ? r.idle_s : 300; lastAct = Date.now();
         pinRow.hidden = help.hidden = true;
         stage.hidden = tools.hidden = false;
+        sheet.classList.toggle('remote-live', true);
         endBtn.textContent = 'End';
         ui.idle.textContent = idleText();
         cur = { x: 0.5, y: 0.5 }; cursorEl.hidden = !trackpad;

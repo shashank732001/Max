@@ -210,8 +210,9 @@ Limits (shown in the page):
   a UAC prompt. This is by design.
 - Admin windows may ignore input (UIPI). Ctrl+Alt+Del cannot be sent. A PC that is asleep cannot be reached; a screen that is off
   wakes on the first mouse move.
-- Coordinates are normalised over the whole virtual desktop (`shortcut: whole virtual desktop only, add a monitor picker if the
-  owner has several screens`).
+- The phone shows the PRIMARY monitor only (the one holding (0,0)), in physical pixels, re-read on every frame. Coordinates are
+  normalised over that monitor and converted to SendInput's virtual-desktop absolute values on the PC (`shortcut: primary only,
+  add a monitor picker if the owner wants the others`).
 
 API (under the existing chain: allowlist, TLS, Host/Origin, Bearer, 8 KB JSON limit). Errors are `{"error":"<static>","code":"<code>"}`.
 `X-Max-Session` must be 64 lowercase hex characters. Remote routes skip the 60/min `rate_` only when the token is valid.
@@ -221,7 +222,7 @@ API (under the existing chain: allowlist, TLS, Host/Origin, Bearer, 8 KB JSON li
 | `GET /api/remote/status` | Bearer | `{"enabled","pin_set","active","mine","holder","stopped_on_pc","locked_out_s","idle_s"}` | 401 |
 | `POST /api/remote/start` `{"pin"}` | Bearer | `{"session","idle_s","max_s"}` | 403 `off`, `no_pin`, `stopped_on_pc`, `pin_reset_needed`, `bad_pin` (`tries_left`); 409 `busy` (`holder`); 429 `locked_out` (`retry_after_s`); 5/min per IP |
 | `POST /api/remote/end` | Bearer + session | `{"ok":true}` | 401 `session` |
-| `GET /api/remote/frame?w=320..2560` | Bearer + session | `image/jpeg`, `X-Max-Frame: WxH`, `no-store` | 409 `secure_desktop`; 429; 503 `capture`; 4/s per session |
+| `GET /api/remote/frame?w=320..2560` | Bearer + session | `image/jpeg` (or `204` = unchanged since `e=<etag>`), `X-Max-Frame: WxH`, `X-Max-Rect: x,y,w,h` (the primary monitor), `X-Max-Etag`, `no-store`. The phone times each request out after 3 s, ignores frames older than the one shown, backs off exponentially and restarts the loop if nothing arrived for 6 s while visible | 409 `secure_desktop`; 429; 503 `capture`; 4/s per session |
 | `POST /api/remote/input` `{"events":[...]}` (1..64) | Bearer + session | `{"ok":true,"sent":n}` | 400 `events` (names the bad index and field, never the value); 409 `secure_desktop`, `blocked`; 25 requests/s and 3000 events/min |
 | `GET /api/remote/clipboard` | Bearer + session | `{"text"}` (at most 32 KB) | 1/s |
 | `POST /api/remote/clipboard` `{"text"}` (at most 4000 code points) | Bearer + session | `{"ok":true}` | 1/s |

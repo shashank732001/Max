@@ -1,4 +1,4 @@
-// Design tokens of the window (docs/UI_REDESIGN_PLAN.md section 1): colours for dark and light, glass or opaque, plus the
+// Design tokens of the window (docs/UI_REDESIGN_PLAN.md section 1): colours for dark and light, over the backdrop or opaque, plus the
 // render preferences that choose between them.  Header-only and free of Windows headers so it is unit tested without a display.
 // All alphas are straight (non-premultiplied) RGBA over the layer below.
 #pragma once
@@ -17,7 +17,7 @@ struct RenderPrefs {
   bool reduced_motion = false;  // OS "Animation effects" off
   bool high_contrast = false;   // OS high-contrast theme on
   bool glass = true;            // false: transparency off or no system backdrop -> opaque surfaces
-  bool acrylic = false;         // true: Acrylic behind (live blur, scrim 0.62); false with glass: Mica (scrim 0.74)
+  bool acrylic = false;         // true: Acrylic behind (live blur, scrim 0.70); false with glass: Mica (scrim 0.74)
 };
 
 struct Palette {
@@ -56,98 +56,100 @@ inline float contrast_ratio(Rgba a, Rgba b) {
   return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
 }
 
-/// The glass palette (the plan's token table).  `prefs.glass` / `prefs.acrylic` only change the scrim alpha here.
+/// The restrained palette (docs/UI_REDESIGN_PLAN.md section 1): a neutral graphite ramp over the system backdrop, one blue accent,
+/// hairline edges, solid fills.  Legacy gradient / glow / sheen fields are kept for the interface and set flat or fully transparent.
+/// `prefs.glass` / `prefs.acrylic` only change the scrim alpha here.
 inline Palette palette_for(bool dark, const RenderPrefs& prefs) {
   using detail::rgba;
   Palette p{};
   if (dark) {
-    p.bg = rgba(11, 13, 23);
-    p.scrim = rgba(11, 13, 23, prefs.glass ? (prefs.acrylic ? 0.62f : 0.74f) : 1.0f);
-    p.fg = rgba(242, 244, 250);
-    p.muted = rgba(180, 186, 205);
-    p.accent = rgba(169, 180, 255);
-    p.accent_deep = rgba(79, 95, 232);
-    p.accent_b = rgba(123, 79, 224);
+    p.bg = rgba(32, 32, 32);
+    p.scrim = rgba(32, 32, 32, prefs.glass ? (prefs.acrylic ? 0.70f : 0.74f) : 1.0f);
+    p.fg = rgba(245, 245, 245);
+    p.muted = rgba(176, 176, 176);
+    p.accent = rgba(96, 205, 255);       // accent as text, focus ring, active glyph
+    p.accent_deep = rgba(0, 103, 192);   // accent as a fill (white text 5.9:1)
+    p.accent_b = p.accent_deep;          // no gradient
     p.accent_hover = detail::lighten(p.accent_deep, 0.08f);
     p.accent_press = detail::darken(p.accent_deep, 0.08f);
     p.on_accent = rgba(255, 255, 255);
-    p.btn = rgba(255, 255, 255, 0.09f);
-    p.btn_hover = rgba(255, 255, 255, 0.15f);
-    p.btn_press = rgba(255, 255, 255, 0.05f);
-    p.card = rgba(18, 20, 34, 0.45f);
-    p.edge_top = rgba(255, 255, 255, 0.28f);
-    p.edge_bot = rgba(255, 255, 255, 0.06f);
+    p.btn = rgba(255, 255, 255, 0.06f);
+    p.btn_hover = rgba(255, 255, 255, 0.10f);
+    p.btn_press = rgba(255, 255, 255, 0.04f);
+    p.card = rgba(43, 43, 43, 0.86f);
+    p.edge_top = rgba(255, 255, 255, 0.09f);
+    p.edge_bot = p.edge_top;
     p.card_edge = p.edge_top;
-    p.sheen = rgba(255, 255, 255, 0.10f);
-    p.bubble = rgba(26, 29, 46, 0.78f);
+    p.sheen = rgba(255, 255, 255, 0.0f);
+    p.bubble = rgba(56, 56, 56, 0.94f);
     p.bubble_edge = p.edge_top;
-    p.user = rgba(79, 95, 232);
-    p.user_b = rgba(123, 79, 224);
-    p.user_edge = rgba(255, 255, 255, 0.10f);
-    p.amber = rgba(255, 199, 90);
-    p.amber_fill = rgba(43, 34, 16, 0.86f);
+    p.user = p.accent_deep;
+    p.user_b = p.user;
+    p.user_edge = rgba(255, 255, 255, 0.0f);
+    p.amber = rgba(252, 225, 0);
+    p.amber_fill = rgba(67, 53, 25, 0.94f);
     p.banner_bg = p.amber_fill;
-    p.banner_fg = rgba(255, 233, 184);
-    p.danger = rgba(255, 122, 136);
-    p.danger_fill = rgba(245, 92, 104);
-    p.divider = rgba(255, 255, 255, 0.10f);
-    p.glow_a = rgba(91, 108, 255, 0.30f);
-    p.glow_b = rgba(139, 92, 246, 0.22f);
-    p.pop = rgba(11, 13, 23, 1.0f);  // opaque: at 0.82/0.94 the chat behind showed through the rows
+    p.banner_fg = rgba(255, 244, 206);
+    p.danger = rgba(255, 153, 164);
+    p.danger_fill = rgba(235, 90, 90);
+    p.divider = rgba(255, 255, 255, 0.09f);
+    p.glow_a = rgba(0, 0, 0, 0.0f);
+    p.glow_b = rgba(0, 0, 0, 0.0f);
+    p.pop = rgba(44, 44, 44, 1.0f);
     p.pop_edge = p.edge_top;
-    p.track_off = rgba(255, 255, 255, 0.34f);
+    p.track_off = rgba(255, 255, 255, 0.40f);
     p.knob = rgba(255, 255, 255);
-    p.orb_rim = rgba(255, 255, 255, 0.45f);
-    p.focus = rgba(169, 180, 255);
-    p.shadow = rgba(0, 0, 0, 0.10f);
-    p.tone[0][0] = rgba(125, 147, 255);  // accent
-    p.tone[1][0] = rgba(255, 184, 61);   // amber
-    p.tone[2][0] = rgba(118, 124, 140);  // grey
-    p.tone[3][0] = rgba(245, 92, 104);   // red
+    p.orb_rim = rgba(255, 255, 255, 0.0f);
+    p.focus = p.accent;
+    p.shadow = rgba(0, 0, 0, 0.0f);     // dark: depth from surface steps and hairlines, no shadow
+    p.tone[0][0] = rgba(0, 128, 224);   // accent (listening, thinking, speaking, idle)
+    p.tone[1][0] = rgba(196, 126, 0);   // amber (confirming)
+    p.tone[2][0] = rgba(128, 128, 128); // grey (locked, stopped, starting)
+    p.tone[3][0] = rgba(224, 64, 64);   // red (error)
   } else {
-    p.bg = rgba(238, 240, 247);
-    p.scrim = rgba(238, 240, 247, prefs.glass ? (prefs.acrylic ? 0.60f : 0.72f) : 1.0f);
-    p.fg = rgba(23, 25, 35);
-    p.muted = rgba(68, 75, 97);
-    p.accent = rgba(51, 66, 194);
-    p.accent_deep = rgba(63, 82, 224);
-    p.accent_b = rgba(106, 63, 208);
+    p.bg = rgba(243, 243, 243);
+    p.scrim = rgba(243, 243, 243, prefs.glass ? (prefs.acrylic ? 0.60f : 0.72f) : 1.0f);
+    p.fg = rgba(26, 26, 26);
+    p.muted = rgba(90, 90, 90);
+    p.accent = rgba(0, 95, 184);
+    p.accent_deep = rgba(0, 103, 192);
+    p.accent_b = p.accent_deep;
     p.accent_hover = detail::lighten(p.accent_deep, 0.08f);
     p.accent_press = detail::darken(p.accent_deep, 0.08f);
     p.on_accent = rgba(255, 255, 255);
-    p.btn = rgba(255, 255, 255, 0.62f);
-    p.btn_hover = rgba(255, 255, 255, 0.82f);
-    p.btn_press = rgba(255, 255, 255, 0.45f);
-    p.card = rgba(255, 255, 255, 0.62f);
-    p.edge_top = rgba(255, 255, 255, 0.95f);
-    p.edge_bot = rgba(255, 255, 255, 0.55f);
+    p.btn = rgba(0, 0, 0, 0.04f);
+    p.btn_hover = rgba(0, 0, 0, 0.07f);
+    p.btn_press = rgba(0, 0, 0, 0.03f);
+    p.card = rgba(255, 255, 255, 0.88f);
+    p.edge_top = rgba(0, 0, 0, 0.09f);
+    p.edge_bot = p.edge_top;
     p.card_edge = p.edge_top;
-    p.sheen = rgba(255, 255, 255, 0.55f);
-    p.bubble = rgba(255, 255, 255, 0.80f);
+    p.sheen = rgba(255, 255, 255, 0.0f);
+    p.bubble = rgba(243, 243, 243, 0.96f);
     p.bubble_edge = p.edge_top;
-    p.user = rgba(63, 82, 224);
-    p.user_b = rgba(106, 63, 208);
-    p.user_edge = rgba(255, 255, 255, 0.20f);
+    p.user = p.accent_deep;
+    p.user_b = p.user;
+    p.user_edge = rgba(0, 0, 0, 0.0f);
     p.amber = rgba(122, 75, 0);
-    p.amber_fill = rgba(255, 243, 209, 0.94f);
+    p.amber_fill = rgba(255, 244, 206, 0.96f);
     p.banner_bg = p.amber_fill;
     p.banner_fg = rgba(74, 53, 0);
     p.danger = rgba(163, 24, 42);
-    p.danger_fill = rgba(224, 60, 72);
+    p.danger_fill = rgba(196, 43, 28);
     p.divider = rgba(0, 0, 0, 0.08f);
-    p.glow_a = rgba(175, 192, 255, 0.55f);
-    p.glow_b = rgba(255, 196, 228, 0.40f);
-    p.pop = rgba(238, 240, 247, 1.0f);
+    p.glow_a = rgba(0, 0, 0, 0.0f);
+    p.glow_b = rgba(0, 0, 0, 0.0f);
+    p.pop = rgba(251, 251, 251, 1.0f);
     p.pop_edge = p.edge_top;
-    p.track_off = rgba(0, 0, 0, 0.22f);
+    p.track_off = rgba(0, 0, 0, 0.56f);
     p.knob = rgba(255, 255, 255);
-    p.orb_rim = rgba(255, 255, 255, 0.70f);
-    p.focus = rgba(51, 66, 194);
-    p.shadow = rgba(26, 32, 64, 0.10f);
-    p.tone[0][1] = rgba(74, 99, 240);
-    p.tone[1][1] = rgba(236, 152, 12);
-    p.tone[2][1] = rgba(150, 156, 170);
-    p.tone[3][1] = rgba(224, 60, 72);
+    p.orb_rim = rgba(255, 255, 255, 0.0f);
+    p.focus = p.accent;
+    p.shadow = rgba(0, 0, 0, 0.06f);    // light: one small neutral shadow
+    p.tone[0][1] = rgba(0, 103, 192);
+    p.tone[1][1] = rgba(157, 93, 0);
+    p.tone[2][1] = rgba(110, 110, 110);
+    p.tone[3][1] = rgba(196, 43, 28);
   }
   return p;
 }

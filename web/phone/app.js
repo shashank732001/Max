@@ -84,7 +84,7 @@
     let res;
     try {
       res = await fetch(path, { method: opt.method || 'GET', headers, body, cache: 'no-store', credentials: 'omit',
-                                keepalive: !!opt.keepalive });
+                                keepalive: !!opt.keepalive, signal: opt.signal });
     } catch (e) {
       throw new ApiError(0, 'Network error');
     }
@@ -819,7 +819,7 @@
 
   function addUploadCard(run) {
     const root = document.createElement('div');
-    root.className = 'card glass upload';
+    root.className = 'card upload';
     const title = document.createElement('p');
     title.className = 'upload-title';
     const bar = document.createElement('div');

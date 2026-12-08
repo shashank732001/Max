@@ -100,7 +100,7 @@ struct GrabResult {
   std::optional<Bitmap> image;
   std::string error;
 };
-using Grabber = std::function<GrabResult(const std::string& mode)>;  // mode: "screen" | "foreground"
+using Grabber = std::function<GrabResult(const std::string& mode)>;  // mode: "screen" (whole virtual desktop) | "primary" (primary monitor, the phone remote) | "foreground"
 /// Resize to (w, h) and encode as JPEG quality 85.
 using JpegEncoder = std::function<std::vector<uint8_t>(const Bitmap&, int w, int h)>;
 /// Launch a program / URL / ms-settings: link.  Returns an error text or nullopt.

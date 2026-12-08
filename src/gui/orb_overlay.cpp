@@ -438,8 +438,6 @@ void OrbOverlay::draw_orb(float cx, float cy, float base, double t, float a) {
   if (hc_) {
     fill_circle(cx, cy, r, Rgba{sys_color(COLOR_HOTLIGHT).r, sys_color(COLOR_HOTLIGHT).g, sys_color(COLOR_HOTLIGHT).b, a});
     stroke_circle(cx, cy, r, Rgba{ring.r, ring.g, ring.b, a}, 2.0f);
-  } else {
-    glow(cx, cy, r * 2.3f, Rgba{tone.r, tone.g, tone.b, (0.22f + 0.08f * breath + 0.18f * w_listen) * a});
   }
 
   if (w_listen > 0.01f) {
@@ -472,25 +470,7 @@ void OrbOverlay::draw_orb(float cx, float cy, float base, double t, float a) {
     }
   }
 
-  if (!hc_) {
-    const Rgba hi = mix(tone, Rgba{1, 1, 1, 1}, 0.45f);
-    const Rgba lo = mix(tone, Rgba{0, 0, 0, 1}, 0.30f);
-    const D2D1_ELLIPSE disc = D2D1::Ellipse(centre, r, r);
-    const D2D1_GRADIENT_STOP stops[3] = {{0.0f, col(hi, a)}, {0.6f, col(tone, a)}, {1.0f, col(lo, a)}};
-    if (ComPtr<ID2D1RadialGradientBrush> b = radial(cx - r * 0.25f, cy - r * 0.3f, r * 1.3f, stops, 3)) rt_->FillEllipse(disc, b.Get());
-    const Rgba violet = mix(tone, Rgba{0x7B / 255.0f, 0x4F / 255.0f, 0xE0 / 255.0f, 1.0f}, 0.35f);  // hue shift, lower right
-    const D2D1_GRADIENT_STOP vs[2] = {{0.0f, col(violet, 0.45f * a)}, {1.0f, col(violet, 0.0f)}};
-    if (ComPtr<ID2D1RadialGradientBrush> b = radial(cx + r * 0.45f, cy + r * 0.5f, r, vs, 2)) rt_->FillEllipse(disc, b.Get());
-    const D2D1_GRADIENT_STOP bs[2] = {{0.0f, col(Rgba{1, 1, 1, 1}, 0.12f * a)}, {1.0f, col(Rgba{1, 1, 1, 1}, 0.0f)}};
-    if (ComPtr<ID2D1RadialGradientBrush> b = radial(cx, cy + r * 0.7f, r * 0.55f, bs, 2)) rt_->FillEllipse(disc, b.Get());
-    // specular highlight; it circles slowly while thinking
-    const float orbit = mot ? static_cast<float>(kTau * t / 3.2) : 0.0f;
-    const float sx = cx - r * 0.30f + 0.18f * r * w_think * std::cos(orbit), sy = cy - r * 0.38f + 0.18f * r * w_think * std::sin(orbit);
-    const D2D1_GRADIENT_STOP ss[2] = {{0.0f, col(Rgba{1, 1, 1, 1}, 0.55f * a)}, {1.0f, col(Rgba{1, 1, 1, 1}, 0.0f)}};
-    if (ComPtr<ID2D1RadialGradientBrush> b = radial(sx, sy, r * 0.34f, ss, 2)) rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy), r * 0.34f, r * 0.34f), b.Get());
-    if (ComPtr<ID2D1LinearGradientBrush> b = linear(cx, cy - r, cx, cy + r, Rgba{1, 1, 1, 0.45f * a}, Rgba{1, 1, 1, 0.0f}))
-      rt_->DrawEllipse(disc, b.Get(), 1.0f);
-  }
+  if (!hc_) fill_circle(cx, cy, r, Rgba{tone.r, tone.g, tone.b, a});  // the state disc: one flat fill
 
   if (w_confirm > 0.01f) {
     const float ring_a = mot ? 0.45f + 0.55f * wave_(t / 1.8) : 0.8f;
@@ -552,7 +532,7 @@ void OrbOverlay::paint(double t, double dt) {
   if (sub_layout_ && sa > 0.005f) {
     const float x = cx + kOrbR + kGap;
     const float ph = sub_h_ + 2 * kPadY;
-    const float rad = std::min(20.0f, ph / 2);
+    const float rad = std::min(8.0f, ph / 2);
     const float rise = reduced_ ? 0.0f : (1.0f - ease_out_quint(sa)) * 8.0f;  // the pill rises 8 dip as it fades in (~200 ms)
     const D2D1_RECT_F box = D2D1::RectF(x, cy - ph / 2 + rise, x + pill_w, cy + ph / 2 + rise);
     const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(box, rad, rad);
@@ -564,23 +544,12 @@ void OrbOverlay::paint(double t, double dt) {
       rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 1, box.top + 1, box.right - 1, box.bottom - 1), rad, rad), brush_.Get(), 2.0f);
       ink = sys_color(COLOR_WINDOWTEXT);
     } else {
-      const Rgba shadow = dark_ ? Rgba{0, 0, 0, 1} : Rgba{0.10f, 0.125f, 0.25f, 1};
-      const struct { float grow, alpha; } layers[3] = {{12.0f, 0.03f}, {6.0f, 0.06f}, {2.0f, 0.10f}};
-      for (const auto& l : layers) {
-        set_color(shadow, l.alpha * sa);
-        rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left - l.grow, box.top - l.grow + 4.0f, box.right + l.grow, box.bottom + l.grow + 4.0f),
-                                                    rad + l.grow, rad + l.grow),
-                                  brush_.Get());
-      }
-      const Rgba bg = dark_ ? Rgba{0x0F / 255.0f, 0x11 / 255.0f, 0x19 / 255.0f, 0.84f} : Rgba{0xFB / 255.0f, 0xFB / 255.0f, 0xFE / 255.0f, 0.90f};
+      const Rgba bg = dark_ ? Rgba{0x2B / 255.0f, 0x2B / 255.0f, 0x2B / 255.0f, 0.94f} : Rgba{0xFB / 255.0f, 0xFB / 255.0f, 0xFB / 255.0f, 0.94f};
       set_color(bg, sa);
       rt_->FillRoundedRectangle(pill, brush_.Get());
-      const float sheen_a = (dark_ ? 0.10f : 0.55f) * sa;
-      if (ComPtr<ID2D1LinearGradientBrush> b = linear(x, box.top, x, box.top + ph * 0.4f, Rgba{1, 1, 1, sheen_a}, Rgba{1, 1, 1, 0.0f}))
-        rt_->FillRoundedRectangle(pill, b.Get());
-      const Rgba et = pal_.edge_top, eb = pal_.edge_bot;
-      if (ComPtr<ID2D1LinearGradientBrush> b = linear(x, box.top, x, box.bottom, Rgba{et.r, et.g, et.b, et.a * sa}, Rgba{eb.r, eb.g, eb.b, eb.a * sa}))
-        rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), rad, rad), b.Get(), 1.0f);
+      const Rgba et = pal_.edge_top;
+      set_color(Rgba{et.r, et.g, et.b, et.a}, sa);
+      rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), rad, rad), brush_.Get(), 1.0f);
     }
     set_color(ink, sa);
     rt_->DrawTextLayout(D2D1::Point2F(x + kPadX, cy - sub_h_ / 2 + rise), sub_layout_.Get(), brush_.Get());

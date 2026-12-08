@@ -490,7 +490,7 @@ std::string handle_remote(Ctx& c, const Routed& rt, const HttpHead& head, std::s
       const auto f = r->desk().frame(w, etag, code);
       lk.unlock();
       if (!f) return code == "secure_desktop" ? rerr(409, "secure_desktop", kSecureDesktop) : rerr(503, "capture", "The screen could not be captured.");
-      // The picture covers exactly X-Max-Rect (virtual-desktop origin + size, physical pixels): the phone maps a touch over it, nothing else.
+      // The picture covers exactly X-Max-Rect (the PRIMARY monitor: its origin + size, physical pixels, read afresh per frame): the phone maps a touch over it, nothing else.
       const std::string hdrs = std::format("X-Max-Frame: {}x{}\r\nX-Max-Rect: {},{},{},{}\r\nX-Max-Etag: {:x}\r\n", f->w, f->h, f->rx, f->ry, f->rw, f->rh, f->etag);
       if (f->same) return respond(204, "image/jpeg", {}, true, hdrs);  // nothing changed since the phone's picture (its `e`)
       return respond(200, "image/jpeg", std::string_view(reinterpret_cast<const char*>(f->jpeg.data()), f->jpeg.size()), true, hdrs);

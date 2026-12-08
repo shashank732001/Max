@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#0B0D17">
-  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#202020" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F3F3F3" media="(prefers-color-scheme: light)">
+  <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Max">
   <meta name="format-detection" content="telephone=no">
   <title>Max</title>
@@ -16,12 +17,9 @@
   <link rel="stylesheet" href="/remote.css">
 </head>
 <body>
-  <div class="glow g1" aria-hidden="true"></div>
-  <div class="glow g2" aria-hidden="true"></div>
-
   <!-- First run: pairing -->
   <section id="pair" class="screen" hidden>
-    <div class="card glass pair-card">
+    <div class="card pair-card">
       <h1>Pair with Max</h1>
       <p class="muted">Enter the 6-digit code shown on the PC under "Pair a phone".</p>
       <form id="pair-form" novalidate>
@@ -39,7 +37,7 @@
 
   <!-- Main screen -->
   <section id="main" class="screen" hidden>
-    <header class="top glass">
+    <header class="top">
       <div class="brand">
         <span id="dot" class="dot" role="img" aria-label="Status: checking"></span>
         <div class="brand-text">
@@ -50,34 +48,30 @@
       <div class="top-actions">
         <button id="clear" class="icon-btn" type="button" aria-label="Clear chat history">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M5 7h14M10 11v6M14 11v6M8 7l1-3h6l1 3M6.5 7l1 13h9l1-13" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 7h16M10 11v6M14 11v6M9 7V4.5h6V7M6 7l1 13h10l1-13"/>
           </svg>
         </button>
         <button id="siri-btn" class="icon-btn" type="button" aria-label="Set up Siri">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round"/>
+            <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>
           </svg>
         </button>
         <button id="send-pc" class="icon-btn" type="button" aria-label="Send a photo or file to your PC">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M12 16V4M7 9l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>
           </svg>
         </button>
         <button id="speaker" class="icon-btn" type="button" aria-pressed="false" aria-label="Speak Max's answers">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
-            <path id="speaker-waves" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none"
-                  stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/>
+            <path id="speaker-waves" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>
           </svg>
         </button>
         <button id="more-btn" class="icon-btn" type="button" aria-label="More" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <circle cx="5" cy="12" r="1.8" fill="currentColor"/>
-            <circle cx="12" cy="12" r="1.8" fill="currentColor"/>
-            <circle cx="19" cy="12" r="1.8" fill="currentColor"/>
+            <circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+            <circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/>
           </svg>
         </button>
       </div>
@@ -86,7 +80,7 @@
     <div id="upload-sheet" class="upload-sheet" hidden></div>
 
     <section id="siri-sheet" class="upload-sheet siri" role="dialog" aria-labelledby="siri-title" hidden>
-      <div class="card glass siri-card">
+      <div class="card siri-card">
         <h2 id="siri-title">Talk to Max with Siri</h2>
         <p class="muted">Works with the app closed and the phone locked.</p>
         <label for="siri-url">Address</label>
@@ -94,7 +88,7 @@
         <button id="siri-copy" class="btn" type="button">Copy key</button>
         <input id="siri-key" class="sr-only" type="text" readonly tabindex="-1" aria-hidden="true">
         <p id="siri-copied" class="muted small" role="status" hidden></p>
-        <p class="error">Anyone with this key can control Max &mdash; keep it only in your Shortcut</p>
+        <p class="error">Anyone with this key can control Max. Keep it only in your Shortcut.</p>
         <ol id="siri-steps" class="siri-steps"></ol>
         <p class="muted small">Spoken replies keep playing when you lock the phone if you sent from the app with the speaker on; for fully hands-free use Siri.</p>
         <button id="siri-close" class="btn primary" type="button">Close</button>
@@ -102,20 +96,31 @@
     </section>
 
     <section id="more-sheet" class="upload-sheet more-sheet" role="dialog" aria-labelledby="more-title" hidden>
-      <div class="card glass upload more-card">
+      <div class="card more-card">
         <h2 id="more-title">More</h2>
         <fieldset class="mic-mode">
           <legend>Voice input</legend>
-          <label class="radio"><input type="radio" name="mic-mode" value="dictation"> Keyboard dictation (no permission prompts)</label>
-          <label class="radio"><input type="radio" name="mic-mode" value="recorder"> Max's microphone (asks once per app launch)</label>
+          <div class="radios">
+            <label class="radio"><input type="radio" name="mic-mode" value="dictation"><span><span class="r-title">Keyboard dictation</span><span class="r-sub">No permission prompts</span></span></label>
+            <label class="radio"><input type="radio" name="mic-mode" value="recorder"><span><span class="r-title">Max's microphone</span><span class="r-sub">Asks once per app launch</span></span></label>
+          </div>
         </fieldset>
-        <p class="muted small">Dictation: tap the microphone, then the keyboard's microphone, speak, and tap Send. Enable it in Settings &gt; General &gt; Keyboard &gt; Enable Dictation. "Hey Siri, Max" never prompts.</p>
-        <p class="muted small">If you prefer Max's own microphone without prompts, open https://&lt;pc&gt;:8780 in a Safari tab, then aA &gt; Website Settings &gt; Microphone &gt; Allow. The Home Screen app always asks once per launch (an iOS limit).</p>
         <div class="more-actions">
-          <button id="lock-pc" class="btn" type="button">Lock PC</button>
-          <button id="remote-open" class="btn" type="button" hidden>Remote screen</button>
+          <button id="lock-pc" class="btn" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+            Lock PC
+          </button>
+          <button id="remote-open" class="btn" type="button" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            Remote screen
+          </button>
         </div>
-        <button id="more-close" class="btn primary" type="button">Close</button>
+        <details class="more-help">
+          <summary>Microphone help</summary>
+          <p>Dictation: tap the microphone, then the keyboard's microphone, speak, and tap Send. Turn it on in Settings &gt; General &gt; Keyboard &gt; Enable Dictation. "Hey Siri, Max" never prompts.</p>
+          <p>To use Max's own microphone without prompts, open https://&lt;pc&gt;:8780 in a Safari tab, then aA &gt; Website Settings &gt; Microphone &gt; Allow. The Home Screen app always asks once per launch (an iOS limit).</p>
+        </details>
+        <button id="more-close" class="btn" type="button">Close</button>
       </div>
     </section>
 
@@ -123,25 +128,27 @@
       <div id="remote-top">
         <h2 id="remote-title">Remote screen</h2>
         <button id="remote-end" class="remote-end" type="button">Close</button>
+        <div class="remote-status">
+          <p id="remote-msg" class="remote-msg" role="status"></p>
+          <span id="remote-fps" class="remote-fps" aria-live="off"></span>
+        </div>
       </div>
-      <p id="remote-msg" class="remote-msg" role="status"></p>
       <div id="remote-pin-row" class="remote-pin-row">
         <label for="remote-pin">Control PIN</label>
         <input id="remote-pin" class="field" type="password" inputmode="numeric" autocomplete="off" maxlength="12">
         <button id="remote-go" class="btn primary" type="button">Start</button>
       </div>
-      <p id="remote-help" class="remote-note">Type the control PIN you set on the PC. You will see the whole PC screen and can use its mouse and keyboard. Admin windows and the Windows lock screen can't be controlled, and Ctrl+Alt+Del can't be sent from a phone.</p>
+      <p id="remote-help" class="remote-note">Enter the control PIN you set on the PC. You will see the whole PC screen and can use its mouse and keyboard. Admin windows and the Windows lock screen can't be controlled, and Ctrl+Alt+Del can't be sent from a phone.</p>
       <div id="remote-stage" class="remote-stage" hidden>
         <img id="remote-img" alt="PC screen" draggable="false">
         <div id="remote-cursor" class="remote-cursor" hidden></div>
-        <span id="remote-fps" class="remote-fps" aria-live="off"></span>
-        <button id="remote-handle" class="remote-handle" type="button" aria-expanded="true">Hide controls</button>
+        <button id="remote-handle" class="remote-handle" type="button" aria-expanded="true" aria-label="Hide controls"></button>
       </div>
       <div id="remote-tools" class="remote-tools" hidden></div>
       <div id="remote-panel" class="remote-panel" hidden>
         <div id="remote-keys" class="remote-keys"></div>
         <div class="remote-type-row">
-          <input id="remote-type" class="field" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Text to type on the PC">
+          <input id="remote-type" class="field" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="Text for the PC" aria-label="Text to type on the PC">
           <button id="remote-send" class="btn" type="button">Send text</button>
         </div>
         <div id="remote-clip" class="remote-clip"></div>
@@ -152,7 +159,7 @@
     <div id="chat" class="chat" role="log" aria-live="polite"></div>
 
     <div class="dock">
-      <div id="confirm" class="card glass confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
+      <div id="confirm" class="card confirm" role="alertdialog" aria-labelledby="confirm-q" hidden>
         <p id="confirm-q"></p>
         <div class="row">
           <button id="confirm-no" class="btn" type="button">No</button>
@@ -171,22 +178,21 @@
         <button class="chip" type="button" data-say="Play/pause music">Play/pause music</button>
       </div>
 
-      <form id="composer" class="composer glass" autocomplete="off">
+      <form id="composer" class="composer" autocomplete="off">
         <label for="text" class="sr-only">Instruction for Max</label>
         <input id="text" class="field" type="text" placeholder="Tell Max something" maxlength="2000"
                enterkeyhint="send">
+        <button id="send" class="btn primary send" type="submit">Send</button>
         <div class="mic-wrap">
           <span id="ring" class="ring" aria-hidden="true"></span>
           <button id="mic" class="mic" type="button"
                   aria-label="Hold to talk. Or tap to start, tap again to stop.">
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/>
-              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor"
-                    stroke-width="2" stroke-linecap="round"/>
+              <rect x="9" y="3" width="6" height="11" rx="3"/>
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
             </svg>
           </button>
         </div>
-        <button id="send" class="btn primary send" type="submit">Send</button>
       </form>
     </div>
   </section>

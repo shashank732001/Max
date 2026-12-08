@@ -1,13 +1,14 @@
 /* Max phone "Remote screen" (docs/PHONE_PLAN.md). Plain browser JS, no inline code, no innerHTML.
    Typed text and the session id live only in closure variables: never in storage or history.
-   Picture <-> pointer: the server answers every frame with X-Max-Rect (the captured virtual desktop: origin + size in physical pixels);
+   Picture <-> pointer: the server answers every frame with X-Max-Rect (the captured PRIMARY monitor: origin + size in physical pixels);
    a touch is turned into [0,1] over the picture as it is drawn (stage padding box, letterbox and zoom included) and the PC maps that
    onto the same rect, so a tap lands on the pixel under the finger at any zoom or orientation. */
 (function () {
   'use strict';
 
   const TAP_PX = 10, LONG_MS = 500, DOUBLE_MS = 350, DOUBLE_PX = 40, MOVE_MS = 40, GAIN = 1.6, MAX_ZOOM = 8, PINCH_PX = 12, NOTCH_PC_PX = 100;
-  const FRAME_GAP_MS = 90, IDLE_GAP_MS = 250, ERR_GAP_MS = 1500, DEPTH = 3;   // ~11 requests/s, 3 in flight (hides the per-request TLS setup)
+  const FRAME_GAP_MS = 90, IDLE_GAP_MS = 250, DEPTH = 3;   // ~11 requests/s, 3 in flight (hides the per-request TLS setup)
+  const FRAME_TIMEOUT_MS = 3000, STALL_MS = 6000, BACKOFF_BASE_MS = 300, BACKOFF_MAX_MS = 4000, RECONNECT_AFTER = 2;   // a stalled request never hangs the loop
   const nowMs = () => (typeof performance !== 'undefined' ? performance : Date).now();  // same clock as event.timeStamp
   const SESSION_RE = /^[0-9a-f]{64}$/;
 
@@ -21,6 +22,7 @@
     ['Vol-', 'volumedown'], ['Vol+', 'volumeup'], ['Mute', 'mute'], ['Play/Pause', 'playpause'],
     ['Prev', 'prevtrack'], ['Next', 'nexttrack'],
   ];
+  const KEY_BREAKS = new Set([0, 5, 9, 14, 18, 22]);
   const OSK = 'win+ctrl+o';  // Windows' own on-screen keyboard toggle
   const MODS = [['ctrl', 'Ctrl'], ['alt', 'Alt'], ['shift', 'Shift'], ['win', 'Windows key']];
 
@@ -169,7 +171,27 @@
     return textEvents(s);
   }
 
-  const pure = { fitSize, clampView, zoomAt, stagePoint, toNorm, fromNorm, pcPoint, parseRect, trackGain, moveCursor, scrollStep, momentumStep, classify, twoKind,
+  // Wait before the next frame request after `fails` failures in a row: 0 when fine, then 300, 600, 1200 ... capped (recovers at the first answer).
+  function backoffMs(fails) {
+    if (!(fails > 0)) return 0;
+    return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, Math.min(fails, 10) - 1));
+  }
+
+  // A frame request numbered `mine` (numbers grow with each request) is stale once a newer one has been shown.
+  function isStale(mine, shownSeq) { return mine < shownSeq; }
+
+  // No answer for STALL_MS while the page is visible = the loop is stuck.
+  function stalled(now, lastOk, hidden) { return !hidden && now - lastOk > STALL_MS; }
+
+  // The stage and/or picture changed size (rotation, keyboard, bars): keep the picture point at the stage centre where it was, then clamp.
+  // old/next = {sw, sh, bw, bh}.  A picture that was centred (not zoomed) stays centred.
+  function refitView(v, old, next) {
+    if (!(old.bw > 0 && old.bh > 0 && next.bw > 0 && next.bh > 0)) return clampView({ s: 1, x: 0, y: 0 }, next.sw, next.sh, next.bw, next.bh);
+    const cx = (old.sw / 2 - v.x) / (old.bw * v.s), cy = (old.sh / 2 - v.y) / (old.bh * v.s);   // [0,1] under the stage centre
+    return clampView({ s: v.s, x: next.sw / 2 - cx * next.bw * v.s, y: next.sh / 2 - cy * next.bh * v.s }, next.sw, next.sh, next.bw, next.bh);
+  }
+
+  const pure = { backoffMs, isStale, stalled, refitView, fitSize, clampView, zoomAt, stagePoint, toNorm, fromNorm, pcPoint, parseRect, trackGain, moveCursor, scrollStep, momentumStep, classify, twoKind,
                  isDoubleTap, frameEdge, adaptScale, keyString, textEvents, typedEvents, KEYS, OSK };
 
   // ---- UI ----
@@ -188,7 +210,9 @@
     // Per-open state. Nothing here is persisted.
     let session = '', idleS = 300, lastAct = 0, imgUrl = '';
     let trackpad = false, dragHold = false, enterAfter = false, shown = false, problem = '', needOk = false, minimal = false;
-    let loopT = 0, markT = 0, lastSend = 0, lastStart = 0, errUntil = 0, inflight = 0, seq = 0, shownSeq = 0, quiet = 0, etag = '', scale = 1;
+    let loopT = 0, markT = 0, lastSend = 0, lastStart = 0, errUntil = 0, seq = 0, shownSeq = 0, quiet = 0, etag = '', scale = 1;
+    let fails = 0, lastOk = 0, layoutQ = 0, reconnecting = false;
+    const flights = new Set();            // {ctl, stop} of the requests in flight: the count cannot leak
     let view = { s: 1, x: 0, y: 0 }, bw = 0, bh = 0, sw = 0, sh = 0;
     let rect = null;                      // the captured virtual desktop {x, y, w, h} (X-Max-Rect)
     let cur = { x: 0.5, y: 0.5 };         // pointer in [0,1] over the picture (trackpad mode: where the PC pointer was last put)
@@ -201,12 +225,31 @@
     const hdr = () => ({ 'X-Max-Session': session });
     const errInfo = (e) => ({ status: e && e.status, code: (e && (e.code || (e.data && e.data.code))) || '', data: (e && e.data) || {}, text: (e && e.message) || '' });
     const say = (t, bad) => {
-      msg.textContent = t; msg.classList.toggle('remote-bad', !!bad);
+      msg.textContent = t; msg.classList.toggle('remote-bad', !!bad); msg.classList.toggle('remote-wait', !bad && /\u2026$/.test(t));
       if (bad && minimal) setMinimal(false);     // a problem must not stay hidden behind the collapsed bar
     };
     const SECURE = 'PC screen locked — unlock the PC first (the lock screen and Windows security prompts can\'t be shown here).';
     const idleText = () => 'Ends after ' + Math.round(idleS / 60) + ' minutes without touches';
-    const okText = () => (trackpad ? 'Connected — drag to move the pointer, tap to click' : 'Connected — tap to click');
+    const ICONS = {   // simple stroke icons (24 grid) built with createElementNS, no external files
+      pointer: 'M5 3l14 7-6 2-2 6z',
+      keyboard: 'M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10',
+      keys: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3',
+      lock: 'M7 11h10a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2zM8 11V8a4 4 0 0 1 8 0v3',
+      fit: 'M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3',
+      expand: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+      shrink: 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7',
+    };
+    function icon(name) {
+      if (typeof document.createElementNS !== 'function' || !ICONS[name]) return null;
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', ICONS[name]);
+      svg.appendChild(p);
+      return svg;
+    }
+    const okText = () => (trackpad ? 'Connected \u00B7 drag to move' : 'Connected \u00B7 tap to click');
     const dpr = () => window.devicePixelRatio || 1;
 
     // ---- sheet + picture layout ----
@@ -219,17 +262,23 @@
     }
     function layout(reset) {
       fitSheet();
+      const osw = sw, osh = sh, obw = bw, obh = bh;
       sw = stage.clientWidth; sh = stage.clientHeight;
       const nw = rect ? rect.w : img.naturalWidth, nh = rect ? rect.h : img.naturalHeight;   // the picture IS the captured rect
       const f = fitSize(sw, sh, nw, nh);
       if (!f.w) return;
-      if (reset || Math.abs(f.w - bw) > 0.5 || Math.abs(f.h - bh) > 0.5) {
-        const k = bw ? f.w / bw : 1;
-        bw = f.w; bh = f.h;
-        img.style.width = bw + 'px'; img.style.height = bh + 'px';
-        view = clampView(reset ? { s: 1, x: 0, y: 0 } : { s: view.s, x: view.x * k, y: view.y * k }, sw, sh, bw, bh);
-      }
+      bw = f.w; bh = f.h;
+      img.style.width = bw + 'px'; img.style.height = bh + 'px';
+      // Always refit and clamp: a rotation can change the stage without changing the picture size (or the other way round).
+      view = reset ? clampView({ s: 1, x: 0, y: 0 }, sw, sh, bw, bh) : refitView(view, { sw: osw, sh: osh, bw: obw, bh: obh }, { sw, sh, bw, bh });
       paint();
+    }
+    // Resize / rotation signals come in bursts (ResizeObserver, visualViewport, window, orientationchange): one layout per frame.
+    function queueLayout() {
+      if (layoutQ) return;
+      layoutQ = 1;
+      const run = () => { layoutQ = 0; if (!sheet.hidden) layout(false); };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run); else run();
     }
     function paint() {
       img.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.s + ')';
@@ -254,18 +303,30 @@
     function setMinimal(v) {
       minimal = v;
       sheet.classList.toggle('remote-min', v);
-      handle.textContent = v ? 'Controls' : 'Hide controls';
+      handle.textContent = '';
+      const ic = icon(v ? 'shrink' : 'expand');
+      if (ic) handle.appendChild(ic); else handle.textContent = v ? 'Controls' : 'Hide controls';
+      handle.setAttribute('aria-label', v ? 'Show controls' : 'Hide controls');
       handle.setAttribute('aria-expanded', String(!v));
       requestAnimationFrame(() => layout(false));
     }
-    // After a rotation iOS reports stale sizes for a moment: lay out again a few times, refitting the picture.
-    function rotated() { for (const ms of [0, 150, 450]) setTimeout(() => { if (!sheet.hidden) layout(true); }, ms); }
 
-    function setImg(blob) {
+    // Decode off-screen first, then swap: the visible <img> never restarts a load (a swap per 100 ms would cancel slow decodes) and never
+    // shows a half-decoded picture.  Resolves false when the blob does not decode.
+    async function setImg(blob, current) {
       const u = URL.createObjectURL(blob);
+      try {
+        if (typeof Image === 'function') {
+          const probe = new Image();
+          probe.src = u;
+          if (probe.decode) await probe.decode();
+        }
+      } catch (e) { URL.revokeObjectURL(u); return false; }
+      if (!session || (current && !current())) { URL.revokeObjectURL(u); return false; }   // a newer picture won the race
       img.src = u;
       if (imgUrl) URL.revokeObjectURL(imgUrl);
       imgUrl = u;
+      return true;
     }
     function dropImg() {
       if (imgUrl) URL.revokeObjectURL(imgUrl);
@@ -274,12 +335,15 @@
       img.hidden = true;
       shown = false; rect = null; etag = '';
     }
+    function abortAll() { for (const f of Array.from(flights)) { f.stop = true; try { if (f.ctl) f.ctl.abort(); } catch (e) { /* already done */ } } }
 
     function toPin(text, bad) {
       session = '';
       clearTimeout(loopT); clearTimeout(momT);
+      abortAll(); fails = 0; reconnecting = false;
       dropImg();
       stage.hidden = tools.hidden = panel.hidden = cursorEl.hidden = true;
+      sheet.classList.toggle('remote-live', false);
       pinRow.hidden = help.hidden = false;
       setMinimal(false);
       endBtn.textContent = 'Close';
@@ -308,31 +372,59 @@
       stamps.push(t);
       while (stamps.length && t - stamps[0] > 2000) stamps.shift();
     }
+    // A frame request failed: transient (network, timeout, 5xx, 429, capture) = back off and show a calm "Reconnecting…"; the session is
+    // gone or the PC is locked = say so.  Returns nothing; the loop decides the wait from `fails`.
+    function frameFail(e) {
+      const i = errInfo(e);
+      if (i.status === 401 || i.code === 'session') { fail(e); return; }
+      if (i.code === 'secure_desktop' || (i.status === 409 && /locked|security/i.test(i.text))) { fails = 0; problem = SECURE; say(SECURE, true); errUntil = nowMs() + 1000; return; }
+      fails++;
+      errUntil = nowMs() + backoffMs(fails);
+      if (fails >= RECONNECT_AFTER && !reconnecting) { reconnecting = true; problem = 'Reconnecting…'; say(problem, false); }
+    }
     async function fetchFrame() {
-      inflight++;
       const sid = session, mine = ++seq;
-      const edge = frameEdge(bw, bh, dpr(), view.s, scale);
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const entry = { ctl, stop: false };
+      flights.add(entry);
+      const timer = ctl ? setTimeout(() => ctl.abort(), FRAME_TIMEOUT_MS) : 0;   // covers the headers AND the body
       try {
-        const res = await api('/api/remote/frame?w=' + edge + (etag ? '&e=' + etag : ''), { raw: true, headers: hdr() });
-        stamp();
+        const edge = frameEdge(bw, bh, dpr(), view.s, scale);
+        const res = await api('/api/remote/frame?w=' + edge + (etag ? '&e=' + etag : ''), { raw: true, headers: hdr(), signal: ctl ? ctl.signal : undefined });
         if (sid !== session) return;
-        if (problem) { problem = ''; needOk = true; }
         const r = parseRect(res.headers.get('X-Max-Rect'));
         const tag = res.headers.get('X-Max-Etag') || '';
-        if (res.status === 204) { quiet++; return; }   // nothing changed since the picture shown
+        const moved = !!r && (!rect || r.x !== rect.x || r.y !== rect.y || r.w !== rect.w || r.h !== rect.h);   // another resolution / DPI on the PC
+        if (res.status === 204) {                       // nothing changed since the picture shown
+          if (isStale(mine, shownSeq)) { stamp(); return; }
+          if (moved) { rect = r; etag = ''; if (shown) layout(true); }   // same pixels, another rect: refit and fetch a full frame next
+          else quiet++;
+          stamp(); lastOk = nowMs(); recovered();
+          return;
+        }
         const blob = await res.blob();
+        stamp(); lastOk = nowMs();
         quiet = 0;
-        if (sid !== session || mine < shownSeq) return;       // an older picture that arrived late
+        if (sid !== session || isStale(mine, shownSeq)) { recovered(); return; }   // an older picture that arrived late
+        if (!(await setImg(blob, () => sid === session && !isStale(mine, shownSeq)))) { if (sid === session && !isStale(mine, shownSeq)) etag = ''; return; }
         shownSeq = mine;
-        if (r && (!rect || r.x !== rect.x || r.y !== rect.y || r.w !== rect.w || r.h !== rect.h)) { rect = r; if (shown) layout(true); }
+        if (moved) { rect = r; if (shown) layout(true); }
         etag = /^[0-9a-f]{1,16}$/.test(tag) ? tag : '';
-        setImg(blob);
+        recovered();
       } catch (e) {
-        if (!fail(e)) errUntil = Math.max(errUntil, nowMs() + ERR_GAP_MS);
+        if (sid === session) {
+          if (!entry.stop) frameFail(e);   // stop = aborted on purpose (hidden, watchdog, end): not a failure
+        }
       } finally {
-        inflight = Math.max(0, inflight - 1);
+        clearTimeout(timer);
+        flights.delete(entry);
         if (session) pump();
       }
+    }
+    function recovered() {
+      fails = 0; errUntil = 0;
+      reconnecting = false;
+      if (problem) { problem = ''; if (shown) say(okText()); else needOk = true; }
     }
     function pump() {
       clearTimeout(loopT);
@@ -340,18 +432,32 @@
       const t = nowMs();
       const gap = quiet > 6 && t - lastSend > 2000 ? IDLE_GAP_MS : FRAME_GAP_MS;
       const wait = Math.max(lastStart + gap - t, errUntil - t, 0);
-      if (inflight < DEPTH && wait <= 0) { lastStart = t; fetchFrame(); }
-      loopT = setTimeout(pump, inflight < DEPTH ? Math.max(10, wait || gap) : 60);
+      const depth = fails ? 1 : DEPTH;                // failing: one probe at a time, no pile-up on the PC
+      if (flights.size < depth && wait <= 0) { lastStart = t; fetchFrame(); }
+      loopT = setTimeout(pump, flights.size < depth ? Math.max(10, wait || gap) : 60);
+    }
+    // Page hidden: stop and drop what is in flight.  Visible again: start at once with a clean slate (and no instant "stalled").
+    function resume() {
+      if (!session) return;
+      if (document.hidden) { clearTimeout(loopT); abortAll(); return; }
+      abortAll(); fails = 0; errUntil = 0; lastOk = nowMs(); stamps.length = 0;
+      pump();
     }
     function tick() {      // once a second: fps text, size adaption, idle countdown
       if (!session) return;
       const t = nowMs();
       while (stamps.length && t - stamps[0] > 2000) stamps.shift();
+      if (stalled(t, lastOk, document.hidden)) {      // nothing at all for STALL_MS: restart the loop
+        abortAll(); lastOk = t; errUntil = 0;
+        if (!reconnecting) { reconnecting = true; problem = 'Reconnecting…'; say(problem, false); }
+        pump();
+      }
       const fps = stamps.length / 2;
       fpsEl.textContent = document.hidden ? '' : (quiet > 6 ? 'still' : fps.toFixed(1) + ' fps');
       if (!document.hidden && quiet === 0 && stamps.length >= 6) scale = adaptScale(scale, fps);
       const left = Math.max(0, Math.round(idleS - (Date.now() - lastAct) / 1000));
-      ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s without a touch — touch the screen to keep going' : idleText();
+      ui.idle.textContent = left <= 60 ? 'Ending in ' + left + ' s. Touch the screen to keep going' : idleText();
+      ui.idle.classList.toggle('remote-warn', left <= 60);
       if (left <= 0) end('The remote session ended after ' + Math.round(idleS / 60) + ' minutes without touches.');
     }
 
@@ -521,9 +627,19 @@
       if (tag === 'button') b.type = 'button';
       return b;
     }
+    // A toolbar button: stroke icon over a short label. The label span is kept in .lbl so state changes never touch the icon.
+    function tb(name, label, fn) {
+      const b = mk('button', '', 'remote-btn remote-tb', fn);
+      const ic = icon(name);
+      if (ic) b.appendChild(ic);
+      b.setAttribute('title', label);
+      b.lbl = mk('span', label, 'remote-lbl');
+      b.appendChild(b.lbl);
+      return b;
+    }
     function setTrackpad(v) {
       trackpad = v;
-      ui.mode.textContent = v ? 'Mode: Trackpad' : 'Mode: Tap on screen';
+      ui.mode.lbl.textContent = 'Trackpad';
       ui.mode.setAttribute('aria-pressed', String(v));
       cursorEl.hidden = !v || !session;
       if (session) { if (v) { followCursor(); paint(); } if (!problem) say(okText()); }
@@ -531,7 +647,7 @@
     function setHold(v) {
       dragHold = v;
       ui.drag.setAttribute('aria-pressed', String(v));
-      ui.drag.textContent = v ? 'Drag lock: on' : 'Drag lock: off';
+      ui.drag.lbl.textContent = 'Drag lock';
     }
     function resetMods() { mods.length = 0; for (const b of ui.mods) b.setAttribute('aria-pressed', 'false'); }
     async function sendText() {
@@ -571,16 +687,15 @@
 
     function build() {
       tools.textContent = ''; keysBox.textContent = ''; clipBox.textContent = '';
-      ui.mode = mk('button', '', 'remote-btn', () => setTrackpad(!trackpad));
-      ui.kb = mk('button', 'Keyboard', 'remote-btn', () => { lastAct = Date.now(); kb.focus(); });
-      ui.keys = mk('button', 'Keys', 'remote-btn', () => { panel.hidden = !panel.hidden; ui.keys.setAttribute('aria-pressed', String(!panel.hidden)); requestAnimationFrame(() => layout(false)); });
+      ui.mode = tb('pointer', 'Trackpad', () => setTrackpad(!trackpad));
+      ui.kb = tb('keyboard', 'Keyboard', () => { lastAct = Date.now(); kb.focus(); });
+      ui.keys = tb('keys', 'Keys', () => { panel.hidden = !panel.hidden; ui.keys.setAttribute('aria-pressed', String(!panel.hidden)); requestAnimationFrame(() => layout(false)); });
       ui.keys.setAttribute('aria-pressed', 'false');
-      ui.drag = mk('button', '', 'remote-btn', () => setHold(!dragHold));
-      const fit = mk('button', 'Fit screen', 'remote-btn', () => { layout(true); cur = { x: 0.5, y: 0.5 }; paint(); });
+      ui.drag = tb('lock', 'Drag lock', () => setHold(!dragHold));
+      const fit = tb('fit', 'Fit', () => { layout(true); cur = { x: 0.5, y: 0.5 }; paint(); });
       tools.append(ui.mode, ui.kb, ui.keys, ui.drag, fit);
       ui.idle = mk('span', '', 'remote-idle');
       tools.appendChild(ui.idle);
-      tools.appendChild(mk('p', 'Two fingers: swipe to scroll, pinch to zoom, tap for right click. Long press = right click. Double tap = double click.', 'remote-note'));
 
       ui.mods = MODS.map(([m, label]) => {
         const b = mk('button', label, 'remote-btn', () => {
@@ -592,7 +707,10 @@
         return b;
       });
       keysBox.append(...ui.mods);
-      for (const [label, combo] of KEYS) keysBox.appendChild(mk('button', label, 'remote-btn', () => key(combo)));
+      for (const [i, [label, combo]] of KEYS.entries()) {
+        if (KEY_BREAKS.has(i)) keysBox.appendChild(mk('span', '', 'remote-brk'));   // groups: edit, arrows, navigation, shortcuts, windows, media
+        keysBox.appendChild(mk('button', label, 'remote-btn', () => key(combo)));
+      }
       keysBox.appendChild(mk('button', 'Windows keyboard', 'remote-btn', () => { resetMods(); input([{ t: 'key', keys: OSK }]); }));
       const lbl = mk('label', '', 'remote-check');
       const cb = document.createElement('input');
@@ -610,6 +728,7 @@
       });
       ui.clipCopy.hidden = true;
       clipBox.append(ui.clipSend, ui.clipGet, ui.clipOut, ui.clipCopy);
+      clipBox.appendChild(mk('p', 'Two fingers: scroll or pinch to zoom. Tap with two fingers or long press for right click. Double tap to double click.', 'remote-note'));
       clipBox.appendChild(mk('p', "Ctrl+Alt+Del can't be sent from a phone. Admin windows and the Windows lock screen can't be controlled.", 'remote-note'));
 
       for (const [n, f] of [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onCancel]]) stage.addEventListener(n, f);
@@ -618,16 +737,19 @@
       stage.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
       for (const n of ['gesturestart', 'gesturechange', 'gestureend']) sheet.addEventListener(n, (e) => e.preventDefault());
       handle.addEventListener('click', () => { lastAct = Date.now(); setMinimal(!minimal); });
+      img.addEventListener('error', () => { etag = ''; });   // a picture that cannot be drawn: ask for a full one
       img.addEventListener('load', () => {
         const first = !shown;
         shown = true; img.hidden = false;
         layout(first);
         if (first || needOk) { needOk = false; say(okText()); }
       });
-      window.addEventListener('resize', () => layout(false));
-      window.addEventListener('orientationchange', rotated);
-      if (window.visualViewport) { window.visualViewport.addEventListener('resize', () => layout(false)); window.visualViewport.addEventListener('scroll', fitSheet); }
-      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => layout(false)).observe(stage);
+      // Rotation / bars / keyboard: the stage's own size is the truth (ResizeObserver); the viewport events are the fallback.
+      window.addEventListener('resize', queueLayout);
+      window.addEventListener('orientationchange', queueLayout);
+      if (window.visualViewport) { window.visualViewport.addEventListener('resize', queueLayout); window.visualViewport.addEventListener('scroll', fitSheet); }
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(queueLayout).observe(stage);
+      window.addEventListener('online', () => { if (session) { fails = 0; errUntil = 0; pump(); } });
       sendBtn.addEventListener('click', sendText);
       typeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendText(); } });
       kb.addEventListener('keydown', (e) => {
@@ -645,7 +767,8 @@
       go.addEventListener('click', start);
       pinIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); start(); } });
       endBtn.addEventListener('click', end);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden && session) { stamps.length = 0; pump(); } });   // hidden = no polling
+      document.addEventListener('visibilitychange', resume);
+      window.addEventListener('pageshow', resume);   // hidden = no polling, visible = straight back
       window.addEventListener('pagehide', () => {
         if (session) { try { api('/api/remote/end', { method: 'POST', json: {}, headers: hdr(), keepalive: true }); } catch (e) { /* idle expiry ends it */ } }
       });
@@ -668,10 +791,11 @@
         session = r.session; idleS = r.idle_s > 0 ? r.idle_s : 300; lastAct = Date.now();
         pinRow.hidden = help.hidden = true;
         stage.hidden = tools.hidden = false;
+        sheet.classList.toggle('remote-live', true);
         endBtn.textContent = 'End';
         ui.idle.textContent = idleText();
         cur = { x: 0.5, y: 0.5 }; cursorEl.hidden = !trackpad;
-        problem = ''; etag = ''; quiet = 0; scale = 1; inflight = 0; errUntil = 0; stamps.length = 0; shownSeq = seq;
+        problem = ''; etag = ''; quiet = 0; scale = 1; errUntil = 0; stamps.length = 0; shownSeq = seq; fails = 0; reconnecting = false; lastOk = nowMs(); abortAll();
         say('Connecting…');
         fitSheet();
         pump();

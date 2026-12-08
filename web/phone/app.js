@@ -84,7 +84,7 @@
     let res;
     try {
       res = await fetch(path, { method: opt.method || 'GET', headers, body, cache: 'no-store', credentials: 'omit',
-                                keepalive: !!opt.keepalive });
+                                keepalive: !!opt.keepalive, signal: opt.signal });
     } catch (e) {
       throw new ApiError(0, 'Network error');
     }

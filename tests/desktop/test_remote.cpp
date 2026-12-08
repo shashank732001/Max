@@ -180,7 +180,7 @@ TEST_CASE("remote: held buttons are tracked and released") {
 
 TEST_CASE("remote: frames are scaled down, never up; grab failures give capture") {
   const Grabber g = [](const std::string& mode) {
-    CHECK(mode == "screen");
+    CHECK(mode == "primary");
     Bitmap b;
     b.width = 2000;
     b.height = 1000;
@@ -252,6 +252,67 @@ TEST_CASE("remote: mapping against the logical (DPI-virtualized) size misses bad
   const double logical_x = n * physical_w;
   const double wrong_physical = logical_x < 1280 ? logical_x * 1.5 : logical_x;
   CHECK(std::abs(wrong_physical - 1088) > 100);
+}
+
+TEST_CASE("remote: primary-monitor points map onto the virtual desktop, whatever sits left of or above the primary") {
+  struct Layout { DesktopRect primary, world; };
+  const Layout layouts[] = {
+      {{0, 0, 1920, 1080}, {0, 0, 1920, 1080}},                 // one monitor: same as norm_to_abs
+      {{0, 0, 1920, 1200}, {0, 0, 2720, 1200}},                 // primary left, a 800x600 on the right
+      {{0, 0, 1920, 1080}, {-2560, 0, 4480, 1440}},             // a 2560x1440 left of the primary (negative origin)
+      {{0, 0, 1920, 1080}, {0, -1080, 1920, 2160}},             // a monitor above the primary
+      {{0, 0, 2160, 3840}, {-1920, -300, 4080, 4140}},          // portrait primary, one left and higher
+  };
+  for (const auto& L : layouts) {
+    const DesktopRect& p = L.primary;
+    const DesktopRect& w = L.world;
+    for (int px = 0; px < p.w; px += std::max(1, p.w / 61)) {
+      for (const double frac : {0.0, 0.5, 0.99}) {
+        const int a = norm_to_abs_in((px + frac) / p.w, p.x, p.w, w.x, w.w);
+        CHECK(a >= 0);
+        CHECK(a <= 65535);
+        const int hit = w.x + abs_to_pixel(a, w.w);  // the virtual-desktop pixel Windows picks
+        CHECK(std::abs(hit - (p.x + px)) <= 1);
+        CHECK(hit >= p.x - 1);
+        CHECK(hit <= p.x + p.w);
+      }
+    }
+    for (int py = 0; py < p.h; py += std::max(1, p.h / 61)) {
+      const int a = norm_to_abs_in((py + 0.5) / p.h, p.y, p.h, w.y, w.h);
+      CHECK(std::abs(w.y + abs_to_pixel(a, w.h) - (p.y + py)) <= 1);
+    }
+    // the corners land on the primary's own corners, never on a neighbour
+    CHECK(w.x + abs_to_pixel(norm_to_abs_in(0, p.x, p.w, w.x, w.w), w.w) == p.x);
+    CHECK(w.x + abs_to_pixel(norm_to_abs_in(1, p.x, p.w, w.x, w.w), w.w) == p.x + p.w - 1);
+    CHECK(w.y + abs_to_pixel(norm_to_abs_in(-5, p.y, p.h, w.y, w.h), w.h) == p.y);
+    CHECK(w.y + abs_to_pixel(norm_to_abs_in(9, p.y, p.h, w.y, w.h), w.h) == p.y + p.h - 1);
+  }
+  // when the primary is the whole desktop it is exactly norm_to_abs
+  for (const double n : {0.0, 0.13, 0.5, 0.77, 1.0}) CHECK(norm_to_abs_in(n, 0, 1920, 0, 1920) == norm_to_abs(n, 1920));
+  CHECK(norm_to_abs_in(0.5, 0, 0, 0, 100) == 0);
+  CHECK(norm_to_abs_in(0.5, 0, 100, 0, 0) == 0);
+}
+
+TEST_CASE("remote: a frame's etag changes with the captured rect and the capture is retried once") {
+  Bitmap b;
+  b.width = 40;
+  b.height = 20;
+  b.bgra.assign(40 * 20 * 4, 0x22);
+  int grabs = 0;
+  const Grabber g = [&](const std::string& mode) {
+    CHECK(mode == "primary");
+    ++grabs;
+    return grabs == 1 ? GrabResult{std::nullopt, "x"} : GrabResult{b, ""};  // the first copy fails (resolution changed mid-grab)
+  };
+  const JpegEncoder enc = [](const Bitmap&, int, int) { return std::vector<uint8_t>{0xFF, 0xD8}; };
+  std::string code;
+  const auto f = remote_frame(100, code, g, enc);
+  REQUIRE(f);
+  CHECK(grabs == 2);
+  b.left = 1920;  // the same pixels from another monitor are another picture
+  const auto other = remote_frame(100, code, g, enc, f->etag);
+  REQUIRE(other);
+  CHECK_FALSE(other->same);
 }
 
 TEST_CASE("remote: wheel steps are fractional and go straight to the backend in 1/120 units") {

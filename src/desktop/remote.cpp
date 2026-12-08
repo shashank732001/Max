@@ -189,6 +189,14 @@ int norm_to_abs(double n, int extent) {
   return static_cast<int>(a > 65535 ? 65535 : a);
 }
 
+int norm_to_abs_in(double n, int shown_origin, int shown_extent, int world_origin, int world_extent) {
+  if (shown_extent < 1 || world_extent < 1) return 0;
+  const long long px = static_cast<long long>(shown_origin) - world_origin + norm_to_pixel(n, shown_extent);  // pixel inside the world
+  const long long inside = px < 0 ? 0 : (px > world_extent - 1 ? world_extent - 1 : px);
+  const long long a = ((2 * inside + 1) * 65536 + world_extent) / (2LL * world_extent);
+  return static_cast<int>(a > 65535 ? 65535 : a);
+}
+
 int abs_to_pixel(int a, int extent) { return static_cast<int>(static_cast<long long>(a) * extent / 65536); }
 
 namespace {
@@ -204,8 +212,8 @@ struct DpiScope {
 };
 
 /// Cheap change detector (8 bytes per step, ~3 ms for a two-monitor desktop); not a security hash.
-uint64_t pixel_hash(const std::vector<uint8_t>& px, int salt) {
-  uint64_t h = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(salt) * 0x9E3779B97F4A7C15ull;
+uint64_t pixel_hash(const std::vector<uint8_t>& px, uint64_t salt) {
+  uint64_t h = 0xcbf29ce484222325ull ^ salt * 0x9E3779B97F4A7C15ull;
   size_t i = 0;
   for (; i + 8 <= px.size(); i += 8) {
     uint64_t w;
@@ -223,17 +231,32 @@ DesktopRect virtual_desktop_rect() {
   return {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)};
 }
 
+DesktopRect primary_monitor_rect() {
+  DpiScope dpi;
+  const POINT origin{0, 0};
+  const HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) return {};
+  return {mi.rcMonitor.left, mi.rcMonitor.top, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left), static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top)};
+}
+
 std::optional<RemoteFrame> remote_frame(int max_edge, std::string& code, const Grabber& g, const JpegEncoder& e, uint64_t if_etag) {
   if (!g && !make_win32_remote_input()->input_desktop_is_default()) { code = "secure_desktop"; return std::nullopt; }
   try {
-    const GrabResult gr = (g ? g : make_win32_grabber())("screen");
+    const Grabber grab = g ? g : make_win32_grabber();
+    GrabResult gr = grab("primary");
+    if (!gr.image) gr = grab("primary");  // one retry: a resolution or DPI change mid-grab fails the copy once, the next read is right
     if (!gr.image) { code = "capture"; return std::nullopt; }
     const auto [w, h] = scaled_size(gr.image->width, gr.image->height, max_edge);
     RemoteFrame f;
     f.w = w;
     f.h = h;
     f.rect = {gr.image->left, gr.image->top, gr.image->width, gr.image->height};
-    f.etag = pixel_hash(gr.image->bgra, max_edge);
+    // The salt covers the requested size and the captured rect, so another resolution or monitor never answers "unchanged".
+    const uint64_t salt = (static_cast<uint64_t>(max_edge) << 48) ^ (static_cast<uint64_t>(static_cast<uint32_t>(gr.image->width)) << 32) ^
+                          (static_cast<uint64_t>(static_cast<uint32_t>(gr.image->height)) << 16) ^ static_cast<uint32_t>(gr.image->left * 31 + gr.image->top);
+    f.etag = pixel_hash(gr.image->bgra, salt);
     if (if_etag && if_etag == f.etag) {
       f.same = true;
       return f;
@@ -254,13 +277,14 @@ class Win32RemoteInput final : public RemoteInputBackend {
     if (nx < 0 || ny < 0) { nx = last_x_; ny = last_y_; }
     last_x_ = nx;
     last_y_ = ny;
-    DpiScope dpi;  // the picture is the physical virtual desktop; so is the pointer, whatever this exe's manifest says
-    const DesktopRect r = virtual_desktop_rect();
-    if (r.w < 1 || r.h < 1) throw OsError("Windows gave no screen size");
+    DpiScope dpi;  // the picture is the physical primary monitor; so is the pointer, whatever this exe's manifest says
+    const DesktopRect r = virtual_desktop_rect();  // read afresh: ABSOLUTE|VIRTUALDESK normalises over this
+    const DesktopRect p = primary_monitor_rect();
+    if (r.w < 1 || r.h < 1 || p.w < 1 || p.h < 1) throw OsError("Windows gave no screen size");
     INPUT in{};
     in.type = INPUT_MOUSE;
-    in.mi.dx = static_cast<LONG>(norm_to_abs(nx, r.w));
-    in.mi.dy = static_cast<LONG>(norm_to_abs(ny, r.h));
+    in.mi.dx = static_cast<LONG>(norm_to_abs_in(nx, p.x, p.w, r.x, r.w));
+    in.mi.dy = static_cast<LONG>(norm_to_abs_in(ny, p.y, p.h, r.y, r.h));
     in.mi.dwFlags = static_cast<DWORD>(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE | flags);
     in.mi.mouseData = static_cast<DWORD>(data);
     if (SendInput(1, &in, sizeof(INPUT)) != 1) throw OsError("Windows refused the mouse input");

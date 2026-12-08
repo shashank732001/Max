@@ -3,6 +3,9 @@
 #remote-sheet {
   position: fixed;
   inset: 0;  /* remote.js narrows it to the visual viewport (iOS toolbars, keyboard) */
+  height: 100vh;
+  height: 100dvh;  /* the dynamic viewport: no stripe under the picture while the browser bars move */
+  box-sizing: border-box;
   z-index: 8;
   display: flex;
   flex-direction: column;
@@ -46,6 +49,7 @@
   position: relative;
   flex: 1 1 auto;
   min-height: 120px;
+  min-width: 0;  /* a flex/grid child may shrink below the picture's size: the stage size must follow the screen, not the picture */
   overflow: hidden;
   touch-action: none;
   border: 0;  /* a border would shift the touch origin from the picture's: the picture fills the padding box */

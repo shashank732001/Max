@@ -25,7 +25,7 @@ class RemoteDesktop {
   struct Frame {
     std::vector<uint8_t> jpeg;  // empty when `same`
     int w = 0, h = 0;           // the JPEG's size
-    int rx = 0, ry = 0, rw = 0, rh = 0;  // the captured rect on the virtual desktop (physical pixels): the picture covers exactly this
+    int rx = 0, ry = 0, rw = 0, rh = 0;  // the captured rect = the primary monitor (physical pixels): the picture covers exactly this
     uint64_t etag = 0;
     bool same = false;          // unchanged since `if_etag`: no picture
   };

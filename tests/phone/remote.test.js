@@ -183,6 +183,50 @@ function el(tag) {
 }
 const ids = {};
 for (const id of ['remote-sheet', 'remote-pin-row', 'remote-pin', 'remote-go', 'remote-msg', 'remote-stage', 'remote-img', 'remote-cursor', 'remote-kb', 'remote-panel', 'remote-help', 'remote-tools', 'remote-type', 'remote-send', 'remote-keys', 'remote-clip', 'remote-end', 'remote-handle', 'remote-fps']) ids[id] = el('x');
+// Reliability helpers: exponential backoff with a cap, stale frames, stall watchdog.
+assert.strictEqual(P.backoffMs(0), 0);
+assert.strictEqual(P.backoffMs(1), 300);
+assert.strictEqual(P.backoffMs(2), 600);
+assert.strictEqual(P.backoffMs(3), 1200);
+assert.strictEqual(P.backoffMs(5), 4000);
+assert.strictEqual(P.backoffMs(500), 4000);
+assert.strictEqual(P.backoffMs(NaN), 0);
+assert.ok(P.backoffMs(4) > P.backoffMs(3));
+assert.strictEqual(P.isStale(4, 5), true);
+assert.strictEqual(P.isStale(5, 5), false);
+assert.strictEqual(P.isStale(6, 5), false);
+assert.strictEqual(P.stalled(10000, 1000, false), true);
+assert.strictEqual(P.stalled(3000, 1000, false), false);
+assert.strictEqual(P.stalled(99999, 1000, true), false, 'hidden page is never stalled');
+
+// Rotation: portrait phone -> landscape stage, picture 1920x1080 (primary monitor).
+{
+  const port = { sw: 390, sh: 700 }, land = { sw: 700, sh: 390 };
+  const fp = P.fitSize(port.sw, port.sh, 1920, 1080), fl = P.fitSize(land.sw, land.sh, 1920, 1080);
+  const op = { sw: port.sw, sh: port.sh, bw: fp.w, bh: fp.h }, nl = { sw: land.sw, sh: land.sh, bw: fl.w, bh: fl.h };
+  // unzoomed: centred in both
+  let v = P.refitView(P.clampView({ s: 1, x: 0, y: 0 }, op.sw, op.sh, op.bw, op.bh), op, nl);
+  assert.deepEqual(v, P.clampView({ s: 1, x: 0, y: 0 }, nl.sw, nl.sh, nl.bw, nl.bh));
+  // zoomed: the picture point under the stage centre stays under it, and the view stays clamped
+  const z2 = P.zoomAt({ s: 1, x: (op.sw - op.bw) / 2, y: (op.sh - op.bh) / 2 }, 3, 300, 100, op.sw, op.sh, op.bw, op.bh);
+  const before = P.toNorm(z2, op.bw, op.bh, op.sw / 2, op.sh / 2);
+  v = P.refitView(z2, op, nl);
+  const after = P.toNorm(v, nl.bw, nl.bh, nl.sw / 2, nl.sh / 2);
+  assert.ok(Math.abs(before.x - after.x) < 1e-9 && Math.abs(before.y - after.y) < 1e-9);
+  assert.ok(v.x <= 0 && v.x >= nl.sw - nl.bw * v.s - 1e-9 && v.y <= 0 && v.y >= nl.sh - nl.bh * v.s - 1e-9);
+  assert.deepEqual(P.clampView(v, nl.sw, nl.sh, nl.bw, nl.bh), v);
+  // a touch at the stage centre maps to the same picture point before and after rotating back
+  const back = P.refitView(v, nl, op);
+  const again = P.toNorm(back, op.bw, op.bh, op.sw / 2, op.sh / 2);
+  assert.ok(Math.abs(before.x - again.x) < 1e-9 && Math.abs(before.y - again.y) < 1e-9);
+  // unknown old size (first layout) = fresh fit
+  assert.deepEqual(P.refitView({ s: 1, x: 5, y: 5 }, { sw: 0, sh: 0, bw: 0, bh: 0 }, nl), P.clampView({ s: 1, x: 0, y: 0 }, nl.sw, nl.sh, nl.bw, nl.bh));
+}
+// Primary monitor rect: [0,1] -> the PC pixel inside the primary (origin 0,0 whatever is left of it), exactly like the server.
+assert.deepEqual(P.pcPoint({ x: 0, y: 0 }, { x: 0, y: 0, w: 1920, h: 1080 }), { x: 0, y: 0 });
+assert.deepEqual(P.pcPoint({ x: 1, y: 1 }, { x: 0, y: 0, w: 1920, h: 1080 }), { x: 1919, y: 1079 });
+assert.deepEqual(P.pcPoint({ x: 0.5, y: 0.5 }, { x: 0, y: 0, w: 1920, h: 1080 }), { x: 960, y: 540 });
+
 const sb2 = { URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, setInterval() { return 1; }, setTimeout() { return 1; }, clearTimeout() {},
   requestAnimationFrame: (f) => f(), navigator: {}, Array, Math, Date, String, Map, RegExp, Promise,
   document: { getElementById: (i) => ids[i], createElement: el, createTextNode: (t) => ({ t }), addEventListener() {}, hidden: false } };

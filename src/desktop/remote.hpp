@@ -1,5 +1,5 @@
 // Phone remote control: validated mouse/key/text events from the phone, injected with SendInput, plus a JPEG frame of the
-// whole virtual desktop.  Nothing here logs, stores or echoes coordinates, keys, text or pixels; errors are static strings.
+// PRIMARY monitor.  Nothing here logs, stores or echoes coordinates, keys, text or pixels; errors are static strings.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -16,7 +16,7 @@ namespace max::desktop {
 
 struct RemoteOp {
   enum K { Move, Down, Up, Wheel, HWheel, Keys, Text } k = Move;
-  double x = 0, y = 0;  // normalized [0,1] over the whole virtual desktop
+  double x = 0, y = 0;  // normalized [0,1] over the primary monitor
   int button = 0;       // 0 L, 1 R, 2 M
   int amount = 0;       // wheel units, 120 = one notch, any size from 1 (Wheel: positive scrolls the content down)
   std::vector<KeyEvent> keys;
@@ -45,8 +45,9 @@ RemoteSendResult send_remote_ops(const std::vector<RemoteOp>&, RemoteInputBacken
 /// Releases every held button (session end).
 void release_held(RemoteInputBackend&, std::array<bool, 3>& held_buttons);
 
-// ---- Pointer geometry.  The phone sends a point as [0,1] over the picture; the picture is the captured rect (the whole virtual desktop in
-// PHYSICAL pixels).  SendInput ABSOLUTE|VIRTUALDESK takes 0..65535 over that same rect, so the only work is rounding exactly.
+// ---- Pointer geometry.  The phone sends a point as [0,1] over the picture; the picture is the PRIMARY monitor in PHYSICAL pixels.
+// SendInput ABSOLUTE|VIRTUALDESK takes 0..65535 over the whole virtual desktop, so a primary-monitor pixel is shifted by the primary's
+// offset inside the virtual desktop (negative-origin monitors left of / above the primary) and then rounded exactly.
 struct DesktopRect {
   int x = 0, y = 0, w = 0, h = 0;  // top-left (negative left of / above the primary monitor) and size
 };
@@ -56,14 +57,20 @@ int norm_to_pixel(double n, int extent);
 int norm_to_abs(double n, int extent);
 /// What Windows makes of an absolute value: floor(a * extent / 65536).  For tests.
 int abs_to_pixel(int a, int extent);
+/// One axis of a point [0,1] over `shown` (a rect inside `world`, both given as origin + extent in the same physical pixels): the absolute
+/// value (0..65535) that lands on the centre of that pixel of `world`.  `shown` == `world` is norm_to_abs.
+int norm_to_abs_in(double n, int shown_origin, int shown_extent, int world_origin, int world_extent);
 /// The whole virtual desktop in physical pixels, read in a per-monitor-DPI-aware thread scope exactly like the grabber (so it matches the
 /// captured picture whatever the host exe's own DPI awareness is).  Zero size on failure.
 DesktopRect virtual_desktop_rect();
+/// The primary monitor (the one holding (0,0)) in physical pixels, same scope.  Read afresh on every call so a resolution or DPI change is
+/// picked up.  Zero size on failure.
+DesktopRect primary_monitor_rect();
 
 struct RemoteFrame {
   std::vector<uint8_t> jpeg;  // empty when `same`
   int w = 0, h = 0;           // the JPEG's size
-  DesktopRect rect;           // what was captured (w x h scaled from rect.w x rect.h)
+  DesktopRect rect;           // what was captured: the primary monitor (w x h scaled from rect.w x rect.h)
   uint64_t etag = 0;          // hash of the captured pixels and the requested size; never 0
   bool same = false;          // the pixels match `if_etag`: nothing was encoded
 };

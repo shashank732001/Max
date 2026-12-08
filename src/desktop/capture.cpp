@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include "desktop/desktop.hpp"
+#include "desktop/remote.hpp"
 
 namespace max::desktop {
 
@@ -107,6 +108,10 @@ Grabber make_win32_grabber() {
   return [](const std::string& mode) -> GrabResult {
     try {
       DpiScope dpi;
+      if (mode == "primary") {  // the phone remote: the monitor holding (0,0), read afresh each time
+        const DesktopRect p = primary_monitor_rect();
+        return grab_rect(p.x, p.y, p.w, p.h);
+      }
       if (mode == "screen")
         return grab_rect(GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN),
                          GetSystemMetrics(SM_CYVIRTUALSCREEN));

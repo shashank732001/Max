@@ -34,7 +34,7 @@ struct Item {
 };
 
 struct Fonts {
-  ComPtr<IDWriteTextFormat> body, small_text, hint, caption, banner, title, button, icons;
+  ComPtr<IDWriteTextFormat> body, small_text, hint, caption, banner, title, button, icons, display;
 };
 
 class View {

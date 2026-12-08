@@ -3,28 +3,33 @@
 :root {
   color-scheme: dark light;
 
-  /* Surfaces and text: one neutral ramp. Dark is the default, light follows the system. */
-  --bg: #202020;
-  --surface: #2B2B2B;
-  --surface-2: #343434;
-  --line: rgba(255, 255, 255, 0.09);
-  --line-strong: rgba(255, 255, 255, 0.16);
-  --text: #F5F5F5;
-  --text-2: #CFCFCF;
-  --muted: #A0A0A0;
-  --scrim: rgba(0, 0, 0, 0.55);
+  /* Surfaces and text: ink ramp (dark default, warm paper in light). Shared with the PC app. */
+  --bg: #0E1116;
+  --surface: #161A21;
+  --surface-2: #1D222B;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --text: #ECEFF4;
+  --text-2: #C3CAD6;
+  --muted: #9AA3B2;
+  --scrim: rgba(5, 7, 10, 0.62);
+  --lift: none;   /* shadows exist only in light */
 
-  /* One accent. Fill carries white text (5.9:1); accent-text is the readable shade on the surface. */
-  --accent: #0067C0;
-  --accent-hover: #1A78C8;
-  --on-accent: #FFFFFF;
-  --accent-text: #60CDFF;
-  --focus: #60CDFF;
+  /* Max teal. Fill carries ink text; accent-text is the readable teal on the surface. */
+  --accent: #19C2A0;
+  --accent-hover: #3FD9B8;
+  --on-accent: #0E1116;
+  --accent-text: #3FD9B8;
+  --focus: #3FD9B8;
+  --orb-hi: #3FD9B8;
+  --orb-mid: #19C2A0;
+  --orb-rim: #0E8F9E;
 
-  --danger: #FF99A4;
-  --danger-fill: #C42B1C;
-  --ok: #6CCB5F;
-  --warn: #FCD25A;
+  --danger: #F0524F;
+  --danger-fill: #F0524F;
+  --ok: #19C2A0;
+  --warn: #F5A524;
+  --warn-text: #F5A524;
 
   /* Spacing (4px grid) */
   --sp-1: 4px;
@@ -40,13 +45,14 @@
   --r-md: 12px;
 
   /* Type scale */
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
-  --fs-xs: 12px;
+  --fs-xs: 13px;
   --fs-sm: 14px;
   --fs-md: 16px;
   --fs-lg: 18px;
   --fs-xl: 22px;
+  --fs-display: 28px;
 
   /* Motion */
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -66,22 +72,26 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #F3F3F3;
+    --bg: #F6F4EF;
     --surface: #FFFFFF;
-    --surface-2: #EBEBEB;
-    --line: rgba(0, 0, 0, 0.1);
-    --line-strong: rgba(0, 0, 0, 0.2);
-    --text: #1A1A1A;
-    --text-2: #444444;
-    --muted: #666666;
-    --scrim: rgba(0, 0, 0, 0.35);
-    --accent-hover: #0F5EA8;
-    --accent-text: #005FB8;
-    --focus: #005FB8;
-    --danger: #B3261E;
-    --danger-fill: #C42B1C;
-    --ok: #0F7B0F;
-    --warn: #8A5A00;
+    --surface-2: #EEEBE4;
+    --line: rgba(20, 20, 20, 0.10);
+    --line-strong: rgba(20, 20, 20, 0.2);
+    --text: #16181D;
+    --text-2: #3C424D;
+    --muted: #5E6573;
+    --scrim: rgba(22, 24, 29, 0.38);
+    --lift: 0 1px 2px rgba(20, 20, 20, 0.06), 0 2px 6px rgba(20, 20, 20, 0.05);
+    --accent: #0A7F6A;
+    --accent-hover: #086B59;
+    --on-accent: #FFFFFF;
+    --accent-text: #0A7F6A;
+    --focus: #0A7F6A;
+    --danger: #C4302B;
+    --danger-fill: #C4302B;
+    --ok: #0A7F6A;
+    --warn: #F5A524;
+    --warn-text: #9A5B00;
   }
 }
 
@@ -117,10 +127,11 @@ html, body {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
+  box-shadow: var(--lift);
 }
 
-h1 { margin: 0; font-size: var(--fs-xl); font-weight: 500; line-height: 1.2; }
-h2 { margin: 0; font-size: var(--fs-lg); font-weight: 500; line-height: 1.3; }
+h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
 p { margin: 0; }
 .muted { color: var(--muted); }
 .small { font-size: var(--fs-sm); line-height: 1.45; }
@@ -240,7 +251,7 @@ summary:focus-visible {
   padding: var(--sp-6) var(--sp-5);
   margin-block: auto;
 }
-.pair-card h1 { margin-bottom: var(--sp-2); }
+.pair-card h1 { margin-bottom: var(--sp-2); font-size: var(--fs-display); }
 .pair-card label {
   display: block;
   margin: var(--sp-5) 0 var(--sp-2);
@@ -282,10 +293,12 @@ summary:focus-visible {
   min-width: 0;
   line-height: 1.2;
 }
-.brand-text h1 { font-size: var(--fs-lg); }
+.brand-text h1 { font-size: 20px; }
 #status-text {
   font-size: var(--fs-xs);
+  font-weight: 500;
   line-height: 16px;
+  transition: color var(--dur-2) var(--ease);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -296,16 +309,9 @@ summary:focus-visible {
   gap: 0;
   flex: none;
 }
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: none;
-}
-.dot.ok { background: var(--ok); }
-.dot.warn { background: var(--warn); }
-.dot.bad { background: var(--danger); }
+#main[data-conn="bad"] #status-text { color: var(--danger); }
+#main:not([data-orb="idle"]):not([data-conn="bad"]) #status-text { color: var(--accent-text); }
+#main[data-orb="confirming"] #status-text { color: var(--warn-text); }
 
 /* ---- Chat: you on a raised surface, Max as plain text ---- */
 .chat {
@@ -319,14 +325,29 @@ summary:focus-visible {
   gap: var(--sp-3);
   padding: var(--sp-4) var(--col);
 }
-.chat:empty::before {
-  content: "Ask Max, or hold the mic to talk";
-  margin: auto;
-  padding: 0 var(--sp-6);
-  color: var(--muted);
+#main.empty .chat { display: none; }
+#main:not(.empty) .hero { display: none; }
+
+/* Empty state: the orb is the whole picture, then one plain line. */
+.hero {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-6);
   text-align: center;
-  font-size: var(--fs-md);
-  line-height: 1.4;
+}
+.hero-text { max-width: 22ch; display: flex; flex-direction: column; gap: var(--sp-2); }
+.hero-text h2 { font-size: var(--fs-display); line-height: 1.15; text-wrap: balance; }
+.hero-text p { font-size: var(--fs-md); }
+@media (orientation: landscape) and (max-height: 520px) {
+  .hero { flex-direction: row; gap: var(--sp-6); padding-block: var(--sp-2); }
+  .hero-text { max-width: 26ch; text-align: left; }
+  .hero-text h2 { font-size: 24px; }
+  .orb.xl { --o: 104px; }
 }
 .bubble {
   max-width: 85%;
@@ -340,6 +361,7 @@ summary:focus-visible {
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-md) var(--r-md) var(--sp-1) var(--r-md);
   background: var(--surface-2);
+  border: 1px solid var(--line);
 }
 .bubble.max {
   align-self: flex-start;
@@ -365,7 +387,7 @@ summary:focus-visible {
   padding: var(--sp-2) var(--col) var(--sp-3);
 }
 .dock > .card, .dock > .notice, .dock > .btn, .dock > .chips { max-width: 100%; }
-.confirm { padding: var(--sp-4); }
+.confirm { padding: var(--sp-4); border-color: rgba(245, 165, 36, 0.55); }
 .confirm p { margin-bottom: var(--sp-3); font-size: var(--fs-md); line-height: 1.4; overflow-wrap: anywhere; }
 .row { display: flex; gap: var(--sp-2); }
 .row .btn { flex: 1; }
@@ -430,7 +452,7 @@ summary:focus-visible {
 .chip:active { background: var(--surface-2); }
 .chip:disabled { opacity: 0.45; cursor: default; }
 
-/* ---- Mic (hold to talk): the one filled accent control on the main screen ---- */
+/* ---- Mic (hold to talk): teal like the orb; held, it listens the way the orb does ---- */
 .mic-wrap {
   position: relative;
   flex: none;
@@ -442,16 +464,31 @@ summary:focus-visible {
 .ring {
   position: absolute;
   inset: 0;
-  border-radius: var(--r-md);
+  border-radius: 10px;
   border: 2px solid var(--accent-text);
   opacity: 0;
   transform: scale(1);
   pointer-events: none;
 }
 .ring.live {
-  opacity: calc(0.25 + var(--lvl, 0) * 0.75);
-  transform: scale(calc(1 + var(--lvl, 0) * 0.3));
+  opacity: calc(0.2 + var(--lvl, 0) * 0.6);
+  transform: scale(calc(1 + var(--lvl, 0) * 0.18));
   transition: transform 90ms linear, opacity 90ms linear;
+}
+/* Two sonar rings, same rhythm as the orb. */
+.ring::before, .ring::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1.5px solid var(--accent-text);
+  opacity: 0;
+}
+.ring.live::before { animation: sonar-sq 1.8s ease-out infinite; }
+.ring.live::after { animation: sonar-sq 1.8s ease-out 0.9s infinite; }
+@keyframes sonar-sq {
+  from { transform: scale(0.92); opacity: 0.7; }
+  to { transform: scale(1.7); opacity: 0; }
 }
 .mic {
   position: relative;
@@ -469,12 +506,96 @@ summary:focus-visible {
   -webkit-user-select: none;
   user-select: none;
   cursor: pointer;
-  transition: background-color var(--dur-1) var(--ease);
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .mic svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .mic:active { background: var(--accent-hover); }
-.mic.recording { background: var(--danger-fill); }
+.mic.recording, .mic.recording:active { background: var(--orb-rim); color: #fff; }
 .mic:disabled { opacity: 0.45; }
+
+/* ---- The Max orb ----
+   A sphere: highlight upper left, teal body, deep rim, one thin specular arc. Every state is CSS only, driven by
+   #main[data-orb]. The halo exists only while Max is doing something; at rest the orb just breathes. */
+.orb {
+  --o: 40px;          /* footprint: the sphere plus room for rings */
+  --ci: 22%;          /* sphere inset */
+  --ct: 2px;          /* comet and ring weight */
+  --rs: 1.75;         /* how far a sonar ring travels */
+  position: relative;
+  display: block;
+  flex: none;
+  width: var(--o);
+  height: var(--o);
+}
+.orb.sm { --o: 40px; --ct: 2.5px; }
+.orb.xl { --o: 168px; --ct: 3px; }
+.orb > span { position: absolute; border-radius: 50%; pointer-events: none; }
+
+.orb-core {
+  inset: var(--ci);
+  background: radial-gradient(circle at 31% 27%, var(--orb-hi) 0%, var(--orb-mid) 46%, var(--orb-rim) 100%);
+  box-shadow: inset calc(var(--o) * -0.035) calc(var(--o) * -0.05) calc(var(--o) * 0.07) rgba(4, 44, 56, 0.4);
+  animation: orb-breathe 4s ease-in-out infinite;
+  transition: box-shadow var(--dur-2) var(--ease);
+}
+.orb-core::before {   /* specular arc */
+  content: "";
+  position: absolute;
+  inset: 9%;
+  border-radius: 50%;
+  border: max(1px, calc(var(--o) * 0.011)) solid transparent;
+  border-top-color: rgba(255, 255, 255, 0.78);
+  border-left-color: rgba(255, 255, 255, 0.5);
+  -webkit-mask-image: linear-gradient(140deg, #000 18%, transparent 52%);
+  mask-image: linear-gradient(140deg, #000 18%, transparent 52%);
+  transform: rotate(-8deg);
+}
+.orb-ring {
+  inset: var(--ci);
+  border: 1.5px solid var(--orb-hi);
+  opacity: 0;
+}
+.orb-comet {
+  inset: calc(var(--ci) - 7%);
+  opacity: 0;
+  background: conic-gradient(from 0deg, transparent 0deg 215deg, rgba(63, 217, 184, 0.15) 215deg, #3FD9B8 352deg, transparent 353deg);
+  -webkit-mask-image: radial-gradient(farthest-side, transparent calc(100% - var(--ct) - 0.5px), #000 calc(100% - var(--ct)));
+  mask-image: radial-gradient(farthest-side, transparent calc(100% - var(--ct) - 0.5px), #000 calc(100% - var(--ct)));
+}
+.orb-dash {
+  inset: calc(var(--ci) - 7%);
+  opacity: 0;
+  border: calc(var(--ct) * 0.75) dashed var(--orb-mid);
+}
+
+/* Off (checking, not ready, offline): a quiet grey sphere, nothing moves. */
+#main:not([data-conn="ok"]) .orb { --orb-hi: #8D96A6; --orb-mid: #646D7C; --orb-rim: #3E4552; }
+#main:not([data-conn="ok"]) .orb-core { animation: none; }
+#main[data-conn="bad"] .orb { --orb-hi: #F58582; --orb-mid: #F0524F; --orb-rim: #9B2B29; }
+
+#main[data-conn="ok"][data-orb="listening"] .orb-core,
+#main[data-conn="ok"][data-orb="thinking"] .orb-core,
+#main[data-conn="ok"][data-orb="speaking"] .orb-core,
+#main[data-conn="ok"][data-orb="confirming"] .orb-core {
+  box-shadow: inset calc(var(--o) * -0.035) calc(var(--o) * -0.05) calc(var(--o) * 0.07) rgba(4, 44, 56, 0.4),
+    0 0 calc(var(--o) * 0.09) rgba(25, 194, 160, 0.5);
+}
+#main[data-orb="listening"] .orb-core { animation: none; }
+#main[data-orb="listening"] .orb-ring { animation: orb-sonar 1.9s ease-out infinite; }
+#main[data-orb="listening"] .orb-ring.r2 { animation-delay: 0.95s; }
+#main[data-orb="thinking"] .orb-core { animation: none; }
+#main[data-orb="thinking"] .orb-comet { opacity: 1; animation: orb-spin 1.2s linear infinite; }
+#main[data-orb="speaking"] .orb-core { animation: orb-speak 1.1s ease-in-out infinite; }
+#main[data-orb="confirming"] .orb {
+  --orb-hi: #FFC862; --orb-mid: #F5A524; --orb-rim: #B3700C;
+}
+#main[data-conn="ok"][data-orb="confirming"] .orb-core { animation: none; box-shadow: inset calc(var(--o) * -0.035) calc(var(--o) * -0.05) calc(var(--o) * 0.07) rgba(92, 48, 0, 0.4), 0 0 calc(var(--o) * 0.09) rgba(245, 165, 36, 0.5); }
+#main[data-orb="confirming"] .orb-dash { opacity: 0.9; animation: orb-spin 9s linear infinite; }
+
+@keyframes orb-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+@keyframes orb-speak { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.075); } }
+@keyframes orb-sonar { from { transform: scale(1); opacity: 0.7; } to { transform: scale(var(--rs)); opacity: 0; } }
+@keyframes orb-spin { to { transform: rotate(360deg); } }
 
 /* ---- Bottom sheets: More, Siri setup (scrim + card) and Send to PC progress (docked card) ---- */
 .upload-sheet {
@@ -601,7 +722,11 @@ summary:focus-visible {
     animation-duration: 0ms !important;
     scroll-behavior: auto !important;
   }
+  .orb span, .ring::before, .ring::after, .rdot { animation: none !important; }
   .ring.live { transform: none; }
+  /* Motion off: states are still told apart by a static ring. */
+  #main[data-orb="listening"] .orb-ring.r2 { opacity: 0.55; transform: scale(1.4); }
+  #main[data-orb="thinking"] .orb-comet { opacity: 0.8; }
 }
 
 /* Landscape phones: a short bar, and the rest is conversation. */

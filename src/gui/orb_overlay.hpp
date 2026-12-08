@@ -61,15 +61,11 @@ class OrbOverlay {
   void start_anim();
   double now_s() const;
   void set_subtitle(const std::string& text, bool amber);
-  ComPtr<ID2D1PathGeometry> arc(float cx, float cy, float r, float a0_deg, float a1_deg);
   void draw_orb(float cx, float cy, float r, double t, float alpha);
   void set_color(Rgba c, float alpha = 1.0f);
   void fill_circle(float cx, float cy, float r, Rgba c);
   void stroke_circle(float cx, float cy, float r, Rgba c, float width);
-  void glow(float cx, float cy, float r, Rgba c);
   bool settled() const;
-  ComPtr<ID2D1RadialGradientBrush> radial(float cx, float cy, float r, const D2D1_GRADIENT_STOP* stops, UINT32 n);
-  ComPtr<ID2D1LinearGradientBrush> linear(float x0, float y0, float x1, float y1, Rgba from, Rgba to);
 
   HINSTANCE hinst_ = nullptr;
   HWND hwnd_ = nullptr;
@@ -98,15 +94,17 @@ class OrbOverlay {
   Presence presence_{Orb::Listen, Tone::Accent};
   float weight_[7] = {0, 1, 0, 0, 0, 0, 0};
   Rgba tone_{0.5f, 0.5f, 0.5f, 1.0f};
+  Rgba shade_[3] = {};       // orb shading stops {highlight, body, rim}, cross-faded like tone_
   bool tone_set_ = false;
   Palette pal_ = palette_for(true);
+  Palette pill_ = palette_for(true);  // the subtitle pill: ink in both themes
   std::chrono::steady_clock::time_point t0_ = std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point last_ = t0_;
 
   ComPtr<ID2D1Factory> d2d_;
   ComPtr<ID2D1DCRenderTarget> rt_;
   ComPtr<ID2D1SolidColorBrush> brush_;
-  ComPtr<ID2D1StrokeStyle> round_, dash_;
+  ComPtr<ID2D1StrokeStyle> round_, flat_, dash_;
   ComPtr<IDWriteFactory> dwrite_;
   ComPtr<IDWriteTextFormat> font_;
   ComPtr<IDWriteTextLayout> sub_layout_;

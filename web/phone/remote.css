@@ -31,7 +31,7 @@
   min-height: 56px;
   padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-4);
 }
-#remote-top h2 { margin: 0; font-size: var(--fs-lg); font-weight: 500; }
+#remote-top h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.02em; }
 .remote-end {
   min-height: var(--touch);
   min-width: 64px;
@@ -52,7 +52,7 @@
 .remote-msg { margin: 0; min-width: 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--text-2); overflow-wrap: anywhere; }
 .remote-msg:empty { display: none; }
 .remote-msg.remote-bad { color: var(--danger); }
-.remote-fps { flex: none; font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.remote-fps { flex: none; font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .remote-fps:empty { display: none; }
 
 /* ---- Before the session: PIN ---- */
@@ -93,18 +93,29 @@
 }
 #remote-sheet.remote-live .remote-end { grid-column: 2; grid-row: 1; }
 #remote-sheet.remote-live .remote-msg { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Status dot: a tiny Max orb. Teal and lit while live; amber with a slow ring while reconnecting; red when it has failed. */
 #remote-sheet.remote-live .remote-msg::before {
   content: "";
   display: inline-block;
-  width: 8px; height: 8px;
+  width: 10px; height: 10px;
   margin-right: var(--sp-2);
   border-radius: 50%;
-  background: var(--ok);
-  vertical-align: 0;
+  background: radial-gradient(circle at 32% 28%, #3FD9B8, #19C2A0 50%, #0E8F9E);
+  box-shadow: 0 0 5px rgba(25, 194, 160, 0.55);
+  vertical-align: -1px;
 }
-#remote-sheet.remote-live .remote-msg.remote-wait::before { background: var(--warn); }
-#remote-sheet.remote-live .remote-msg.remote-bad::before { background: var(--danger); }
+#remote-sheet.remote-live .remote-msg.remote-wait::before {
+  background: radial-gradient(circle at 32% 28%, #FFC862, #F5A524 50%, #B3700C);
+  box-shadow: 0 0 0 0 rgba(245, 165, 36, 0.6);
+  animation: rdot-wait 1.6s ease-out infinite;
+}
+#remote-sheet.remote-live .remote-msg.remote-bad::before {
+  background: radial-gradient(circle at 32% 28%, #F58582, #F0524F 50%, #9B2B29);
+  box-shadow: none;
+}
 #remote-sheet.remote-live .remote-msg.remote-bad { color: var(--text); }
+@keyframes rdot-wait { from { box-shadow: 0 0 0 0 rgba(245, 165, 36, 0.6); } to { box-shadow: 0 0 0 7px rgba(245, 165, 36, 0); } }
+@media (prefers-reduced-motion: reduce) { #remote-sheet.remote-live .remote-msg.remote-wait::before { animation: none; } }
 #remote-sheet.remote-live .remote-fps { padding-left: var(--sp-2); border-left: 1px solid var(--line-strong); }
 
 .remote-stage {
@@ -121,7 +132,7 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-@media (prefers-color-scheme: light) { .remote-stage { background: #D6D6D6; } }
+@media (prefers-color-scheme: light) { .remote-stage { background: #E2DED5; } }
 #remote-img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .remote-cursor {
   position: absolute;
@@ -132,7 +143,7 @@
   box-sizing: border-box;
   border: 2px solid #fff;
   border-radius: 50%;
-  background: rgba(0, 103, 192, 0.85);
+  background: rgba(25, 194, 160, 0.85);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
   pointer-events: none;
   will-change: transform;
@@ -150,8 +161,8 @@
   height: 36px;
   padding: 0;
   color: #fff;
-  background: rgba(32, 32, 32, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(14, 17, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--r-sm);
   cursor: pointer;
   touch-action: manipulation;
@@ -185,7 +196,7 @@
   transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
 .remote-btn:active { transform: scale(0.97); }
-.remote-btn[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent-text); }
+.remote-btn[aria-pressed="true"] { color: var(--accent-text); border-color: var(--accent-text); background: var(--surface); }
 .remote-tb {
   display: flex;
   flex-direction: column;
@@ -200,7 +211,7 @@
 }
 .remote-tb svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .remote-lbl { font-size: var(--fs-xs); line-height: 16px; white-space: nowrap; }
-.remote-tb[aria-pressed="true"] { background: var(--surface-2); border-color: transparent; color: var(--accent-text); }
+.remote-tb[aria-pressed="true"] { background: var(--surface-2); border-color: transparent; color: var(--accent-text); box-shadow: inset 0 -2px 0 var(--accent-text); }
 .remote-tb:active { background: var(--surface-2); }
 
 /* Time-out warning only; the rest of the time the countdown stays out of the way. */
@@ -218,7 +229,7 @@
   line-height: 1.4;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--line-strong);
+  border: 1px solid rgba(245, 165, 36, 0.55);
   border-radius: var(--r-sm);
   z-index: 3;
   pointer-events: none;
@@ -283,12 +294,12 @@
     align-self: start;
     margin: var(--sp-2);
     z-index: 2;
-    background: rgba(32, 32, 32, 0.84);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(14, 17, 22, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.12);
   }
   #remote-sheet.remote-live .remote-msg,
-  #remote-sheet.remote-live .remote-fps { color: #F5F5F5; }
-  #remote-sheet.remote-live .remote-fps { color: #C8C8C8; border-left-color: rgba(255, 255, 255, 0.2); }
+  #remote-sheet.remote-live .remote-fps { color: #ECEFF4; }
+  #remote-sheet.remote-live .remote-fps { color: #B4BCCA; border-left-color: rgba(255, 255, 255, 0.2); }
   #remote-sheet.remote-live > #remote-tools {
     grid-column: 2; grid-row: 2;
     display: flex; flex-direction: column; justify-content: flex-start; gap: var(--sp-1);

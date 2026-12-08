@@ -47,6 +47,7 @@ Palette palette_high_contrast() {
   p.knob = fg;
   p.glow_a = p.glow_b = p.sheen = p.shadow = Rgba{0, 0, 0, 0};
   p.orb_rim = fg;
+  p.orb_ink = bg;
   for (int m = 0; m < 2; ++m) {
     p.tone[0][m] = link;
     p.tone[1][m] = hi;
@@ -92,10 +93,11 @@ bool View::create() {
   fonts.body = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_NORMAL);
   if (fonts.body) fonts.body->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 20.0f, 16.0f);  // uniform 20 DIP lines
   fonts.small_text = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.hint = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
-  fonts.caption = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
+  fonts.hint = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_MEDIUM);     // caption 12 / 500
+  fonts.caption = make(f_small, 12.0f, DWRITE_FONT_WEIGHT_MEDIUM);
   fonts.banner = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM);
-  fonts.title = make(f_display, 20.0f, DWRITE_FONT_WEIGHT_MEDIUM);
+  fonts.title = make(f_display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);   // panel title
+  fonts.display = make(f_display, 26.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);  // the state word under the orb
   fonts.button = make(f_text, 14.0f, DWRITE_FONT_WEIGHT_MEDIUM, false);
   if (icon_font) fonts.icons = make(f_icons, 18.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
   if (fonts.icons) {
@@ -104,7 +106,7 @@ bool View::create() {
   } else {
     icon_font = false;
   }
-  if (!fonts.body || !fonts.small_text || !fonts.hint || !fonts.caption || !fonts.banner || !fonts.title || !fonts.button)
+  if (!fonts.body || !fonts.small_text || !fonts.hint || !fonts.caption || !fonts.banner || !fonts.title || !fonts.display || !fonts.button)
     return false;
 
   // Fixed geometry (logical pixels).  The bar sits at the bottom, the orb at the top.
@@ -141,7 +143,7 @@ ComPtr<IDWriteTextLayout> View::make_layout(const std::string& text, IDWriteText
   if (!fmt || FAILED(dwrite->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt, max_w, 4096.0f, &lay)))
     return nullptr;
   if (centred) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-  if (tracking > 0.0f) {
+  if (tracking != 0.0f) {
     ComPtr<IDWriteTextLayout1> l1;
     if (SUCCEEDED(lay.As(&l1))) l1->SetCharacterSpacing(0.0f, tracking, 0.0f, DWRITE_TEXT_RANGE{0, static_cast<UINT32>(wide.size())});
   }
@@ -154,7 +156,7 @@ ComPtr<IDWriteTextLayout> View::make_layout(const std::string& text, IDWriteText
 }
 
 void View::set_label() {
-  label = make_layout(state_label(state), fonts.title.Get(), kWidth, label_w, label_h, true);
+  label = make_layout(state_label(state), fonts.display.Get(), kWidth, label_w, label_h, true, -0.4f);  // slight negative tracking
 }
 
 void View::set_state(const std::string& s) {

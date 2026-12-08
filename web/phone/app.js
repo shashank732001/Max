@@ -20,7 +20,7 @@
   const el = {
     pair: $('pair'), pairForm: $('pair-form'), code: $('code'), device: $('device'),
     pairError: $('pair-error'), pairBtn: $('pair-btn'),
-    main: $('main'), dot: $('dot'), statusText: $('status-text'), speaker: $('speaker'),
+    main: $('main'), dot: $('dot'), heroOrb: $('hero-orb'), heroTitle: $('hero-title'), heroSub: $('hero-sub'), hero: $('hero'), statusText: $('status-text'), speaker: $('speaker'),
     chat: $('chat'), confirm: $('confirm'), confirmQ: $('confirm-q'),
     confirmYes: $('confirm-yes'), confirmNo: $('confirm-no'),
     notice: $('notice'), composer: $('composer'), text: $('text'), send: $('send'),
@@ -48,6 +48,8 @@
   let silentUrl = '';
   let pendingSpeech = null;   // an answer that could not be played yet (page hidden): { id, text, hasAudio }
   let hist = MaxHistory.parse(store.get(HISTORY_KEY) || '');   // saved chat bubbles, see remember()
+  let connLabel = 'Checking';
+  let speaking = false;       // the answer is being played (audio element or speech synthesis)
   let retryRun = null;        // { cancelled } while a busy (409) request is being retried
 
   // Voice input mode (docs/PHONE_PLAN.md, "Voice input on iPhone"). Dictation is iOS keyboard dictation: no web permission prompt.
@@ -180,10 +182,48 @@
   // ---- Status dot ----
 
   function setDot(kind, label) {
-    el.dot.className = 'dot ' + kind;
+    connLabel = label;
+    el.main.dataset.conn = kind;
     el.dot.setAttribute('aria-label', 'Status: ' + label);
-    el.statusText.textContent = label;
+    paintOrb();
   }
+
+  // ---- The Max orb: one presence, five states (idle, listening, thinking, speaking, confirming) ----
+  // CSS draws each state from #main[data-orb]; this only works out which one applies and builds the little DOM.
+
+  function buildOrb(host) {
+    if (!host) return;
+    ['orb-ring', 'orb-ring r2', 'orb-comet', 'orb-dash', 'orb-core'].forEach((c) => {
+      const s = document.createElement('span');
+      s.className = c;
+      host.appendChild(s);
+    });
+  }
+  buildOrb(el.dot);
+  buildOrb(el.heroOrb);
+
+  const HERO_LINE = 'Tell Max what to do on your PC';
+  const ORB_WORD = { listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', confirming: 'Needs OK' };
+
+  function orbState() {
+    if (confirmId && !el.confirm.hidden) return 'confirming';
+    if (mic) return 'listening';
+    if (speaking) return 'speaking';
+    if (turn) return 'thinking';
+    return 'idle';
+  }
+
+  function paintOrb() {
+    const st = orbState();
+    el.main.dataset.orb = st;
+    el.statusText.textContent = st === 'idle' ? connLabel : ORB_WORD[st];
+    el.main.classList.toggle('empty', !el.chat.childElementCount);
+    el.heroTitle.textContent = st === 'idle' ? HERO_LINE : ORB_WORD[st];   // the state in display type while the orb is the whole screen
+    el.heroSub.hidden = st !== 'idle';
+  }
+  new MutationObserver(paintOrb).observe(el.chat, { childList: true });
+  el.main.dataset.conn = 'warn';
+  paintOrb();
 
   async function refreshStatus() {
     if (!token) return;
@@ -224,6 +264,7 @@
     el.mic.disabled = on;
     el.clear.disabled = on;
     document.querySelectorAll('.chip').forEach((c) => { c.disabled = on; });
+    paintOrb();
   }
 
   // Runs a request that Max may refuse with 409 (busy). Shows "retrying" and tries again every few seconds.
@@ -393,11 +434,13 @@
     confirmId = id;
     el.confirmQ.textContent = question || 'Max wants your OK to continue.';
     el.confirm.hidden = false;
+    paintOrb();
   }
 
   function hideConfirm() {
     confirmId = '';
     el.confirm.hidden = true;
+    paintOrb();
   }
 
   async function answerConfirm(yes) {
@@ -497,8 +540,15 @@
 
   el.player.addEventListener('ended', () => { if (!el.player.loop) clearSession(); });
 
+  // Speaking = the answer audio is playing (not the silent keep-alive or unlock clip).
+  function setSpeaking(on) { if (speaking !== on) { speaking = on; paintOrb(); } }
+  el.player.addEventListener('playing', () => setSpeaking(!!answerUrl && el.player.src === answerUrl));
+  el.player.addEventListener('pause', () => setSpeaking(false));
+  el.player.addEventListener('ended', () => setSpeaking(false));
+
   function stopPlayback() {
     pendingSpeech = null;
+    setSpeaking(false);
     clearSession();
     try { el.player.loop = false; } catch (e) { /* ignore */ }
     try { el.player.pause(); } catch (e) { /* ignore */ }
@@ -532,7 +582,11 @@
     if (!text || !('speechSynthesis' in window)) return;
     try {
       speechSynthesis.cancel();
-      speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+      const u = new SpeechSynthesisUtterance(text);
+      u.addEventListener('start', () => setSpeaking(true));
+      u.addEventListener('end', () => setSpeaking(false));
+      u.addEventListener('error', () => setSpeaking(false));
+      speechSynthesis.speak(u);
     } catch (e) { /* ignore */ }
   }
 
@@ -689,7 +743,7 @@
     if (m.done) return;
     m.done = true;
     stopTracks(m);
-    if (mic === m) mic = null;   // free the button now: decoding and the upload can take seconds
+    if (mic === m) { mic = null; paintOrb(); }   // free the button now: decoding and the upload can take seconds
     if (m.cancelled) return;
     try {
       const short = m.mode === 'toggle' ? "Tap again when you're done" : 'Hold the button while you speak';
@@ -726,6 +780,7 @@
         : 'Hold to talk. Or tap to start, tap again to stop.'));
     el.ring.classList.toggle('live', on);
     if (!on) setRing(0);
+    paintOrb();
   }
 
   function setRing(level) {

@@ -2,6 +2,8 @@
 
 Scope: `src/gui` only. Keep the system caption (coloured through DWM); no frameless window. Two work packages (WP-A, WP-B) edit **disjoint files** and meet at one interface (section 2).
 
+> **Revision 3 (current design): "Max teal".** Revision 2 was too bland. Revision 3 keeps its restraint (hairlines, radii 8/12, solid fills, contrast) and adds character: ink / warm-paper surfaces, one signature accent (Max teal) and a luminous sphere orb as the single signature element (section 1.6, `src/gui/orb_draw.hpp`, shared by the window and the overlay). Where section 1.1 and 1.5 list the old graphite / Windows-blue values or say "no halo, specular, rim or second hue", section 1.6 wins. Brand tokens are shared with the phone UI.
+
 > **Revision 2 (current design).** The first "premium glass" pass (indigo to violet gradient accent, drifting glow blobs, sheen, lit edges, glossy orb) read as AI-generated and was replaced following the unslop audit. Sections 0, 1.1-1.3 describe the current tokens. Where sections 3.1-3.6 still mention glow, sheen, gradients, the lit edge, two ambient blobs or the sphere orb, they are **superseded** by section 1.5.
 
 ## 0. Design sources
@@ -81,6 +83,32 @@ Icons: **Segoe Fluent Icons** glyphs (Settings E713, Power E7E8, Close E711, Che
 - Buttons and toggle: solid `accent_deep`, hover/press as a 8 % white/black overlay; no underglow.
 - The confirm banner's amber dot is static.
 - Overlay pill (`OrbOverlay`): flat opaque-ish fill, hairline, radius 8, no shadow layers.
+
+### 1.6 Revision 3: Max teal tokens, the orb, window and overlay
+
+Brand tokens (dark / light): background #0E1116 / #F6F4EF; raised surface (`card`, `pop`) #161A21 / #FFFFFF; raised-2 (`bubble`, `user`) #1D222B / #EEEBE4; hairline white 8 % / #141414 10 %; text #ECEFF4 / #16181D; muted #9AA3B2 / #5E6573. Accent: text `accent` #3FD9B8 / #0A7F6A, fill `accent_deep` #19C2A0 / #0A7F6A with `on_accent` ink #0E1116 (8.3:1) / white (4.9:1); hover and press go lighter / darker in dark and darker in light so the text keeps 4.5:1. Amber #F5A524 / #9A5B00 (`amber_fill` #2A2010 / #FFF3DB). Danger #F0524F / #C4302B. Shadows light mode only, soft and short (grow 8 / 4 / 1, dy 2). Type: Segoe UI Variable, state word and "Settings" 26 / 20 at 600 with -0.4 tracking on the word, body 14 / 400, caption 12 / 500.
+
+New palette fields: `orb[Tone][hi, body, rim]` (teal #3FD9B8 / #19C2A0 / #0E8F9E; amber #FFC85E / #F5A524 / #C77700; grey #A9B1C0 / #7D8696 / #596170; red #FF8682 / #F0524F / #B8302E) and `orb_ink` #0E1116. `tone[][]` now means ring / halo / comet colour (dark: #19C2A0, #F5A524, #7D8696, #F0524F; light: #0A7F6A, #C77700, #6B7382, #C4302B). Legacy gradient / glow fields stay inert.
+
+Conversation: Max's replies are plain text on the card. The owner's bubble is a raised-2 plate with a 2 px teal edge on the right (the outline geometry clipped to its right 2 px). Reason: fg on raised-2 is 13:1 / 15:1, while a teal fill would give 4.9:1 in light mode and make the whole conversation loud; teal then only ever marks "you". Confirmation questions use an amber plate (`amber_fill`, amber text >= 4.5:1). Primary button (Start): `accent_deep` fill, ink text; secondary and icon buttons are hairline plates. The red Stop square stays.
+
+The orb (R 40 in the window at (190, 84), R 24 in the overlay; all fixed sizes scale with R / 40). Layers back to front: halo (active states only: radial, strength 0.28 dark / 0.20 light x activity, radius 1.45 r, flat out to 0.69 then fading), state rings, sphere, bars or dots.
+Sphere: radial gradient centred on the disc, origin at (-0.28 r, -0.32 r), radius 1.15 r, stops 0 hi, 0.38 body, 1 rim; edge darkening radial (0.70 clear -> 1.0 rim darkened 45 % at alpha 0.40); bounce light at (+0.42 r, +0.50 r), radius 0.6 r, hi at 0.20; specular: two arcs at 0.80 r, 205 to 255 deg (faint, width 0.075 r, alpha 0.20) and 214 to 248 deg (crisp, width max(1, 0.035 r), alpha 0.85).
+
+| State | Motion |
+|---|---|
+| idle | scale 1.00 to 1.02, sine, 4 s; no halo |
+| listening | sphere +10 % lighter; two 1.5 px rings from 1.10 r out to 2.0 r, 1.8 s ease-out cubic, 0.9 s apart, alpha 0.55 (1-f)^1.3 |
+| thinking | comet on a 1.2 r ring, 1.2 s per turn, 120 deg tail of 14 flat-capped segments (alpha 0.9 f^1.7, width 0.35 to 1.0 x max(1.8, 0.075 R)), bright head dot, faint track |
+| speaking | envelope e = 0.5 + 0.27 sin(2 pi 1.9 t) + 0.16 sin(2 pi 3.1 t + 1.3) + 0.09 sin(2 pi 0.8 t + 0.4), clamped: sphere scale + 4.5 % e, brightness + 16 % e, a ring at (1.16 + 0.10 e) r, three ink bars (height R (0.20 + 0.52 e_i), delays 0.10 / 0 / 0.20 s) |
+| confirming | amber shading, faint ring plus a dashed ring (dash 1.3 w, gap 4 w) turning 12 s per turn, three ink dots |
+| locked / error | flat body colour with hairline rim, weak specular, no halo, no motion (grey / red) |
+
+Reduced motion: no breathing, listening = one static ring at 1.3 r, thinking = comet fixed at 300 deg with a 1.2 s opacity swell (0.7 to 1), speaking = envelope frozen at 0.62 with fixed bars, confirming = dashed ring not rotating. High contrast: unchanged flat disk with glyphs. Orb ink on every body >= 4.5:1, on every rim >= 3:1; rim and ring colours >= 3:1 against ink / paper.
+
+Overlay: orb R 24 flush left of the subtitle pill (14 gap); pill is ink #0E1116 at 92 % with a white 8 % hairline, radius 12, 14 / 400 text (#ECEFF4, amber #F5A524 for a confirmation), in both themes so it reads on any wallpaper. Orb colours there follow the theme tone.
+
+Mock (not the app): `/mnt/project-files/max-ui/desktop-v2/mock.html` ports the same math to canvas; stills and GIFs next to it.
 
 ## 2. Interface between the packages (frozen)
 

@@ -9,28 +9,27 @@
 
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "gui/orb_draw.hpp"
 
 namespace max::gui {
 
 namespace {
 
-constexpr double kTau = 6.283185307179586;
 constexpr UINT_PTR kTimer = 1;
 constexpr float kMaxWidthDip = 1100.0f;  // the overlay strip (fully transparent where nothing is drawn)
 constexpr float kHeightDip = 190.0f;
 constexpr float kOrbR = 24.0f;
 constexpr float kEdgeToCentre = 66.0f;   // orb centre from the screen edge, when fully in
 constexpr float kSlideDip = 120.0f;      // how far the orb travels from beyond the edge
-constexpr float kGap = 24.0f;            // orb edge to subtitle pill
+constexpr float kGap = 14.0f;            // orb edge to subtitle pill (the orb sits flush left of it)
 constexpr float kPadX = 16.0f, kPadY = 10.0f;
 constexpr float kSubMaxW = 520.0f;
-constexpr float kSubMaxH = 2 * 22.0f;    // two lines, then an ellipsis
+constexpr float kSubMaxH = 2 * 20.0f;    // two lines, then an ellipsis
 constexpr double kInS = 0.38, kOutS = 0.26, kReducedFadeS = 0.12;
 constexpr double kFading = -2.0;         // sub_clear_at_: the subtitle is fading out
 
 D2D1_COLOR_F col(Rgba c, float a = 1.0f) { return D2D1::ColorF(c.r, c.g, c.b, c.a * a); }
 Rgba mix(Rgba a, Rgba b, float t) { return Rgba{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}; }
-float ease_out(float p) { return 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p); }  // ripples
 float ease_out_quint(float p) { return 1.0f - std::pow(1.0f - p, 5.0f); }              // slide in
 float ease_in_out(float p) { return p < 0.5f ? 4.0f * p * p * p : 1.0f - std::pow(-2.0f * p + 2.0f, 3.0f) / 2.0f; }  // slide out
 Rgba sys_color(int index) {
@@ -107,6 +106,9 @@ bool OrbOverlay::create(HINSTANCE hinst, OrbEdge edge, bool dark) {
   sp.lineJoin = D2D1_LINE_JOIN_ROUND;
   sp.miterLimit = 10.0f;
   if (FAILED(d2d_->CreateStrokeStyle(sp, nullptr, 0, &round_))) return false;
+  sp.startCap = sp.endCap = D2D1_CAP_STYLE_FLAT;
+  sp.dashStyle = D2D1_DASH_STYLE_SOLID;
+  if (FAILED(d2d_->CreateStrokeStyle(sp, nullptr, 0, &flat_))) flat_.Reset();
   const float dashes[2] = {1.3f, 4.0f};  // confirming: the slowly turning dashed ring
   sp.dashStyle = D2D1_DASH_STYLE_CUSTOM;
   sp.startCap = sp.endCap = D2D1_CAP_STYLE_FLAT;
@@ -115,13 +117,13 @@ bool OrbOverlay::create(HINSTANCE hinst, OrbEdge edge, bool dark) {
   if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf()))))
     return false;
   for (const wchar_t* family : {L"Segoe UI Variable Text", L"Segoe UI"}) {
-    if (SUCCEEDED(dwrite_->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                            16.0f, L"en-us", &font_)))
+    if (SUCCEEDED(dwrite_->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                            14.0f, L"en-us", &font_)))
       break;
   }
   if (!font_) return false;
   font_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-  font_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 22.0f, 17.0f);
+  font_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 20.0f, 16.0f);
   ComPtr<IDWriteInlineObject> ellipsis;
   if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(font_.Get(), &ellipsis))) {
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_WORD, 0, 0};
@@ -252,6 +254,7 @@ void OrbOverlay::set_prefs(bool reduced_motion, bool high_contrast) {
 void OrbOverlay::set_dark(bool dark) {
   dark_ = dark;
   pal_ = palette_for(dark);
+  pill_ = palette_for(true);  // the subtitle pill is ink in both themes: it must read on any wallpaper
 }
 
 void OrbOverlay::set_subtitle(const std::string& text, bool amber) {
@@ -377,124 +380,66 @@ void OrbOverlay::stroke_circle(float cx, float cy, float r, Rgba c, float width)
   rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_.Get(), width, round_.Get());
 }
 
-void OrbOverlay::glow(float cx, float cy, float r, Rgba c) {
-  const D2D1_GRADIENT_STOP stops[2] = {{0.0f, col(c)}, {1.0f, col(c, 0.0f)}};
-  if (ComPtr<ID2D1RadialGradientBrush> radial_brush = radial(cx, cy, r, stops, 2)) rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), radial_brush.Get());
-}
-
-ComPtr<ID2D1RadialGradientBrush> OrbOverlay::radial(float cx, float cy, float r, const D2D1_GRADIENT_STOP* stops, UINT32 n) {
-  ComPtr<ID2D1GradientStopCollection> coll;
-  ComPtr<ID2D1RadialGradientBrush> out;
-  if (FAILED(rt_->CreateGradientStopCollection(stops, n, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll))) return nullptr;
-  if (FAILED(rt_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), r, r), coll.Get(), &out)))
-    return nullptr;
-  return out;
-}
-
-ComPtr<ID2D1LinearGradientBrush> OrbOverlay::linear(float x0, float y0, float x1, float y1, Rgba from, Rgba to) {
-  const D2D1_GRADIENT_STOP stops[2] = {{0.0f, col(from)}, {1.0f, col(to)}};
-  ComPtr<ID2D1GradientStopCollection> coll;
-  ComPtr<ID2D1LinearGradientBrush> out;
-  if (FAILED(rt_->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll))) return nullptr;
-  if (FAILED(rt_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1)), coll.Get(), &out)))
-    return nullptr;
-  return out;
-}
-
-ComPtr<ID2D1PathGeometry> OrbOverlay::arc(float cx, float cy, float r, float a0_deg, float a1_deg) {
-  ComPtr<ID2D1PathGeometry> g;
-  if (FAILED(d2d_->CreatePathGeometry(&g))) return nullptr;
-  ComPtr<ID2D1GeometrySink> sink;
-  if (FAILED(g->Open(&sink))) return nullptr;
-  auto pt = [&](float deg) {
-    const double a = deg * kTau / 360.0;
-    return D2D1::Point2F(cx + r * static_cast<float>(std::cos(a)), cy + r * static_cast<float>(std::sin(a)));
-  };
-  sink->BeginFigure(pt(a0_deg), D2D1_FIGURE_BEGIN_HOLLOW);
-  sink->AddArc(D2D1::ArcSegment(pt(a1_deg), D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                                (a1_deg - a0_deg) > 180.0f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-  sink->EndFigure(D2D1_FIGURE_END_OPEN);
-  sink->Close();
-  return g;
-}
-
-// The same orb as the main window (renderer.cpp), scaled to radius `base`, every colour multiplied by `a`.  Reduced motion: no
-// breathing, one static ripple ring, the thinking arc fixed with an opacity swell, speaking bars frozen, confirming still.
-// High contrast: a flat disk with a 2 px outline and the state shown by a glyph.
+// The same orb as the main window (orb_draw.hpp), scaled to radius `base`, everything multiplied by `a`.  High contrast: a flat disk
+// with a 2 px outline and the state shown by a glyph.
 void OrbOverlay::draw_orb(float cx, float cy, float base, double t, float a) {
-  const float s = base / 40.0f;
-  const float w_sleep = weight_[0], w_listen = weight_[1], w_think = weight_[2], w_speak = weight_[3], w_confirm = weight_[4];
-  const bool mot = !reduced_;
-  auto wave_ = [&](double x) { return static_cast<float>(0.5 + 0.5 * std::sin(kTau * x)); };
-  const float breath = mot ? wave_(t / 4.0) : 0.5f;
-  const float pulse = mot ? wave_(t / 1.4) : 0.5f;
-  const float beat = mot ? wave_(t / 0.9) : 0.5f;
-  const float r = base * (1.0f + 0.025f * breath * w_sleep + 0.05f * pulse * w_listen + 0.02f * beat * w_speak);
-  const Rgba tone = tone_;
-  const Rgba glyph = hc_ ? sys_color(COLOR_WINDOW) : Rgba{1, 1, 1, 1};
-  const Rgba ring = hc_ ? sys_color(COLOR_WINDOWTEXT) : tone;
-  const D2D1_POINT_2F centre = D2D1::Point2F(cx, cy);
-
   if (hc_) {
-    fill_circle(cx, cy, r, Rgba{sys_color(COLOR_HOTLIGHT).r, sys_color(COLOR_HOTLIGHT).g, sys_color(COLOR_HOTLIGHT).b, a});
-    stroke_circle(cx, cy, r, Rgba{ring.r, ring.g, ring.b, a}, 2.0f);
-  }
-
-  if (w_listen > 0.01f) {
-    if (mot) {
-      for (int k = 0; k < 2; ++k) {
-        const float f = static_cast<float>(std::fmod(t / 1.6 + 0.5 * k, 1.0));
-        stroke_circle(cx, cy, r + 34.0f * s * ease_out(f), Rgba{ring.r, ring.g, ring.b, (1.0f - f) * 0.5f * w_listen * a}, 1.5f);
+    const Rgba hot = sys_color(COLOR_HOTLIGHT), text = sys_color(COLOR_WINDOWTEXT), win = sys_color(COLOR_WINDOW);
+    fill_circle(cx, cy, base, Rgba{hot.r, hot.g, hot.b, a});
+    stroke_circle(cx, cy, base, Rgba{text.r, text.g, text.b, a}, 2.0f);
+    const Rgba ink{win.r, win.g, win.b, a};
+    switch (presence_.orb) {
+      case Orb::Listen: stroke_circle(cx, cy, base * 0.45f, ink, 2.0f); break;
+      case Orb::Think: stroke_circle(cx, cy, base * 0.45f, Rgba{win.r, win.g, win.b, a * 0.5f}, 2.0f); break;
+      case Orb::Speak:
+        for (int i = 0; i < 3; ++i) {
+          const float h = base * (i == 1 ? 0.9f : 0.5f), x = cx + static_cast<float>(i - 1) * 0.3f * base;
+          set_color(ink);
+          rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x - 1.6f, cy - h / 2, x + 1.6f, cy + h / 2), 1.6f, 1.6f), brush_.Get());
+        }
+        break;
+      case Orb::Confirm:
+        for (int i = 0; i < 3; ++i) fill_circle(cx + static_cast<float>(i - 1) * 0.3f * base, cy, 2.2f, ink);
+        break;
+      case Orb::Locked:
+      case Orb::Error: {
+        const float d = base * 0.4f;
+        set_color(ink);
+        rt_->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), brush_.Get(), 2.5f, round_.Get());
+        rt_->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), brush_.Get(), 2.5f, round_.Get());
+        break;
       }
-    } else {
-      stroke_circle(cx, cy, r + 10.0f * s, Rgba{ring.r, ring.g, ring.b, 0.35f * w_listen * a}, 1.5f);
+      default: fill_circle(cx, cy, 3.0f, ink); break;
     }
+    return;
   }
-  if (w_think > 0.01f) {
-    const float rr = r + 9.0f * s;
-    stroke_circle(cx, cy, rr, Rgba{ring.r, ring.g, ring.b, 0.15f * w_think * a}, 1.0f);
-    const float ink_a = w_think * a;
-    auto seg = [&](float a0, float a1, float alpha) {
-      if (ComPtr<ID2D1PathGeometry> g = arc(cx, cy, rr, a0, a1)) {
-        set_color(hc_ ? ring : Rgba{1, 1, 1, 1}, alpha * ink_a);
-        rt_->DrawGeometry(g.Get(), brush_.Get(), 2.5f * std::max(s, 0.8f), round_.Get());
-      }
-    };
-    if (mot) {  // a comet: bright head, two fading segments behind it
-      const float h = static_cast<float>(std::fmod(t * 360.0 / 1.2, 360.0));
-      seg(h - 105.0f, h - 70.0f, 0.2f);
-      seg(h - 70.0f, h, 0.5f);
-      seg(h, h + 110.0f, 1.0f);
-    } else {
-      seg(0.0f, 270.0f, 0.7f + 0.3f * wave_(t / 1.2));
-    }
-  }
-
-  if (!hc_) fill_circle(cx, cy, r, Rgba{tone.r, tone.g, tone.b, a});  // the state disc: one flat fill
-
-  if (w_confirm > 0.01f) {
-    const float ring_a = mot ? 0.45f + 0.55f * wave_(t / 1.8) : 0.8f;
-    stroke_circle(cx, cy, r + 10.0f * s, Rgba{ring.r, ring.g, ring.b, ring_a * w_confirm * a}, 2.0f);
-    if (dash_) {
-      if (mot) rt_->SetTransform(D2D1::Matrix3x2F::Rotation(static_cast<float>(std::fmod(t * 360.0 / 12.0, 360.0)), centre));
-      set_color(Rgba{ring.r, ring.g, ring.b, 0.6f * w_confirm * a});
-      rt_->DrawEllipse(D2D1::Ellipse(centre, r + 16.0f * s, r + 16.0f * s), brush_.Get(), 1.5f, dash_.Get());
-      rt_->SetTransform(D2D1::Matrix3x2F::Identity());
-    }
-  }
-  if (w_speak > 0.01f) {
-    const double ts = mot ? t : 1.0;  // reduced: bars frozen at one stored shape
-    for (int i = 0; i < 7; ++i) {
-      const float wave = static_cast<float>(std::fabs(std::sin(ts * (5.0 + 1.9 * i) + i * 1.7)));
-      const float h = std::max(2.8f, base * 0.95f * (0.22f + 0.78f * wave) * w_speak);
-      const float x = cx + static_cast<float>(i - 3) * 5.4f - 1.4f;
-      set_color(glyph, 0.94f * w_speak * a);
-      rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, cy - h / 2, x + 2.8f, cy + h / 2), 1.4f, 1.4f), brush_.Get());
-    }
-  }
-  if (w_confirm > 0.01f) {
-    for (int i = 0; i < 5; ++i) fill_circle(cx + static_cast<float>(i - 2) * 7.0f, cy, 1.8f, Rgba{glyph.r, glyph.g, glyph.b, 0.7f * w_confirm * a});
-  }
+  orbdraw::Look look;
+  look.cx = cx;
+  look.cy = cy;
+  look.radius = base;
+  look.t = t;
+  look.alpha = a;
+  look.w_sleep = weight_[0];
+  look.w_listen = weight_[1];
+  look.w_think = weight_[2];
+  look.w_speak = weight_[3];
+  look.w_confirm = weight_[4];
+  look.w_flat = weight_[5] + weight_[6];
+  look.tone = tone_;
+  look.hi = shade_[0];
+  look.body = shade_[1];
+  look.rim = shade_[2];
+  look.ink = pal_.orb_ink;
+  look.dark = dark_;
+  look.reduced = reduced_;
+  orbdraw::Tools tools;
+  tools.factory = d2d_.Get();
+  tools.rt = rt_.Get();
+  tools.brush = brush_.Get();
+  tools.round = round_.Get();
+  tools.flat = flat_.Get();
+  tools.dashed = dash_.Get();
+  orbdraw::draw(tools, look);
 }
 
 void OrbOverlay::paint(double t, double dt) {
@@ -504,11 +449,14 @@ void OrbOverlay::paint(double t, double dt) {
   const int target = static_cast<int>(presence_.orb);
   for (int i = 0; i < 7; ++i) weight_[i] += ((i == target ? 1.0f : 0.0f) - weight_[i]) * k;
   const Rgba goal = pal_.tone[static_cast<int>(presence_.tone)][dark_ ? 0 : 1];
+  const Rgba* stops = pal_.orb[static_cast<int>(presence_.tone)];
   if (!tone_set_) {
     tone_ = goal;
+    for (int i = 0; i < 3; ++i) shade_[i] = stops[i];
     tone_set_ = true;
   }
   tone_ = mix(tone_, goal, k);
+  for (int i = 0; i < 3; ++i) shade_[i] = mix(shade_[i], stops[i], k);
 
   // slide in: ease-out-quint; slide out: ease-in-out (faster).  Reduced motion: no travel, only a fade.
   const float e = reduced_ ? slide_ : (want_ ? ease_out_quint(slide_) : ease_in_out(slide_));
@@ -532,11 +480,11 @@ void OrbOverlay::paint(double t, double dt) {
   if (sub_layout_ && sa > 0.005f) {
     const float x = cx + kOrbR + kGap;
     const float ph = sub_h_ + 2 * kPadY;
-    const float rad = std::min(8.0f, ph / 2);
+    const float rad = std::min(12.0f, ph / 2);
     const float rise = reduced_ ? 0.0f : (1.0f - ease_out_quint(sa)) * 8.0f;  // the pill rises 8 dip as it fades in (~200 ms)
     const D2D1_RECT_F box = D2D1::RectF(x, cy - ph / 2 + rise, x + pill_w, cy + ph / 2 + rise);
     const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(box, rad, rad);
-    Rgba ink = sub_amber_ ? pal_.amber : pal_.fg;
+    Rgba ink = sub_amber_ ? pill_.amber : pill_.fg;
     if (hc_) {  // opaque, system colours, 2 px edge, no glass
       set_color(sys_color(COLOR_WINDOW), sa);
       rt_->FillRoundedRectangle(pill, brush_.Get());
@@ -544,10 +492,10 @@ void OrbOverlay::paint(double t, double dt) {
       rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 1, box.top + 1, box.right - 1, box.bottom - 1), rad, rad), brush_.Get(), 2.0f);
       ink = sys_color(COLOR_WINDOWTEXT);
     } else {
-      const Rgba bg = dark_ ? Rgba{0x2B / 255.0f, 0x2B / 255.0f, 0x2B / 255.0f, 0.94f} : Rgba{0xFB / 255.0f, 0xFB / 255.0f, 0xFB / 255.0f, 0.94f};
+      const Rgba bg = Rgba{pill_.bg.r, pill_.bg.g, pill_.bg.b, 0.92f};  // ink at 92 %
       set_color(bg, sa);
       rt_->FillRoundedRectangle(pill, brush_.Get());
-      const Rgba et = pal_.edge_top;
+      const Rgba et = pill_.edge_top;
       set_color(Rgba{et.r, et.g, et.b, et.a}, sa);
       rt_->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), rad, rad), brush_.Get(), 1.0f);
     }
@@ -575,6 +523,9 @@ bool OrbOverlay::settled() const {
     if (std::fabs((i == target ? 1.0f : 0.0f) - weight_[i]) > 0.01f) return false;
   const Rgba goal = pal_.tone[static_cast<int>(presence_.tone)][dark_ ? 0 : 1];
   if (std::fabs(goal.r - tone_.r) + std::fabs(goal.g - tone_.g) + std::fabs(goal.b - tone_.b) > 0.01f) return false;
+  const Rgba* stops = pal_.orb[static_cast<int>(presence_.tone)];
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(shade_[i].r - stops[i].r) + std::fabs(shade_[i].g - stops[i].g) + std::fabs(shade_[i].b - stops[i].b) > 0.01f) return false;
   const float want_shift = sub_on ? -(kGap + sub_w_ + 2 * kPadX) / 2.0f : 0.0f;
   return std::fabs(want_shift - shift_) < 0.1f;
 }

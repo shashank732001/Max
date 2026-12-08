@@ -81,6 +81,7 @@ class Renderer {
   ComPtr<IDCompositionVisual> visual_;
   ComPtr<ID2D1SolidColorBrush> brush_;
   ComPtr<ID2D1StrokeStyle> round_;   // round caps and joins for every stroke
+  ComPtr<ID2D1StrokeStyle> flat_;    // flat caps (the orb's comet tail)
   ComPtr<ID2D1StrokeStyle> dashed_;  // the confirming ring
   HWND hwnd_ = nullptr;
   int width_px_ = 0, height_px_ = 0;
@@ -108,7 +109,9 @@ class Renderer {
   // cross-fade: weight of each orb animation (Orb order) and the orb colour, moved toward the current state every frame
   float weight_[7] = {1, 0, 0, 0, 0, 0, 0};
   Rgba tone_{0.5f, 0.5f, 0.5f, 1.0f};
+  Rgba shade_[3] = {};      // orb shading stops {highlight, body, rim}, cross-faded like tone_
   bool tone_set_ = false;
+  bool shade_set_ = false;
 };
 
 }  // namespace max::gui

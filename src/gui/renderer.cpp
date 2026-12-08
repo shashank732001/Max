@@ -8,6 +8,7 @@
 
 #include "core/log.hpp"
 #include "core/util.hpp"
+#include "gui/orb_draw.hpp"
 
 namespace max::gui {
 
@@ -15,9 +16,9 @@ namespace {
 
 constexpr double kTau = 6.283185307179586;
 constexpr float kOrbX = 190.0f;   // orb centre (logical pixels)
-constexpr float kOrbY = 88.0f;
+constexpr float kOrbY = 84.0f;
 constexpr float kOrbR = 40.0f;
-constexpr float kLabelY = 193.0f; // centre of the state line
+constexpr float kLabelY = 185.0f; // centre of the state word (display type)
 constexpr float kBarDivider = 477.5f;
 constexpr float kPanelSlide = 340.0f;  // the panel's travel (from x = 380 to its resting x = 40)
 constexpr wchar_t kGlyphSettings = 0xE713, kGlyphPower = 0xE7E8, kGlyphClose = 0xE711, kGlyphChevron = 0xE76C,
@@ -52,8 +53,6 @@ float bezier(float x1, float y1, float x2, float y2, float x) {
 float ease_out(float x) { return bezier(0.22f, 1.0f, 0.36f, 1.0f, x); }
 float ease_in_out(float x) { return bezier(0.65f, 0.0f, 0.35f, 1.0f, x); }
 
-float osc(double t, double period) { return 0.5f + 0.5f * static_cast<float>(std::sin(kTau * t / period)); }
-
 }  // namespace
 
 bool Renderer::create(HWND hwnd, UINT dpi, int width_px, int height_px) {
@@ -84,6 +83,12 @@ bool Renderer::create(HWND hwnd, UINT dpi, int width_px, int height_px) {
   sp.miterLimit = 10.0f;
   sp.dashStyle = D2D1_DASH_STYLE_SOLID;
   if (FAILED(d2d_->CreateStrokeStyle(sp, nullptr, 0, &round_))) return false;
+  sp.dashStyle = D2D1_DASH_STYLE_SOLID;
+  sp.startCap = D2D1_CAP_STYLE_FLAT;
+  sp.endCap = D2D1_CAP_STYLE_FLAT;
+  if (FAILED(d2d_->CreateStrokeStyle(sp, nullptr, 0, &flat_))) flat_.Reset();
+  sp.startCap = D2D1_CAP_STYLE_ROUND;
+  sp.endCap = D2D1_CAP_STYLE_ROUND;
   // dash lengths are in stroke widths: with a 1.5 DIP stroke, 1.4 / 4 give a 2 DIP dash and a 6 DIP gap
   sp.dashStyle = D2D1_DASH_STYLE_CUSTOM;
   const float dashes[2] = {1.4f, 4.0f};
@@ -143,6 +148,7 @@ void Renderer::release_all() {
   if (dc_) dc_->SetTarget(nullptr);
   brush_.Reset();
   round_.Reset();
+  flat_.Reset();
   dashed_.Reset();
   visual_.Reset();
   target_.Reset();
@@ -241,6 +247,12 @@ void Renderer::step_animation(const View& v, double t, double dt) {
     tone_set_ = true;
   }
   tone_ = mix(tone_, goal, kw);
+  const Rgba* stops = v.pal.orb[static_cast<int>(v.presence.tone)];
+  for (int i = 0; i < 3; ++i) {
+    if (shade_set_ == false) shade_[i] = stops[i];
+    shade_[i] = mix(shade_[i], stops[i], kw);
+  }
+  shade_set_ = true;
 
   for (int i = 0; i < kHitCount; ++i) {
     const Hit h = static_cast<Hit>(i);
@@ -284,6 +296,9 @@ bool Renderer::settling(const View& v) const {
     if (std::fabs(weight_[i] - (i == target ? 1.0f : 0.0f)) > 0.004f) return true;
   const Rgba goal = v.pal.tone[static_cast<int>(v.presence.tone)][v.dark ? 0 : 1];
   if (std::fabs(tone_.r - goal.r) + std::fabs(tone_.g - goal.g) + std::fabs(tone_.b - goal.b) > 0.01f) return true;
+  const Rgba* stops = v.pal.orb[static_cast<int>(v.presence.tone)];
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(shade_[i].r - stops[i].r) + std::fabs(shade_[i].g - stops[i].g) + std::fabs(shade_[i].b - stops[i].b) > 0.01f) return true;
   return last_t_ < busy_until_;
 }
 
@@ -460,9 +475,9 @@ void Renderer::draw_glass(View& v, const Box& b, float radius, Kind kind, const 
   }
   if (glass && p.shadow.a > 0.001f) {  // light theme only: one small neutral shadow; dark depth comes from surface steps
     const bool big = kind == Kind::Card || kind == Kind::Panel;
-    const float grow[3] = {12.0f, 6.0f, 2.0f}, level[3] = {0.3f, 0.6f, 1.0f};
+    const float grow[3] = {8.0f, 4.0f, 1.0f}, level[3] = {0.35f, 0.6f, 1.0f};  // soft and short
     const float s = big ? 1.0f : 0.5f;
-    const float dx = kind == Kind::Panel ? -6.0f : 0.0f, dy = kind == Kind::Panel ? 0.0f : (big ? 4.0f : 2.0f);
+    const float dx = kind == Kind::Panel ? -6.0f : 0.0f, dy = kind == Kind::Panel ? 0.0f : (big ? 2.0f : 1.0f);
     const float boost = kind == Kind::Panel ? 1.8f : 1.0f;
     for (int i = 0; i < 3; ++i) {
       Box sb = inflate(b, grow[i] * s);
@@ -481,15 +496,10 @@ void Renderer::draw_orb(View& v, double t, double dt) {
   (void)dt;
   const Palette& p = v.pal;
   const bool hc = v.prefs.high_contrast, rm = reduced_;
-  const float w_sleep = weight_[0], w_listen = weight_[1], w_think = weight_[2], w_speak = weight_[3], w_confirm = weight_[4];
-  const float breath = rm ? 0.5f : osc(t, 4.0);
-  const float pulse = rm ? 0.5f : osc(t, 1.4);
-  const float talk = rm ? 0.5f : osc(t, 0.9);
-  const float r = kOrbR * (1.0f + 0.025f * breath * w_sleep + 0.05f * pulse * w_listen + 0.02f * talk * w_speak);
-  const Rgba tone = tone_;
 
   if (hc) {
     // flat disk, state shown by a glyph (and the label)
+    const float r = kOrbR;
     fill_circle(kOrbX, kOrbY, r, p.accent_deep);
     stroke_circle(kOrbX, kOrbY, r - 1.0f, p.fg, 2.0f);
     const Rgba ink = p.on_accent;
@@ -517,58 +527,34 @@ void Renderer::draw_orb(View& v, double t, double dt) {
     return;
   }
 
-  if (w_listen > 0.01f) {
-    if (rm) {
-      stroke_circle(kOrbX, kOrbY, r + 14.0f, with_alpha(tone, 0.35f * w_listen), 1.5f);
-    } else {
-      for (int k = 0; k < 2; ++k) {
-        const float f = static_cast<float>(std::fmod(t / 1.6 + 0.5 * k, 1.0));  // 1.6 s ease-out ripples, 0.8 s apart
-        stroke_circle(kOrbX, kOrbY, r + 34.0f * ease_out(f), with_alpha(tone, 0.5f * (1.0f - f) * w_listen), 1.5f);
-      }
-    }
-  }
-
-  if (w_think > 0.01f) {
-    const float swell = rm ? 0.7f + 0.3f * osc(t, 1.2) : 1.0f;
-    const float head = rm ? 270.0f - 110.0f : static_cast<float>(std::fmod(t * 360.0 / 1.2, 360.0));  // 1.2 s linear turn
-    stroke_circle(kOrbX, kOrbY, r + 9.0f, with_alpha(tone, 0.16f * w_think), 1.0f);
-    struct Seg {
-      float from, to, alpha;
-    };
-    const Seg segs[3] = {{head - 105.0f, head - 70.0f, 0.2f}, {head - 70.0f, head, 0.5f}, {head, head + 110.0f, 1.0f}};
-    for (const Seg& s : segs) {
-      if (ComPtr<ID2D1PathGeometry> g = arc(kOrbX, kOrbY, r + 9.0f, s.from, s.to)) {
-        set_color(Rgba{1.0f, 1.0f, 1.0f, 0.9f * s.alpha * w_think * swell});
-        dc_->DrawGeometry(g.Get(), brush_.Get(), 2.5f, round_.Get());
-      }
-    }
-  }
-
-  // the state disc: one flat fill in the state colour, nothing else on it
-  fill_circle(kOrbX, kOrbY, r, tone);
-
-  if (w_confirm > 0.01f) {
-    const float ring = rm ? 0.7f : 0.45f + 0.55f * (0.5f - 0.5f * std::cos(static_cast<float>(kTau * t / 1.8)));
-    stroke_circle(kOrbX, kOrbY, r + 10.0f, with_alpha(tone, ring * w_confirm), 2.0f);
-    if (dashed_) {
-      const D2D1::Matrix3x2F keep = D2D1::Matrix3x2F::Identity();
-      if (!rm) dc_->SetTransform(D2D1::Matrix3x2F::Rotation(static_cast<float>(std::fmod(t * 360.0 / 12.0, 360.0)), D2D1::Point2F(kOrbX, kOrbY)));
-      set_color(with_alpha(tone, 0.8f * w_confirm));
-      dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(kOrbX, kOrbY), r + 17.0f, r + 17.0f), brush_.Get(), 1.5f, dashed_.Get());
-      dc_->SetTransform(keep);
-    }
-    for (int i = 0; i < 9; ++i) fill_circle(kOrbX + static_cast<float>(i - 4) * 7.0f, kOrbY, 1.8f, Rgba{1, 1, 1, 0.85f * w_confirm});
-  }
-
-  if (w_speak > 0.01f) {
-    static const float kStored[9] = {0.45f, 0.8f, 0.55f, 1.0f, 0.7f, 0.9f, 0.5f, 0.75f, 0.4f};  // reduced motion: a fixed shape
-    for (int i = 0; i < 9; ++i) {
-      const float amp = rm ? kStored[i] : bars_[i];
-      const float h = kOrbR * 0.9f * (0.22f + 0.78f * amp) * w_speak;
-      const float x = kOrbX + static_cast<float>(i - 4) * 6.2f - 1.6f;
-      fill_rr(Box{x, kOrbY - std::max(3.2f, h) / 2, 3.2f, std::max(3.2f, h)}, 1.6f, Rgba{1, 1, 1, 0.92f * w_speak});
-    }
-  }
+  // the Max orb (orb_draw.hpp): the same routine the overlay uses, here at radius 40
+  orbdraw::Look look;
+  look.cx = kOrbX;
+  look.cy = kOrbY;
+  look.radius = kOrbR;
+  look.t = t;
+  look.alpha = alpha_;
+  look.w_sleep = weight_[0];
+  look.w_listen = weight_[1];
+  look.w_think = weight_[2];
+  look.w_speak = weight_[3];
+  look.w_confirm = weight_[4];
+  look.w_flat = weight_[5] + weight_[6];
+  look.tone = tone_;
+  look.hi = shade_[0];
+  look.body = shade_[1];
+  look.rim = shade_[2];
+  look.ink = p.orb_ink;
+  look.dark = v.dark;
+  look.reduced = rm;
+  orbdraw::Tools tools;
+  tools.factory = d2d_.Get();
+  tools.rt = dc_.Get();
+  tools.brush = brush_.Get();
+  tools.round = round_.Get();
+  tools.flat = flat_.Get();
+  tools.dashed = dashed_.Get();
+  orbdraw::draw(tools, look);
 }
 
 // ---------------------------------------------------------------------------------------------- conversation
@@ -592,28 +578,36 @@ void Renderer::draw_bubble(View& v, const Item& it, float y, double t) {
     return;
   }
   const bool user = it.kind == LineKind::Heard, confirm = it.kind == LineKind::Confirm;
-  Rgba fill = p.bubble, edge = p.bubble_edge, ink = p.fg;
-  if (user) {
-    fill = p.user;
-    edge = p.user_edge;
-    ink = p.on_accent;
-  } else if (confirm) {
-    fill = hc ? p.bg : with_alpha(p.amber, 0.14f);
+  // Max's replies are plain text on the card.  The owner's words sit on a raised-2 plate with a 2 px teal edge on the speaking side
+  // (text keeps full fg contrast on the plate; the teal never has to carry text).  A confirmation question is an amber plate.
+  const bool plate = user || confirm;
+  Rgba fill = p.user, edge = p.bubble_edge, ink = hc ? p.on_accent : p.fg;
+  if (confirm) {
+    fill = hc ? p.bg : p.amber_fill;
     edge = hc ? p.fg : with_alpha(p.amber, 0.55f);
     ink = p.amber;
   }
   const Box bb{it.box.x, y, it.box.w, it.box.h};
-  if (ComPtr<ID2D1PathGeometry> g = bubble_path(bb.w - 1.0f, bb.h - 1.0f, user)) {
-    dc_->SetTransform(D2D1::Matrix3x2F::Translation(bb.x + 0.5f, bb.y + 0.5f));
-    set_color(fill);  // solid fills only (no gradient, no sheen)
-    dc_->FillGeometry(g.Get(), brush_.Get());
-    set_color(hc ? p.fg : edge);
-    dc_->DrawGeometry(g.Get(), brush_.Get(), hc ? 2.0f : 1.0f, round_.Get());
-    dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+  if (plate) {
+    if (ComPtr<ID2D1PathGeometry> g = bubble_path(bb.w - 1.0f, bb.h - 1.0f, user)) {
+      dc_->SetTransform(D2D1::Matrix3x2F::Translation(bb.x + 0.5f, bb.y + 0.5f));
+      set_color(fill);  // solid fills only
+      dc_->FillGeometry(g.Get(), brush_.Get());
+      set_color(hc ? p.fg : edge);
+      dc_->DrawGeometry(g.Get(), brush_.Get(), hc ? 2.0f : 1.0f, round_.Get());
+      if (user && !hc) {  // the teal edge: the bubble's own outline, clipped to its right 2 px
+        dc_->PushAxisAlignedClip(D2D1::RectF(bb.w - 3.0f, -1.0f, bb.w + 1.0f, bb.h + 1.0f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        set_color(p.user_edge);
+        dc_->FillGeometry(g.Get(), brush_.Get());
+        dc_->PopAxisAlignedClip();
+      }
+      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
   }
   if (it.layout) {
     set_color(ink);
-    dc_->DrawTextLayout(D2D1::Point2F(bb.x + View::kBubblePadX, bb.y + View::kBubblePadY), it.layout.Get(), brush_.Get());
+    const float tx = plate ? bb.x + View::kBubblePadX : bb.x + 2.0f;
+    dc_->DrawTextLayout(D2D1::Point2F(tx, bb.y + View::kBubblePadY), it.layout.Get(), brush_.Get());
   }
   alpha_ = saved_alpha;
 }
@@ -667,7 +661,7 @@ void Renderer::draw_card(View& v, double t) {
   // content is clipped to the card's rounded outline
   ComPtr<ID2D1RoundedRectangleGeometry> clip;
   bool layered = false;
-  if (SUCCEEDED(d2d_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(c.x, c.y, c.x + c.w, c.y + c.h), 24.0f, 24.0f), &clip))) {
+  if (SUCCEEDED(d2d_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(c.x, c.y, c.x + c.w, c.y + c.h), 12.0f, 12.0f), &clip))) {
     const D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(D2D1::InfiniteRect(), clip.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                              D2D1::IdentityMatrix(), 1.0f, nullptr, D2D1_LAYER_OPTIONS1_NONE);
     dc_->PushLayer(&lp, nullptr);
@@ -684,18 +678,10 @@ void Renderer::draw_card(View& v, double t) {
   if (v.typing) {
     const Box& tb = v.typing_box;
     const float y = top + tb.y;
-    if (ComPtr<ID2D1PathGeometry> g = bubble_path(tb.w - 1.0f, tb.h - 1.0f, false)) {
-      dc_->SetTransform(D2D1::Matrix3x2F::Translation(tb.x + 0.5f, y + 0.5f));
-      set_color(p.bubble);
-      dc_->FillGeometry(g.Get(), brush_.Get());
-      set_color(v.prefs.high_contrast ? p.fg : p.bubble_edge);
-      dc_->DrawGeometry(g.Get(), brush_.Get(), v.prefs.high_contrast ? 2.0f : 1.0f, round_.Get());
-      dc_->SetTransform(D2D1::Matrix3x2F::Identity());
-    }
     for (int i = 0; i < 3; ++i) {
       const float s = static_cast<float>(std::sin(kTau * (t - 0.15 * i) / 1.2));  // 1.2 s, 0.15 s stagger
       const float bob = reduced_ ? 0.0f : 1.6f * s;
-      fill_circle(tb.x + 20.0f + static_cast<float>(i) * 9.0f, y + 15.0f + bob, 3.0f, with_alpha(p.muted, p.muted.a * (0.725f + 0.275f * s)));
+      fill_circle(tb.x + 8.0f + static_cast<float>(i) * 10.0f, y + 15.0f + bob, 3.0f, with_alpha(p.muted, p.muted.a * (0.725f + 0.275f * s)));
     }
   }
   if (layered) dc_->PopLayer();
@@ -754,9 +740,7 @@ void Renderer::draw_bar(View& v, double t) {
       fill_rr(pill, 8.0f, p.accent_deep);
       stroke_rr(pill, 8.0f, p.fg, 2.0f);
     } else {
-      fill_rr(pill, 8.0f, p.accent_deep);
-      if (hv > 0.003f) fill_rr(pill, 8.0f, Rgba{1, 1, 1, 0.08f * hv});
-      if (pr > 0.003f) fill_rr(pill, 8.0f, Rgba{0, 0, 0, 0.08f * pr});
+      fill_rr(pill, 8.0f, mix(mix(p.accent_deep, p.accent_hover, hv), p.accent_press, pr));  // hover / press keep ink-on-teal contrast
     }
   } else {
     Rgba fill = mix(mix(p.btn, p.btn_hover, hv), p.btn_press, pr);
@@ -956,12 +940,11 @@ void Renderer::paint(View& v, double t, double dt) {
   draw_orb(v, t, dt);
 
   if (v.label) {
-    const float lx = 14.0f;
+    const float lx = 0.0f;
     const float ly = kLabelY - v.label_h / 2;
     const Rgba ink = hc ? p.fg : (v.presence.tone == Tone::Amber ? p.amber : (v.presence.tone == Tone::Red ? p.danger : p.fg));
     set_color(ink);
-    dc_->DrawTextLayout(D2D1::Point2F(lx, ly), v.label.Get(), brush_.Get());
-    fill_circle(kOrbX - v.label_w / 2 - 14.0f, kLabelY, 4.5f, hc ? p.fg : tone_);
+    dc_->DrawTextLayout(D2D1::Point2F(lx, ly), v.label.Get(), brush_.Get());  // the orb says the state; the word says it in display type
   }
 
   draw_banner(v, t);

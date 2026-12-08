@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#202020" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#F3F3F3" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0E1116" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F6F4EF" media="(prefers-color-scheme: light)">
   <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -39,7 +39,7 @@
   <section id="main" class="screen" hidden>
     <header class="top">
       <div class="brand">
-        <span id="dot" class="dot" role="img" aria-label="Status: checking"></span>
+        <span id="dot" class="orb sm" role="img" aria-label="Status: checking"></span>
         <div class="brand-text">
           <h1>Max</h1>
           <span id="status-text" class="muted">Checking</span>
@@ -156,6 +156,13 @@
       <input id="remote-kb" class="remote-kb" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Typing goes to the PC" tabindex="-1">
     </section>
 
+    <div id="hero" class="hero">
+      <span id="hero-orb" class="orb xl" aria-hidden="true"></span>
+      <div class="hero-text">
+        <h2 id="hero-title">Tell Max what to do on your PC</h2>
+        <p id="hero-sub" class="muted">Type below, or hold the mic and talk.</p>
+      </div>
+    </div>
     <div id="chat" class="chat" role="log" aria-live="polite"></div>
 
     <div class="dock">

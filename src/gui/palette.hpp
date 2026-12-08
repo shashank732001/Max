@@ -25,7 +25,9 @@ struct Palette {
   Rgba card, card_edge, bubble, bubble_edge, user, user_edge, amber, banner_bg, banner_fg, danger, divider;
   Rgba glow_a, glow_b, pop, pop_edge, track_off, knob, orb_rim;
   Rgba scrim, edge_top, edge_bot, sheen, user_b, accent_b, focus, shadow, amber_fill, danger_fill;
-  Rgba tone[4][2];  // [Tone][0 = dark, 1 = light] orb colour: accent, amber, grey, red
+  Rgba tone[4][2];  // [Tone][0 = dark, 1 = light] ring / halo colour: teal, amber, grey, red
+  Rgba orb[4][3];   // [Tone][highlight, body, rim] sphere shading stops (same on dark and light)
+  Rgba orb_ink;     // bars and dots drawn on the sphere
 };
 
 namespace detail {
@@ -56,100 +58,114 @@ inline float contrast_ratio(Rgba a, Rgba b) {
   return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
 }
 
-/// The restrained palette (docs/UI_REDESIGN_PLAN.md section 1): a neutral graphite ramp over the system backdrop, one blue accent,
-/// hairline edges, solid fills.  Legacy gradient / glow / sheen fields are kept for the interface and set flat or fully transparent.
-/// `prefs.glass` / `prefs.acrylic` only change the scrim alpha here.
+/// The "Max teal" palette (docs/UI_REDESIGN_PLAN.md section 1, revision 3): ink / warm paper surfaces with one signature accent,
+/// hairline edges, solid fills.  The orb carries the only gradients (`orb`).  The legacy gradient / glow / sheen fields stay
+/// inert (alpha 0 or equal to their flat twin).  `prefs.glass` / `prefs.acrylic` only change the scrim alpha here.
 inline Palette palette_for(bool dark, const RenderPrefs& prefs) {
   using detail::rgba;
   Palette p{};
+  // The orb's shading stops {highlight, body, rim}; the same on ink and on paper (the sphere carries its own light).
+  p.orb[0][0] = rgba(0x3F, 0xD9, 0xB8);  // teal
+  p.orb[0][1] = rgba(0x19, 0xC2, 0xA0);
+  p.orb[0][2] = rgba(0x0E, 0x8F, 0x9E);
+  p.orb[1][0] = rgba(0xFF, 0xC8, 0x5E);  // amber (confirming)
+  p.orb[1][1] = rgba(0xF5, 0xA5, 0x24);
+  p.orb[1][2] = rgba(0xC7, 0x77, 0x00);
+  p.orb[2][0] = rgba(0xA9, 0xB1, 0xC0);  // grey (locked, stopped, starting)
+  p.orb[2][1] = rgba(0x7D, 0x86, 0x96);
+  p.orb[2][2] = rgba(0x59, 0x61, 0x70);
+  p.orb[3][0] = rgba(0xFF, 0x86, 0x82);  // red (error)
+  p.orb[3][1] = rgba(0xF0, 0x52, 0x4F);
+  p.orb[3][2] = rgba(0xB8, 0x30, 0x2E);
+  p.orb_ink = rgba(0x0E, 0x11, 0x16);    // bars and dots on the sphere
   if (dark) {
-    p.bg = rgba(32, 32, 32);
-    p.scrim = rgba(32, 32, 32, prefs.glass ? (prefs.acrylic ? 0.70f : 0.74f) : 1.0f);
-    p.fg = rgba(245, 245, 245);
-    p.muted = rgba(176, 176, 176);
-    p.accent = rgba(96, 205, 255);       // accent as text, focus ring, active glyph
-    p.accent_deep = rgba(0, 103, 192);   // accent as a fill (white text 5.9:1)
-    p.accent_b = p.accent_deep;          // no gradient
-    p.accent_hover = detail::lighten(p.accent_deep, 0.08f);
-    p.accent_press = detail::darken(p.accent_deep, 0.08f);
-    p.on_accent = rgba(255, 255, 255);
+    p.bg = rgba(0x0E, 0x11, 0x16);       // ink
+    p.scrim = rgba(0x0E, 0x11, 0x16, prefs.glass ? (prefs.acrylic ? 0.70f : 0.74f) : 1.0f);
+    p.fg = rgba(0xEC, 0xEF, 0xF4);
+    p.muted = rgba(0x9A, 0xA3, 0xB2);
+    p.accent = rgba(0x3F, 0xD9, 0xB8);       // Max teal as text, focus ring, active glyph
+    p.accent_deep = rgba(0x19, 0xC2, 0xA0);  // Max teal as a fill (ink text 8.3:1)
+    p.accent_b = p.accent_deep;              // no gradient
+    p.accent_hover = detail::lighten(p.accent_deep, 0.10f);
+    p.accent_press = detail::darken(p.accent_deep, 0.10f);
+    p.on_accent = rgba(0x0E, 0x11, 0x16);
     p.btn = rgba(255, 255, 255, 0.06f);
     p.btn_hover = rgba(255, 255, 255, 0.10f);
     p.btn_press = rgba(255, 255, 255, 0.04f);
-    p.card = rgba(43, 43, 43, 0.86f);
-    p.edge_top = rgba(255, 255, 255, 0.09f);
+    p.card = rgba(0x16, 0x1A, 0x21, 0.90f);  // raised surface
+    p.edge_top = rgba(255, 255, 255, 0.08f);
     p.edge_bot = p.edge_top;
     p.card_edge = p.edge_top;
     p.sheen = rgba(255, 255, 255, 0.0f);
-    p.bubble = rgba(56, 56, 56, 0.94f);
+    p.bubble = rgba(0x1D, 0x22, 0x2B, 0.96f);  // raised-2: the typing dots' plate
     p.bubble_edge = p.edge_top;
-    p.user = p.accent_deep;
+    p.user = rgba(0x1D, 0x22, 0x2B, 0.96f);    // raised-2 bubble with a 2 px teal edge on the speaker's side
     p.user_b = p.user;
-    p.user_edge = rgba(255, 255, 255, 0.0f);
-    p.amber = rgba(252, 225, 0);
-    p.amber_fill = rgba(67, 53, 25, 0.94f);
+    p.user_edge = p.accent_deep;
+    p.amber = rgba(0xF5, 0xA5, 0x24);
+    p.amber_fill = rgba(0x2A, 0x20, 0x10, 0.96f);
     p.banner_bg = p.amber_fill;
-    p.banner_fg = rgba(255, 244, 206);
-    p.danger = rgba(255, 153, 164);
-    p.danger_fill = rgba(235, 90, 90);
-    p.divider = rgba(255, 255, 255, 0.09f);
+    p.banner_fg = rgba(0xFB, 0xE6, 0xBC);
+    p.danger = rgba(0xF0, 0x52, 0x4F);
+    p.danger_fill = rgba(0xF0, 0x52, 0x4F);
+    p.divider = rgba(255, 255, 255, 0.08f);
     p.glow_a = rgba(0, 0, 0, 0.0f);
     p.glow_b = rgba(0, 0, 0, 0.0f);
-    p.pop = rgba(44, 44, 44, 1.0f);
+    p.pop = rgba(0x16, 0x1A, 0x21, 1.0f);
     p.pop_edge = p.edge_top;
     p.track_off = rgba(255, 255, 255, 0.40f);
     p.knob = rgba(255, 255, 255);
     p.orb_rim = rgba(255, 255, 255, 0.0f);
     p.focus = p.accent;
     p.shadow = rgba(0, 0, 0, 0.0f);     // dark: depth from surface steps and hairlines, no shadow
-    p.tone[0][0] = rgba(0, 128, 224);   // accent (listening, thinking, speaking, idle)
-    p.tone[1][0] = rgba(196, 126, 0);   // amber (confirming)
-    p.tone[2][0] = rgba(128, 128, 128); // grey (locked, stopped, starting)
-    p.tone[3][0] = rgba(224, 64, 64);   // red (error)
+    p.tone[0][0] = rgba(0x19, 0xC2, 0xA0);  // ring / halo colour: teal (listening, thinking, speaking, idle)
+    p.tone[1][0] = rgba(0xF5, 0xA5, 0x24);  // amber (confirming)
+    p.tone[2][0] = rgba(0x7D, 0x86, 0x96);  // grey (locked, stopped, starting)
+    p.tone[3][0] = rgba(0xF0, 0x52, 0x4F);  // red (error)
   } else {
-    p.bg = rgba(243, 243, 243);
-    p.scrim = rgba(243, 243, 243, prefs.glass ? (prefs.acrylic ? 0.60f : 0.72f) : 1.0f);
-    p.fg = rgba(26, 26, 26);
-    p.muted = rgba(90, 90, 90);
-    p.accent = rgba(0, 95, 184);
-    p.accent_deep = rgba(0, 103, 192);
+    p.bg = rgba(0xF6, 0xF4, 0xEF);       // warm paper
+    p.scrim = rgba(0xF6, 0xF4, 0xEF, prefs.glass ? (prefs.acrylic ? 0.60f : 0.72f) : 1.0f);
+    p.fg = rgba(0x16, 0x18, 0x1D);
+    p.muted = rgba(0x5E, 0x65, 0x73);
+    p.accent = rgba(0x0A, 0x7F, 0x6A);
+    p.accent_deep = rgba(0x0A, 0x7F, 0x6A);  // white text 4.9:1
     p.accent_b = p.accent_deep;
-    p.accent_hover = detail::lighten(p.accent_deep, 0.08f);
-    p.accent_press = detail::darken(p.accent_deep, 0.08f);
+    p.accent_hover = detail::darken(p.accent_deep, 0.08f);  // darker on hover and press: white text keeps its contrast
+    p.accent_press = detail::darken(p.accent_deep, 0.16f);
     p.on_accent = rgba(255, 255, 255);
-    p.btn = rgba(0, 0, 0, 0.04f);
-    p.btn_hover = rgba(0, 0, 0, 0.07f);
-    p.btn_press = rgba(0, 0, 0, 0.03f);
-    p.card = rgba(255, 255, 255, 0.88f);
-    p.edge_top = rgba(0, 0, 0, 0.09f);
+    p.btn = rgba(20, 20, 20, 0.04f);
+    p.btn_hover = rgba(20, 20, 20, 0.07f);
+    p.btn_press = rgba(20, 20, 20, 0.03f);
+    p.card = rgba(255, 255, 255, 0.92f);
+    p.edge_top = rgba(20, 20, 20, 0.10f);
     p.edge_bot = p.edge_top;
     p.card_edge = p.edge_top;
     p.sheen = rgba(255, 255, 255, 0.0f);
-    p.bubble = rgba(243, 243, 243, 0.96f);
+    p.bubble = rgba(0xEE, 0xEB, 0xE4, 0.98f);
     p.bubble_edge = p.edge_top;
-    p.user = p.accent_deep;
+    p.user = rgba(0xEE, 0xEB, 0xE4, 0.98f);
     p.user_b = p.user;
-    p.user_edge = rgba(0, 0, 0, 0.0f);
-    p.amber = rgba(122, 75, 0);
-    p.amber_fill = rgba(255, 244, 206, 0.96f);
+    p.user_edge = p.accent_deep;
+    p.amber = rgba(0x9A, 0x5B, 0x00);
+    p.amber_fill = rgba(0xFF, 0xF3, 0xDB, 0.96f);
     p.banner_bg = p.amber_fill;
-    p.banner_fg = rgba(74, 53, 0);
-    p.danger = rgba(163, 24, 42);
-    p.danger_fill = rgba(196, 43, 28);
-    p.divider = rgba(0, 0, 0, 0.08f);
+    p.banner_fg = rgba(0x4A, 0x2E, 0x00);
+    p.danger = rgba(0xC4, 0x30, 0x2B);
+    p.danger_fill = rgba(0xC4, 0x30, 0x2B);
+    p.divider = rgba(20, 20, 20, 0.10f);
     p.glow_a = rgba(0, 0, 0, 0.0f);
     p.glow_b = rgba(0, 0, 0, 0.0f);
-    p.pop = rgba(251, 251, 251, 1.0f);
+    p.pop = rgba(255, 255, 255, 1.0f);
     p.pop_edge = p.edge_top;
-    p.track_off = rgba(0, 0, 0, 0.56f);
+    p.track_off = rgba(20, 20, 20, 0.56f);
     p.knob = rgba(255, 255, 255);
     p.orb_rim = rgba(255, 255, 255, 0.0f);
     p.focus = p.accent;
-    p.shadow = rgba(0, 0, 0, 0.06f);    // light: one small neutral shadow
-    p.tone[0][1] = rgba(0, 103, 192);
-    p.tone[1][1] = rgba(157, 93, 0);
-    p.tone[2][1] = rgba(110, 110, 110);
-    p.tone[3][1] = rgba(196, 43, 28);
+    p.shadow = rgba(20, 20, 20, 0.06f);  // light: one soft, short shadow
+    p.tone[0][1] = rgba(0x0A, 0x7F, 0x6A);
+    p.tone[1][1] = rgba(0xC7, 0x77, 0x00);
+    p.tone[2][1] = rgba(0x6B, 0x73, 0x82);
+    p.tone[3][1] = rgba(0xC4, 0x30, 0x2B);
   }
   return p;
 }
@@ -168,6 +184,9 @@ inline Palette flatten(Palette p) {
     f(*c);
   for (auto& row : p.tone)
     for (Rgba& c : row) f(c);
+  for (auto& row : p.orb)
+    for (Rgba& c : row) f(c);
+  f(p.orb_ink);
   return p;
 }
 

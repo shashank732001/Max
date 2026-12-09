@@ -19,6 +19,12 @@ bool Playback::start(std::string_view device, std::string& err) {
   if (thread_.joinable()) return true;
   device_ = std::string(device);
   stop_ = false;
+  dead_ = false;
+  busy_ = false;
+  {
+    std::lock_guard lk(mu_);
+    pending_.clear();  // whatever a lost device never took
+  }
   start_state_ = 0;
   thread_ = std::thread([this] { run(); });
   while (start_state_.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -160,6 +166,7 @@ void Playback::run() {
       busy_ = !pending_.empty() || real_frames > 0;
     }
   }
+  if (!stop_.load()) dead_ = true;  // the device went away under us: writers must not wait for a queue nobody drains
   client->Stop();
   if (mm) AvRevertMmThreadCharacteristics(mm);
   event_ = nullptr;

@@ -5,7 +5,10 @@
 // While false the shipped executable never constructs a GateAuthorizer for the brain: it uses the memory-tools-only
 // AllowList and passes NO built-in tools to the CLI, whatever the config or the command line says.
 #pragma once
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -78,10 +81,14 @@ class GateAuthorizer : public brain::Authorizer {
   /// The working folder shell commands are pinned to.
   std::string home_dir() const override { return ctx_.cwd; }
 
-  /// Call once per owner utterance, before the model runs: clears the taint flag.
+  /// Call once per owner utterance, before the model runs: clears the taint flag.  NEVER blocks behind a confirmation: a dialogue still
+  /// running for an earlier turn is cancelled (it ends at its next say / listen and is denied, without ending any turn) and the
+  /// clearing is applied as soon as the gate is free (at the latest by the next authorize()).
   void begin_turn();
-  /// Forget every narrow grant (shutdown).
+  /// Forget every narrow grant (shutdown); same rules as begin_turn().
   void clear_grants();
+  /// Cancel the confirmation in progress (if any) without starting a turn.  Any thread; never blocks.
+  void cancel_pending() override;
   /// The window the owner approved for this exact desktop call (consumed once); for the desktop tools.
   std::optional<int64_t> approved_hwnd(const std::string& tool, const nlohmann::ordered_json& tool_input);
 
@@ -95,11 +102,16 @@ class GateAuthorizer : public brain::Authorizer {
   void ensure_dialog();
   void release_dialog();
   void say_unanswered();
+  bool dialog_cancelled() const { return turn_gen_.load() != dialog_gen_; }  // the authorize() thread only (dialog_gen_)
+  void apply_pending_locked();                                                // mu_ held
   static bool is_unanswered(const std::string& message);  // the gate's "no confirmation was received" text
 
   gate::PolicyContext ctx_;
   GateDeps deps_;
-  std::mutex mu_;  // one authorization at a time (the gate keeps per-turn state)
+  std::mutex mu_;  // one authorization at a time; every access to gate_ is under it.  Held for a whole dialogue: only authorize() waits on it
+  std::atomic<uint64_t> turn_gen_{0};  // bumped by begin_turn / clear_grants / cancel_pending: an authorization of an older value is stale
+  std::atomic<bool> pending_begin_{false}, pending_clear_{false};  // begin_turn / clear_grants that found the gate busy
+  uint64_t dialog_gen_ = 0;  // turn_gen_ as it was when the running authorize() was asked (read only by that thread, under mu_)
   std::unique_ptr<gate::RiskGate> gate_;
   bool dialog_held_ = false;  // only touched under mu_, by the thread running authorize()
   double dialog_start_ = 0;   // monotonic seconds of the first word of this confirmation (0 = none yet); same thread rule

@@ -1,6 +1,7 @@
 // maxtts: the real audio output: WASAPI playback (maxaudio) with back-pressure, a streaming resampler to the device
 // rate and the echo-reference tap for barge-in (the exact PCM handed to the speakers).
 #pragma once
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,14 +16,14 @@ namespace max::tts {
 class SharedPlayback {
  public:
   explicit SharedPlayback(std::string device) : device_(std::move(device)) {}
-  /// Throws AudioDeviceError.
+  /// Throws AudioDeviceError.  Opens the device again when its render thread ended because the device was lost.
   audio::Playback& ensure_started();
-  audio::Playback* get() { return started_ ? &pb_ : nullptr; }
+  audio::Playback* get() { return started_.load() ? &pb_ : nullptr; }
 
  private:
   std::string device_;
   std::mutex mu_;
-  bool started_ = false;
+  std::atomic<bool> started_{false};
   audio::Playback pb_;
 };
 

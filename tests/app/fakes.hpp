@@ -145,6 +145,10 @@ struct FakeEars final : IEars {
     }
     cv.notify_all();
   }
+  void clear_listen_request() override {
+    std::lock_guard lk(mu);
+    wakes.erase(std::remove(wakes.begin(), wakes.end(), std::string()), wakes.end());
+  }
   std::string wait_for_wake() override {
     std::unique_lock lk(mu);
     cv.wait(lk, [&] { return !wakes.empty() || closed.load(); });

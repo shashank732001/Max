@@ -93,6 +93,7 @@ struct RelaxState {
   bool tainted = false;
   std::string taint_src;
   std::set<std::string> created;
+  std::set<std::string> written;  // every file the model wrote or edited this session (run-what-you-wrote check)
   std::optional<std::pair<std::string, int64_t>> last_input;
   std::optional<Fg> fg;
   std::set<std::string> downloaded;

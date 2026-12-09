@@ -852,7 +852,8 @@ TEST_CASE("confirmation: the log shows the question, what was heard and the deci
   log_close();
   std::ifstream in(lo.file, std::ios::binary);
   const std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  CHECK(log.find("confirmation: Max says \"Heads up,") != std::string::npos);
+  CHECK(log.find("confirmation: asked the owner a yes-or-no question") != std::string::npos);
+  CHECK(log.find("Heads up,") == std::string::npos);  // the question quotes paths and commands: never logged
   CHECK(log.find("confirmation: listening for the answer") != std::string::npos);
   CHECK(log.find("confirmation: heard \"Yeah, go ahead Max\" after") != std::string::npos);
   CHECK(log.find("confirmation: decision allowed for Glob") != std::string::npos);

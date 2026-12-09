@@ -83,6 +83,7 @@ class MaxApp {
   void request_stop();
   /// Any thread (the push-to-talk hotkey): listen now, no wake word.
   void request_listen();
+  void poke_ears();  // wake the ears' wait (a post); unlike request_listen() it is not a hotkey press
   /// Any thread (the window after a resume from sleep): reopen the microphone.
   void reopen_microphone(const std::string& why);
   /// Any thread: queue `t` to run when Max is idle, like post_announcement (a conversation in progress finishes first).  One at a time:
@@ -220,6 +221,7 @@ class MaxApp {
   std::unique_ptr<Run> spec_;   // the speculative turn in flight (app thread only)
   double continue_grace_s_ = 0;  // [app] continue_grace_ms: tools stay held this long after the utterance closes; 0 = off
   std::atomic<bool> cont_flag_{false};  // the ears heard the owner start talking again (watch thread)
+  std::atomic<bool> hotkey_{false};  // request_listen() (the hotkey) not yet taken by cycle()
   std::atomic<bool> waiting_for_wake_{false};  // cycle() is parked in the wake wait (posts only wake it then)
   bool local_intents_ = true;    // [app] local_intents
   std::string local_context_;    // what local intents did since the model last ran (prefixed to its next prompt, then cleared)

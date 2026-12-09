@@ -108,6 +108,7 @@ std::string PhonePairing::new_code() {
   code_ = random_code();
   code_exp_ = now_() + code_ttl_s();
   wrong_ = 0;
+  wrong_by_peer_.clear();
   return code_;
 }
 
@@ -116,7 +117,7 @@ int64_t PhonePairing::code_expires_at() const {
   return code_.empty() || now_() >= code_exp_ ? 0 : code_exp_;
 }
 
-PairResult PhonePairing::redeem(const std::string& code, const std::string& device_name) {
+PairResult PhonePairing::redeem(const std::string& code, const std::string& device_name, uint32_t peer) {
   PairResult r;
   std::lock_guard lk(mu_);
   if (code_.empty() || now_() >= code_exp_) {
@@ -124,10 +125,16 @@ PairResult PhonePairing::redeem(const std::string& code, const std::string& devi
     r.error = "There is no active pairing code; open Pair a phone in Max for a new one.";
     return r;
   }
+  int& mine = wrong_by_peer_[peer];
+  if (mine >= max_wrong_tries()) {  // this address burnt its tries; even the right code is refused
+    r.error = "Too many wrong codes from this device. Try again with a new code.";
+    return r;
+  }
   if (!constant_time_equal(code, code_)) {
-    if (++wrong_ >= max_wrong_tries()) {
+    ++mine;
+    if (++wrong_ >= max_wrong_total()) {
       code_.clear();
-      log_warn("phone", "pairing code killed after {} wrong tries", max_wrong_tries());
+      log_warn("phone", "pairing code killed after {} wrong tries", max_wrong_total());
       r.error = "Too many wrong codes; the pairing code is no longer valid. Make a new one in Max.";
     } else {
       r.error = "That code is not right.";

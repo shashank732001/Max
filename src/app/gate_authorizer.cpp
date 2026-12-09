@@ -214,7 +214,7 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
     if (t.find("Yes or no?") != std::string::npos || challenge) repeat_question_ = challenge;
     // A REPEAT challenge is a one-time secret between Max and the owner: like the audit trail, the log keeps its words out.
     if (challenge) log_info("gate", "confirmation: asked the owner to repeat a two-word challenge (words not logged)");
-    else log_info("gate", "confirmation: Max says \"{}\"", clean_spoken(user_text(t), 160));
+    else log_info("gate", "confirmation: asked the owner a yes-or-no question (text not logged)");  // it quotes paths and commands
     if (deps_.say) deps_.say(user_text(t));
   };
   cb.listen = [this](double timeout) -> std::optional<std::string> {

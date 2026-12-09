@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 
+#include "audio/duck.hpp"
 #include "core/config.hpp"
 #include "core/log.hpp"
 #include "core/wake_log.hpp"
@@ -55,6 +56,9 @@ max::Json load_settings(const max::gui::CliOptions& cli, const fs::path& exe_dir
 }  // namespace
 
 int APIENTRY wWinMain(HINSTANCE hinst, HINSTANCE /*previous*/, LPWSTR /*cmd_line*/, int /*show*/) {
+  struct RestoreMedia {  // however Max ends, never leave the owner's media turned down
+    ~RestoreMedia() { max::audio::MediaDucker::restore_all_registered(); }
+  } restore_media;
   try {
     SetCurrentProcessExplicitAppUserModelID(L"Max.VoiceAssistant");
 

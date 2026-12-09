@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -33,10 +34,12 @@ class PhonePairing {
   /// Unix time at which the current code stops working, 0 when there is none (never made, used up or killed).
   int64_t code_expires_at() const;
   static constexpr int code_ttl_s() { return 300; }
-  static constexpr int max_wrong_tries() { return 5; }
+  static constexpr int max_wrong_tries() { return 5; }        // per peer address
+  static constexpr int max_wrong_total() { return 20; }       // backstop across all addresses
 
-  /// Exchange the code for a token and store the device.  A wrong code counts a try; the 5th kills the code.
-  PairResult redeem(const std::string& code, const std::string& device_name);
+  /// Exchange the code for a token and store the device.  A wrong code counts a try against its peer address; that address is
+  /// locked out after 5 (the code survives for others), and the code dies after 20 wrong tries overall.
+  PairResult redeem(const std::string& code, const std::string& device_name, uint32_t peer = 0);
   /// The device whose token this is (constant time over all stored hashes); updates last_seen (written at most once a minute).
   std::optional<PhoneDevice> verify(const std::string& token);
   std::vector<PhoneDevice> list() const;
@@ -63,6 +66,7 @@ class PhonePairing {
   std::string code_;
   int64_t code_exp_ = 0;
   int wrong_ = 0;
+  std::map<uint32_t, int> wrong_by_peer_;
 };
 
 }  // namespace max::ask

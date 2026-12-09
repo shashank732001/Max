@@ -91,6 +91,8 @@ class IEars {
   /// Any thread (the push-to-talk hotkey): the owner wants Max to listen now.  If Max is waiting for the wake word, wait_for_wake returns
   /// "" at once (as if he had been called by name alone); otherwise nothing happens.  Default: not supported.
   virtual void request_listen() {}
+  /// Any thread: forget a request_listen() nobody has taken yet (it would wake the next wait for nothing).
+  virtual void clear_listen_request() {}
   /// Any thread (the window: the PC woke from sleep): close and open the microphone again.  Default: nothing to reopen.
   virtual void reopen_capture(const std::string& why) { (void)why; }
 };
@@ -143,6 +145,7 @@ class Ears final : public IEars {
 
   std::string wait_for_wake() override;
   void request_listen() override { listen_requested_ = true; }
+  void clear_listen_request() override { listen_requested_ = false; }
   void reopen_capture(const std::string& why) override;
   std::optional<std::string> listen(double timeout_s = 8.0) override;
   /// The answer to a question Max just asked: a short answer (a yes, a no, a word or two) closes after kReplySilenceMs of silence instead

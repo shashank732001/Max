@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -50,6 +51,7 @@ struct PhoneServerOptions {
   bool voice_on_phone = true;
   std::function<bool()> ready;   // /api/status "ready" and 503 on say/listen; empty = always ready
   int max_connections = 8;
+  int max_per_peer = 3;          // simultaneous connections from one address
   double handshake_timeout_s = 10;
   double idle_timeout_s = 15;
   double request_timeout_s = 30;
@@ -108,6 +110,7 @@ class PhoneServer {
   std::mutex mu_;
   std::condition_variable cv_;
   int active_ = 0;
+  std::map<uint32_t, int> per_ip_;  // guarded by mu_
   std::atomic<int> uploads_{0};
   std::shared_ptr<SiriState> siri_;
   std::shared_ptr<RemoteLimits> remote_limits_;

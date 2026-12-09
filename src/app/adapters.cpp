@@ -109,6 +109,11 @@ void TextEars::request_listen() {
   st_->cv.notify_all();
 }
 
+void TextEars::clear_listen_request() {
+  std::lock_guard lk(st_->mu);
+  st_->listen_requested = false;
+}
+
 void TextEars::close() {
   {
     std::lock_guard lk(st_->mu);

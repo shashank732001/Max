@@ -368,6 +368,11 @@ int MaxApp::run() {
 }
 
 void MaxApp::request_listen() {
+  hotkey_ = true;
+  poke_ears();
+}
+
+void MaxApp::poke_ears() {
   try {
     ears_->request_listen();
   } catch (const std::exception&) {
@@ -379,7 +384,7 @@ void MaxApp::post_announcement(const std::string& line, const std::string& then)
     std::lock_guard lk(ann_mu_);
     announcements_.push_back({line, then});
   }
-  if (waiting_for_wake_.load()) request_listen();  // mid-conversation the next cycle sees it pending; a queued wake would be an extra mic wake
+  if (waiting_for_wake_.load()) poke_ears();  // mid-conversation the next cycle sees it pending; a queued wake would be an extra mic wake
 }
 
 bool MaxApp::post_remote_turn(RemoteTurn t, std::string& why) {
@@ -396,7 +401,7 @@ bool MaxApp::post_remote_turn(RemoteTurn t, std::string& why) {
     remote_busy_ = true;
     remote_queued_ = std::move(t);
   }
-  if (waiting_for_wake_.load()) request_listen();  // mid-conversation cycle() sees it pending; a queued wake would count as a hotkey press (ducks media)
+  if (waiting_for_wake_.load()) poke_ears();  // mid-conversation cycle() sees it pending; a queued wake would count as a hotkey press (ducks media)
   return true;
 }
 
@@ -423,6 +428,12 @@ void MaxApp::cancel_remote_turn() {
     }
   }
   if (dropped) {
+    if (!announcement_pending() && !hotkey_.load()) {  // the wake its post asked for has nothing left to start
+      try {
+        ears_->clear_listen_request();
+      } catch (const std::exception&) {
+      }
+    }
     if (dropped->on_done) dropped->on_done(false);
     return;
   }
@@ -557,7 +568,7 @@ void MaxApp::cycle() {
   try {
     ears_->resume();
     waiting_for_wake_ = true;  // before the pending check: a post lands either in the check or sees the flag
-    if (announcement_pending() || remote_pending()) request_listen();  // one that arrived during the last conversation: wake the wait at once
+    if (announcement_pending() || remote_pending()) poke_ears();  // one that arrived during the last conversation: wake the wait at once
     first = wait_for_wake_early();
     waiting_for_wake_ = false;
   } catch (const ears::InputClosed&) {
@@ -575,9 +586,12 @@ void MaxApp::cycle() {
   // listening, the model's turn, confirmations and the follow-up window; it comes back when the conversation ends (or at the safety cap).
   std::optional<Announcement> ann;
   std::optional<RemoteTurn> remote;
-  if (strip(first).empty()) {  // the wake-up came from post_announcement / post_remote_turn
+  bool rearm_hotkey = false;
+  const bool hot = hotkey_.exchange(false);  // the push-to-talk hotkey, as opposed to a post's wake
+  if (strip(first).empty()) {  // the wake-up came from the hotkey and/or post_announcement / post_remote_turn
     ann = take_announcement();
     if (!ann) remote = take_remote();
+    rearm_hotkey = hot && (ann || remote);  // the queued turn runs first; the press still gets its listen right after
   }
   DuckScope duck_scope(remote ? nullptr : opt_.duck.get());  // a phone/Siri turn never touches the owner's media; only the microphone does
   try {
@@ -592,10 +606,19 @@ void MaxApp::cycle() {
     log_error("app", "conversation failed: {}", e.what());
   }
   cancel_spec();
-  set_state(State::Idle);
+  if (rearm_hotkey) request_listen();
+  // A silent phone turn (a local command) only emit()s "speaking"/"thinking" and never moves state_, so set_state(Idle) is a no-op and
+  // the window stayed on "thinking": announce idle explicitly whenever the machine was already idle.
+  if (state() == State::Idle) emit(public_state(State::Idle));
+  else set_state(State::Idle);
 }
 
 void MaxApp::converse(const std::string& first_text, bool synthetic) {
+  hotkey_ = false;  // a press or post wake from before this conversation started must not wake the next wait for nothing
+  try {
+    ears_->clear_listen_request();
+  } catch (const std::exception&) {
+  }
   std::optional<std::string> text;
   if (!strip(first_text).empty()) text = strip(first_text);
   if (!(text && continue_grace_s_ > 0)) ears_->pause();  // with a request in hand the mic stays open for a continuation (turn())
@@ -1085,19 +1108,25 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
   if (!watching) brain_->release_tools();  // nothing to wait for: held tool requests now go on, through the normal risk gate
   struct Join {
     MaxApp& a;
-    std::thread& t;
+    Run& r;
     bool interrupt = false;
-    ~Join() {
-      if (!t.joinable()) return;
-      if (interrupt || a.stopping()) {
-        try {
-          a.brain_->interrupt();
-        } catch (const std::exception&) {
+    // Brain::interrupt() is a no-op until the producer is inside ask(), so one call can be lost: repeat it until the producer is done.
+    void finish(bool cancel) {
+      if (!r.producer.joinable()) return;
+      if (cancel) {
+        for (;;) {
+          try {
+            a.brain_->interrupt();
+          } catch (const std::exception&) {
+          }
+          std::unique_lock lk(a.turn_mu_);
+          if (a.turn_cv_.wait_for(lk, std::chrono::milliseconds(150), [&] { return r.producer_done; })) break;
         }
       }
-      t.join();
+      r.producer.join();
     }
-  } join{*this, R.producer};
+    ~Join() { finish(interrupt || a.stopping() || std::uncaught_exceptions() > 0); }
+  } join{*this, R};
   // Declared after `join`, so it runs first: nothing may stay held or watched when the turn ends, however it ends.
   struct WindowGuard {
     MaxApp& a;
@@ -1276,12 +1305,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       chime_if_enabled("error");
     }
   } else {
-    try {
-      brain_->interrupt();
-    } catch (const std::exception& e) {
-      log_debug("app", "interrupt failed: {}", e.what());
-    }
-    if (R.producer.joinable()) R.producer.join();
+    join.finish(true);
   }
   tm->mark("done");
   local_context_.clear();  // the model has been told what the local intents did (a turn cancelled for a continuation keeps it)

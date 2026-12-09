@@ -285,6 +285,9 @@ bool untrusted_path(const std::string& raw, const PolicyContext& ctx, const Root
 std::string taint_source(const std::string& tool, const Json& inp, const PolicyContext& ctx, const Json* facts) {
   std::string low = py::lower(tool);
   if (low == "webfetch" || low == "websearch") return low;
+  if (low == "mcp__max__desktop_clipboard" || low == "mcp__max__desktop_screenshot" || low == "mcp__max__desktop_ui_read" ||
+      low == "mcp__max__desktop_ui_tree" || low == "mcp__max__desktop_ui_find")
+    return low.substr(9);  // on-screen / clipboard content is attacker-influenced text
   if (py::starts_with(low, "mcp__")) {
     std::vector<std::string> parts = py::split(tool, "__", 2);
     std::string server = parts.size() == 3 ? py::lower(parts[1]) : "";
@@ -383,6 +386,7 @@ struct RC {
 bool exec_file_probe(const RC& rc) {
   for (const py::ReMatch& m : RX(EXEC_EXT, py::RE_I).finditer(rc.ra)) {
     std::string tok = m.str(0);
+    if (auto w = norm_path(tok, rc.ctx).path) if (rc.st.written.count(*w) || rc.st.created.count(*w)) return true;  // the model wrote it: ask first
     static const Regex& pathy = Regex::get(R"([\\/]|^[a-z]:|^~)", py::RE_I);
     if (!pathy.search(tok)) continue;
     auto p = norm_path(tok, rc.ctx).path;
@@ -737,6 +741,13 @@ std::vector<Hit> relax_shell_text(const std::string& command, const PolicyContex
   for (Hit h : strict) { h.tier = relax_tier(h, rc); out.push_back(h); }
   std::vector<Hit> extras = relaxed_extras(rc);
   out.insert(out.end(), extras.begin(), extras.end());
+  // Direct invocation (`.\x.ps1`, `& x.bat`) raises no strict hit: ask when a command starts with a file the model wrote this session.
+  for (const py::ReMatch& m : RX(EXEC_EXT, py::RE_I).finditer(command)) {
+    auto w = norm_path(py::strip_chars(m.str(0), "&\"'"), ctx).path;
+    if (!w || !(st.written.count(*w) || st.created.count(*w))) continue;
+    std::string before = py::strip_chars(command.substr(0, m.start), " \t&\"'.");
+    if (before.empty() || std::string(";|&(\n").find(before.back()) != std::string::npos) out.push_back(mk(CONFIRM, "SH-START", "run a script I wrote earlier"));
+  }
   if (depth < 3) {
     for (const std::string& decoded : encoded_commands(command)) {
       std::vector<Hit> more = relax_shell_text(decoded, ctx, r, facts, st, std::nullopt, depth + 1);
@@ -789,6 +800,7 @@ std::vector<Hit> open_app_hits(const Json& inp, const PolicyContext& ctx, const 
 std::vector<Hit> desktop_hits(const std::string& name, const Json& inp, const PolicyContext& ctx, const Roots& r, const Json* facts, const RelaxState& st) {
   std::string low = py::lower(name);
   if (in(kSafeDesktop, low)) return {};
+  if (st.tainted && (low == "watch_until" || low == "reminder_set")) return {mk(CONFIRM, "MCP-MAX", "queue a background action after reading untrusted content")};
   if (ctx.allow_watch_tools && (low == "watch_until" || low == "watch_list" || low == "watch_cancel")) return {};
   if (ctx.allow_screen_share && low == "screen_share") return {};
   if (ctx.allow_assistant_tools && (low == "reminder_set" || low == "reminder_list" || low == "reminder_cancel" || low == "desktop_system_status")) return {};

@@ -408,10 +408,15 @@ uint32_t key_of(const std::string& id) { return static_cast<uint32_t>(std::hash<
 void wipe(std::string& s) {
   if (!s.empty()) SecureZeroMemory(s.data(), s.size());
 }
-void wipe(json& j) {
-  if (j.is_string()) wipe(j.get_ref<std::string&>());
-  else if (j.is_array() || j.is_object())
-    for (auto& e : j) wipe(e);
+void wipe(json& j) {  // iterative: an 8 KB body of "[[[[..." must not overflow the stack
+  std::vector<json*> todo{&j};
+  while (!todo.empty()) {
+    json* n = todo.back();
+    todo.pop_back();
+    if (n->is_string()) wipe(n->get_ref<std::string&>());
+    else if (n->is_array() || n->is_object())
+      for (auto& e : *n) todo.push_back(&e);
+  }
 }
 const char* kSecureDesktop = "The PC is locked or showing a Windows security prompt. It can't be seen or controlled from the phone.";
 
@@ -423,6 +428,7 @@ bool is_sensitive(Kind k) { return k == Kind::RemInput || k == Kind::RemClipGet 
 
 std::string handle_remote(Ctx& c, const Routed& rt, const HttpHead& head, std::string& body, const PhoneDevice& dev, uint32_t ip) {
   RemoteSessions* r = c.opts.remote.get();
+  // Lock needs only a paired phone: locking is protective (lost/forgotten PC), so it must work with remote control off.
   if (rt.kind == Kind::RemLock) {
     if (!r) return rerr(503, "lock", "Remote control is not available.");
     if (!r->desk().lock()) return rerr(500, "lock", "Windows would not lock the PC.");
@@ -740,7 +746,7 @@ std::string handle(Ctx c, const Routed& rt, const HttpHead& head, std::string& b
       case Kind::Pair: {
         const json j = parse_object(body);
         if (j.is_null()) return err(400, "a JSON body with \"code\" and \"name\" is required");
-        const PairResult r = c.pairing.redeem(str_of(j, "code"), str_of(j, "name"));
+        const PairResult r = c.pairing.redeem(str_of(j, "code"), str_of(j, "name"), ip);
         if (!r.ok) {
           log_info("phone", "pairing attempt from {} refused", format_ipv4(ip));
           return err(403, r.error);
@@ -1014,8 +1020,9 @@ void PhoneServer::accept_loop() {
     bool ok;
     {
       std::lock_guard lk(mu_);
-      ok = active_ < opts_.max_connections;
-      if (ok) ++active_;
+      const auto it = per_ip_.find(ip);  // find, not [], so a refused peer leaves no entry behind
+      ok = active_ < opts_.max_connections && (it == per_ip_.end() || it->second < opts_.max_per_peer);  // one idle host must not hold every slot
+      if (ok) { ++active_; ++per_ip_[ip]; }
     }
     if (!ok) {
       closesocket(c);
@@ -1027,6 +1034,7 @@ void PhoneServer::accept_loop() {
       closesocket(c);
       std::lock_guard lk(mu_);
       --active_;
+      if (--per_ip_[ip] <= 0) per_ip_.erase(ip);
       cv_.notify_all();
     }
   }
@@ -1146,6 +1154,7 @@ void PhoneServer::serve(uintptr_t sock, uint32_t ip) {
   }
   std::lock_guard lk(mu_);
   --active_;
+  if (--per_ip_[ip] <= 0) per_ip_.erase(ip);
   cv_.notify_all();
 }
 

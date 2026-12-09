@@ -148,8 +148,9 @@ void LanServer::accept_loop() {
     bool ok;
     {
       std::lock_guard lk(mu_);
-      ok = active_ < opts_.max_connections;
-      if (ok) ++active_;
+      const auto it = per_ip_.find(ip);  // find, not [], so a refused peer leaves no entry behind
+      ok = active_ < opts_.max_connections && (it == per_ip_.end() || it->second < opts_.max_per_peer);  // one idle host must not hold every slot
+      if (ok) { ++active_; ++per_ip_[ip]; }
     }
     if (!ok) {
       closesocket(c);
@@ -161,6 +162,7 @@ void LanServer::accept_loop() {
       closesocket(c);
       std::lock_guard lk(mu_);
       --active_;
+      if (--per_ip_[ip] <= 0) per_ip_.erase(ip);
       cv_.notify_all();
     }
   }
@@ -262,6 +264,7 @@ void LanServer::serve(uintptr_t sock, uint32_t ip) {
   }
   std::lock_guard lk(mu_);
   --active_;
+  if (--per_ip_[ip] <= 0) per_ip_.erase(ip);
   cv_.notify_all();
 }
 

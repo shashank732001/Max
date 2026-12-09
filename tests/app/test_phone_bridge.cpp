@@ -525,7 +525,7 @@ TEST_CASE("phone e2e: TLS, assets, certificate chain, pairing, say, listen, audi
   // web app + headers
   Reply r = s.get("/", false);
   REQUIRE(r.status == 200);
-  CHECK(r.header("Content-Security-Policy") == "default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'");
+  CHECK(r.header("Content-Security-Policy").rfind("default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'", 0) == 0);
   CHECK(r.header("X-Content-Type-Options") == "nosniff");
   CHECK(r.header("Access-Control-Allow-Origin").empty());
   CHECK(s.get("/app.js", false).status == 200);

@@ -163,6 +163,7 @@ PhonePairInfo PhoneRemote::new_pairing() {
 size_t PhoneRemote::forget_all() {
   const size_t n = pairing_->device_count();
   pairing_->forget_all();
+  if (remote_) remote_->end_all("phones forgotten");  // a forgotten phone must not keep holding or driving the PC
   log_info("phone", "all paired phones were forgotten ({})", n);
   return n;
 }

@@ -11,6 +11,8 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -97,7 +99,8 @@ const char* status_text(int s) {
 /// Status line + security headers + body.  `api`: no-store (everything under /api); the web app files revalidate.
 std::string respond(int status, std::string_view type, std::string_view body, bool api, std::string_view extra = {}) {
   std::string r = std::format("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", status, status_text(status), type, body.size());
-  r += "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'\r\n"
+  r += "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'\r\n"
        "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n";
   r += api ? "Cache-Control: no-store\r\n" : "Cache-Control: no-cache\r\n";
   r += extra;
@@ -210,10 +213,33 @@ std::string lower(std::string s) {
   return s;
 }
 
-/// A JSON object body, or null.
+/// True when `s` nests arrays/objects deeper than `max_depth` (a cheap scan; strings are skipped).  nlohmann copies and walks a value
+/// recursively, so a few thousand '[' in an 8 KB body could exhaust a connection thread's stack.
+bool json_too_deep(std::string_view s, int max_depth) {
+  int depth = 0;
+  bool in_str = false, esc = false;
+  for (const char c : s) {
+    if (in_str) {
+      if (esc) esc = false;
+      else if (c == '\\') esc = true;
+      else if (c == '"') in_str = false;
+    } else if (c == '"') {
+      in_str = true;
+    } else if (c == '[' || c == '{') {
+      if (++depth > max_depth) return true;
+    } else if ((c == ']' || c == '}') && depth > 0) {
+      --depth;
+    }
+  }
+  return false;
+}
+
+/// A JSON object body, or null (also null for a body nested more than 16 levels: no route needs more than 3).
 json parse_object(const std::string& body) {
+  if (json_too_deep(body, 16)) return json();
   json j = json::parse(body, nullptr, false);
-  return j.is_object() ? j : json();
+  if (!j.is_object()) return json();
+  return j;
 }
 
 /// DNS-rebinding / CSRF guard: Host must name this PC the way a phone would (IPv4 literal, localhost, "name" or "name.local", never a
@@ -408,10 +434,15 @@ uint32_t key_of(const std::string& id) { return static_cast<uint32_t>(std::hash<
 void wipe(std::string& s) {
   if (!s.empty()) SecureZeroMemory(s.data(), s.size());
 }
-void wipe(json& j) {
-  if (j.is_string()) wipe(j.get_ref<std::string&>());
-  else if (j.is_array() || j.is_object())
-    for (auto& e : j) wipe(e);
+void wipe(json& root) {  // iterative: the depth of a hostile body must not decide the stack use
+  std::vector<json*> todo{&root};
+  while (!todo.empty()) {
+    json* j = todo.back();
+    todo.pop_back();
+    if (j->is_string()) wipe(j->get_ref<std::string&>());
+    else if (j->is_array() || j->is_object())
+      for (auto& e : *j) todo.push_back(&e);
+  }
 }
 const char* kSecureDesktop = "The PC is locked or showing a Windows security prompt. It can't be seen or controlled from the phone.";
 

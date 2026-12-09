@@ -259,7 +259,8 @@ TEST_CASE("phone server: the web app is served with the security headers, no aut
   CHECK(proto >= 0x0303);
   REQUIRE(r.status == 200);
   CHECK(r.header("Content-Type") == "text/html; charset=utf-8");
-  CHECK(r.header("Content-Security-Policy") == "default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'");
+  CHECK(r.header("Content-Security-Policy") ==
+        "default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   CHECK(r.header("X-Content-Type-Options") == "nosniff");
   CHECK(r.header("X-Frame-Options") == "DENY");
   CHECK(r.header("Referrer-Policy") == "no-referrer");
@@ -333,6 +334,16 @@ TEST_CASE("phone server: pairing over the wire, single use, rate limited") {
   // 5 pair attempts per minute per address: this was the 5th (wrong, right, again, bad json = 4) -> one more, then 429
   CHECK(f.post("/api/pair", "{}", false).status == 403);
   CHECK(f.post("/api/pair", "{}", false).status == 429);
+}
+
+TEST_CASE("phone server: a deeply nested JSON body is refused cheaply (no recursion on hostile input)") {
+  Fixture f;
+  const std::string deep = R"({"code":)" + std::string(3000, '[') + std::string(3000, ']') + "}";
+  CHECK(deep.size() < 8192);
+  CHECK(f.post("/api/pair", deep, false).status == 400);
+  // the server still answers, and ordinary nesting is fine
+  f.pairing.new_code();
+  CHECK(f.post("/api/pair", json{{"code", "x"}, {"name", "y"}}.dump(), false).status == 403);
 }
 
 TEST_CASE("phone server: say") {

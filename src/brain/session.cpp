@@ -32,6 +32,15 @@ std::string replace_all(std::string s, const std::string& from, const std::strin
   return out;
 }
 
+/// A string member, or `fallback` when the key is missing or not a string (nlohmann's value() throws type_error on a mismatch, and the
+/// CLI's lines must never be able to throw on the reader thread).
+template <class J>
+std::string str_or(const J& j, const char* key, const std::string& fallback = std::string()) {
+  if (!j.is_object()) return fallback;
+  const auto it = j.find(key);
+  return it != j.end() && it->is_string() ? it->template get<std::string>() : fallback;
+}
+
 json jsonrpc_error(const json& id, int code, const std::string& message) {
   return {{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", code}, {"message", message}}}};
 }
@@ -139,7 +148,15 @@ void ClaudeSession::reader_loop() {
     size_t start = 0;
     for (size_t nl; (nl = pending.find('\n', start)) != std::string::npos; start = nl + 1) {
       if (overflow) overflow = false;  // the tail of a discarded oversized line
-      else route_line(std::string_view(pending).substr(start, nl - start));
+      else {
+        try {
+          route_line(std::string_view(pending).substr(start, nl - start));
+        } catch (const std::exception& e) {  // one odd line must never end the reader thread (std::terminate)
+          log_warn("brain", "a line from the Claude CLI could not be handled: {}", e.what());
+        } catch (...) {
+          log_warn("brain", "a line from the Claude CLI could not be handled");
+        }
+      }
     }
     pending.erase(0, start);
     if (pending.size() > kMaxLine) {
@@ -214,10 +231,10 @@ void ClaudeSession::route_line(std::string_view line) {
     }
     return;
   }
-  const std::string type = j.value("type", std::string());
+  const std::string type = str_or(j, "type");
   if (type == "control_response") {
     const json resp = j.contains("response") && j["response"].is_object() ? json(j["response"]) : json::object();
-    const std::string id = resp.value("request_id", std::string());
+    const std::string id = str_or(resp, "request_id");
     std::shared_ptr<Pending> p;
     {
       std::scoped_lock lk(pending_mu_);
@@ -227,9 +244,9 @@ void ClaudeSession::route_line(std::string_view line) {
     if (!p) return;
     {
       std::scoped_lock lk(p->mu);
-      if (resp.value("subtype", std::string()) == "error") {
+      if (str_or(resp, "subtype") == "error") {
         p->ok = false;
-        p->error = resp.value("error", std::string("Unknown error"));
+        p->error = str_or(resp, "error", "Unknown error");
       } else {
         p->ok = true;
         p->payload = resp.contains("response") && resp["response"].is_object() ? resp["response"] : json::object();
@@ -242,32 +259,45 @@ void ClaudeSession::route_line(std::string_view line) {
   if (type == "control_request") {
     auto cancelled = std::make_shared<std::atomic<bool>>(false);
     auto done = std::make_shared<std::atomic<bool>>(false);
-    const std::string id = j.value("request_id", std::string());
-    const std::string subtype = j.contains("request") && j["request"].is_object() ? j["request"].value("subtype", std::string()) : std::string();
+    const std::string id = str_or(j, "request_id");
+    const std::string subtype = j.contains("request") && j["request"].is_object() ? str_or(j["request"], "subtype") : std::string();
     // Model speech is held from the moment an authorization is requested (before the worker thread even starts).
     const bool hold = subtype == "hook_callback" || subtype == "can_use_tool";
+    // The hold is released by this guard unless the worker thread took it over (a std::thread that cannot be created throws).
+    struct Hold {
+      ClaudeSession* s;
+      bool active;
+      ~Hold() {
+        if (active) s->release_gate();
+      }
+    } held{this, hold};
     if (hold) ++gate_pending_;
     std::scoped_lock lk(work_mu_);
-    if (closing_) {
-      if (hold) release_gate();
-      return;
-    }
+    if (closing_) return;
     reap_workers();
     inflight_[id] = cancelled;
-    workers_.push_back(Worker{std::thread([this, j, cancelled, done, id, hold] {
-                                handle_control_request(j, cancelled);
-                                if (hold) release_gate();
-                                {
-                                  std::scoped_lock l2(work_mu_);
-                                  inflight_.erase(id);
-                                }
-                                *done = true;
-                              }),
-                              done});
+    std::thread worker;
+    try {
+      workers_.reserve(workers_.size() + 1);  // so that the push_back below cannot throw once the thread runs
+      worker = std::thread([this, j, cancelled, done, id, hold] {
+        handle_control_request(j, cancelled);
+        if (hold) release_gate();
+        {
+          std::scoped_lock l2(work_mu_);
+          inflight_.erase(id);
+        }
+        *done = true;
+      });
+    } catch (...) {
+      inflight_.erase(id);
+      throw;  // the guard gives the hold back; reader_loop logs it
+    }
+    workers_.push_back(Worker{std::move(worker), done});
+    held.active = false;  // the worker owns the hold now
     return;
   }
   if (type == "control_cancel_request") {
-    const std::string id = j.value("request_id", std::string());
+    const std::string id = str_or(j, "request_id");
     std::scoped_lock lk(work_mu_);
     auto it = inflight_.find(id);
     if (it != inflight_.end()) *it->second = true;
@@ -393,11 +423,11 @@ void ClaudeSession::wait_gate_idle() {
 // ------------------------------------------------------------------------------------------ control requests from the CLI
 
 void ClaudeSession::handle_control_request(const ordered_json& msg, const std::shared_ptr<std::atomic<bool>>& cancelled) {
-  const std::string id = msg.value("request_id", std::string());
+  const std::string id = str_or(msg, "request_id");
   ordered_json response;
   try {
     const ordered_json req = msg.contains("request") && msg["request"].is_object() ? msg["request"] : ordered_json::object();
-    const std::string subtype = req.value("subtype", std::string());
+    const std::string subtype = str_or(req, "subtype");
     ordered_json data;
     // A speculative turn (the owner may still be talking): a tool request waits here, before the risk gate and before any
     // tool, until the turn is confirmed (then it goes on unchanged) or thrown away (then it is denied).
@@ -412,8 +442,8 @@ void ClaudeSession::handle_control_request(const ordered_json& msg, const std::s
       data = held_denial(subtype, req);
     } else {
       held_ms = ms_since_start();  // time spent waiting in the speculative / continuation hold
-      if (subtype == "hook_callback") data = handle_hook_callback(req);
-      else if (subtype == "can_use_tool") data = handle_can_use_tool(req);
+      if (subtype == "hook_callback") data = handle_hook_callback(req, cancelled);
+      else if (subtype == "can_use_tool") data = handle_can_use_tool(req, cancelled);
       else if (subtype == "mcp_message") data = handle_mcp_message(req);
       else throw std::runtime_error("Unsupported control request subtype: " + subtype);
     }
@@ -438,7 +468,8 @@ ordered_json ClaudeSession::held_denial(const std::string& subtype, const ordere
   return {{"mcp_response", {{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"content", content}, {"isError", true}}}}}};
 }
 
-AuthDecision ClaudeSession::authorize_fail_closed(const std::string& name, const ordered_json& input) {
+AuthDecision ClaudeSession::authorize_fail_closed(const std::string& name, const ordered_json& input,
+                                                  const std::shared_ptr<std::atomic<bool>>& cancelled) {
   struct State {
     std::mutex mu;
     std::condition_variable cv;
@@ -467,8 +498,14 @@ AuthDecision ClaudeSession::authorize_fail_closed(const std::string& name, const
                                                                 std::chrono::duration<double>(opts_.gate_timeout_s));
   std::unique_lock lk(st->mu);
   while (!st->done) {
-    if (closing_ || std::chrono::steady_clock::now() >= deadline) {
-      log_error("brain", "risk gate did not answer in time (or the session closed); denying {}", name);
+    const bool gone = closing_ || (cancelled && *cancelled);
+    if (gone || std::chrono::steady_clock::now() >= deadline) {
+      log_error("brain", "risk gate did not answer in time (or the request was cancelled / the session closed); denying {}", name);
+      // The detached authorization may be in the middle of a spoken confirmation nobody waits for any more: end it now.
+      try {
+        authorizer_->cancel_pending();
+      } catch (...) {
+      }
       return AuthDecision{false, kMsgGateError, std::nullopt};
     }
     st->cv.wait_for(lk, 200ms);
@@ -499,13 +536,13 @@ std::optional<ordered_json> ClaudeSession::pinned_input(const std::string& name,
   return d.updated_input;
 }
 
-ordered_json ClaudeSession::handle_hook_callback(const ordered_json& req) {
+ordered_json ClaudeSession::handle_hook_callback(const ordered_json& req, const std::shared_ptr<std::atomic<bool>>& cancelled) {
   const std::string cb = req.value("callback_id", std::string());
   if (cb != "hook_0") throw std::runtime_error("No hook callback found for ID: " + cb);
   const ordered_json input = req.contains("input") && req["input"].is_object() ? req["input"] : ordered_json::object();
   const std::string name = input.value("tool_name", std::string());
   ordered_json tool_input = input.contains("tool_input") && input["tool_input"].is_object() ? input["tool_input"] : ordered_json::object();
-  AuthDecision d = authorize_fail_closed(name, tool_input);
+  AuthDecision d = authorize_fail_closed(name, tool_input, cancelled);
   ordered_json out = {{"hookEventName", "PreToolUse"}, {"permissionDecision", d.allow ? "allow" : "deny"}};
   if (!d.message.empty()) out["permissionDecisionReason"] = d.message;
   if (d.allow) {
@@ -514,10 +551,10 @@ ordered_json ClaudeSession::handle_hook_callback(const ordered_json& req) {
   return {{"hookSpecificOutput", out}};
 }
 
-ordered_json ClaudeSession::handle_can_use_tool(const ordered_json& req) {
+ordered_json ClaudeSession::handle_can_use_tool(const ordered_json& req, const std::shared_ptr<std::atomic<bool>>& cancelled) {
   const std::string name = req.value("tool_name", std::string());
   ordered_json input = req.contains("input") && req["input"].is_object() ? req["input"] : ordered_json::object();
-  AuthDecision d = authorize_fail_closed(name, input);
+  AuthDecision d = authorize_fail_closed(name, input, cancelled);
   if (d.allow) {
     auto pinned = pinned_input(name, input, d);
     return {{"behavior", "allow"}, {"updatedInput", pinned ? *pinned : input}};

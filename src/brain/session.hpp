@@ -98,12 +98,13 @@ class ClaudeSession {
   void route_line(std::string_view line);
   // Control requests keep the CLI's key order (ordered_json) up to the authorizer and back out in the response.
   void handle_control_request(const nlohmann::ordered_json& msg, const std::shared_ptr<std::atomic<bool>>& cancelled);
-  nlohmann::ordered_json handle_hook_callback(const nlohmann::ordered_json& req);
-  nlohmann::ordered_json handle_can_use_tool(const nlohmann::ordered_json& req);
+  nlohmann::ordered_json handle_hook_callback(const nlohmann::ordered_json& req, const std::shared_ptr<std::atomic<bool>>& cancelled);
+  nlohmann::ordered_json handle_can_use_tool(const nlohmann::ordered_json& req, const std::shared_ptr<std::atomic<bool>>& cancelled);
   nlohmann::ordered_json handle_mcp_message(const nlohmann::ordered_json& req);
   nlohmann::json mcp_dispatch(const nlohmann::json& message);
   nlohmann::ordered_json held_denial(const std::string& subtype, const nlohmann::ordered_json& req);
-  AuthDecision authorize_fail_closed(const std::string& name, const nlohmann::ordered_json& input);
+  AuthDecision authorize_fail_closed(const std::string& name, const nlohmann::ordered_json& input,
+                                     const std::shared_ptr<std::atomic<bool>>& cancelled);
   std::optional<nlohmann::ordered_json> pinned_input(const std::string& name, const nlohmann::ordered_json& original, const AuthDecision& d);
   bool write_json(const nlohmann::ordered_json& j);
   nlohmann::json send_control_request(const nlohmann::json& request, double timeout_s);

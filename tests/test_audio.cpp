@@ -450,6 +450,7 @@ TEST_CASE("wasapi playback: opens the default output, plays 200 ms of silence, s
     return;
   }
   CHECK(pb.device_rate() > 0);
+  CHECK(pb.alive());
   pb.play(std::vector<float>(3200, 0.0f), 16000);  // inaudible
   CHECK(pb.wait_idle(3.0));
   pb.play(std::vector<float>(160000, 0.0f), 16000);  // 10 s of silence...
@@ -458,6 +459,7 @@ TEST_CASE("wasapi playback: opens the default output, plays 200 ms of silence, s
   CHECK(pb.wait_idle(1.0));
   CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 1.0);
   pb.close();
+  CHECK(pb.alive());  // a deliberate close is not a lost device
 }
 
 TEST_CASE("wasapi capture: default microphone delivers 16 kHz samples (RMS only; skipped without a device)") {

@@ -52,6 +52,7 @@ class BrainAdapter final : public IBrain {
   brain::TurnResult ask(const std::string& text, const brain::SentenceCallback& cb) override { return b_->ask(text, cb); }
   void interrupt() override { b_->interrupt(); }
   void close() override { b_->close(); }
+  void kill() override { b_->kill(); }
   void hold_tools() override { b_->hold_tools(); }
   void release_tools() override { b_->release_tools(); }
   void deny_held_tools() override { b_->deny_held_tools(); }

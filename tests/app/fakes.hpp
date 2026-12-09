@@ -340,6 +340,10 @@ struct FakeBrain final : IBrain {
   std::atomic<int> interrupt_calls{0};
   std::atomic<bool> started{false}, closed{false};
   bool throw_in_ask = false;
+  // a model that stops answering: ask() blocks until interrupted (or, with hang_ignores_interrupt, until kill() ends its session)
+  std::atomic<bool> hang{false}, killed{false};
+  bool hang_ignores_interrupt = false;
+  std::atomic<int> kill_calls{0};
   bool start_fails = false;
   // provisional sentences (speculative synthesis): offered before they are delivered; `dropped` are offered and then cancelled
   // (narration before a tool call: never delivered)
@@ -380,7 +384,15 @@ struct FakeBrain final : IBrain {
       asked.push_back(text);
     }
     interrupted = false;
+    killed = false;
     if (throw_in_ask) throw std::runtime_error("boom");
+    if (hang.load()) {
+      while (!killed.load() && (hang_ignores_interrupt || !interrupted.load())) sleep_ms(5);
+      brain::TurnResult hung;
+      hung.interrupted = interrupted.load() && !killed.load();
+      hung.failed = killed.load();
+      return hung;
+    }
     const auto sentences = reply(text);
     for (int waited = 0; waited < first_delay_ms && !interrupted.load(); waited += 5) sleep_ms(5);
     brain::TurnResult r;
@@ -413,6 +425,10 @@ struct FakeBrain final : IBrain {
     ++interrupt_calls;
   }
   void close() override { closed = true; }
+  void kill() override {
+    ++kill_calls;
+    killed = true;
+  }
   std::vector<std::string> asked_copy() {
     std::lock_guard lk(mu);
     return asked;

@@ -284,6 +284,8 @@ listen_timeout_s = 8.0     # how long to wait for a request after he answered hi
 ack_phrases = ["Yeah?", "Mm-hm?", "What's up?", "Yes?", "I'm here."]   # said when called by name alone (never the same twice in a row)
 progress_phrases = ["One sec, on it.", "On it, give me a moment.", "Working on it.", "Hang on, almost there."]
 progress_after_s = 4.0     # a request still silent after this long gets one brief spoken progress line
+turn_watchdog_s = 360.0    # a request whose model gives no sign of life this long (past [brain] turn_timeout_s) is cancelled, its CLI killed, and Max says so
+                           # and goes back to idle; 0 = off.  Time spent speaking an answer or asking you something never counts
 chimes = false             # true = beeps on wake, "heard you" and errors.  The risk gate's "confirm" chime is always on
 log_file = "data/max.log"
 log_max_bytes = 1000000

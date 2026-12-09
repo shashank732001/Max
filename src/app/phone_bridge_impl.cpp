@@ -12,6 +12,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kKeepTurns = 4;
 constexpr int kMaxWaitMs = 25000;
+constexpr const char* kBusyAnswer = "Max is busy with another conversation right now. Please try again in a moment.";
 
 std::string new_id() {
   std::random_device rd;  // the OS CSPRNG on Windows (a seeded mt19937 would be guessable)
@@ -116,6 +117,7 @@ void PhoneBridgeImpl::started(const std::shared_ptr<Turn>& t) {
   {
     std::lock_guard lk(mu_);
     t->v.state = "running";
+    t->started_at = Clock::now();
     gate_on_ = true;
     bump_locked(*t);
     cancelled = t->cancelled;
@@ -135,7 +137,10 @@ void PhoneBridgeImpl::finished(const std::shared_ptr<Turn>& t, bool failed) {
   gate_on_ = false;
   t->done = true;
   clear_confirm_locked(*t);
-  if (t->cancelled) {
+  if (!t->expired.empty()) {
+    t->v.state = "error";
+    t->v.error = t->expired;
+  } else if (t->cancelled) {
     t->v.state = "cancelled";
   } else if (failed && t->v.answer.empty()) {
     t->v.state = "error";
@@ -148,9 +153,43 @@ void PhoneBridgeImpl::finished(const std::shared_ptr<Turn>& t, bool failed) {
   bump_locked(*t);
 }
 
+void PhoneBridgeImpl::expire_if_due(const std::shared_ptr<Turn>& t) {
+  using Secs = std::chrono::duration<double>;
+  bool drop = false, cancel = false;
+  {
+    std::lock_guard lk(mu_);
+    if (t->done || !t->expired.empty()) return;
+    const auto now = Clock::now();
+    if (t->v.state == "queued") {
+      if (opt_.queue_timeout_s > 0 && now - t->queued_at > Secs(opt_.queue_timeout_s)) {
+        t->expired = kBusyAnswer;
+        drop = true;
+      }
+    } else if (opt_.run_timeout_s > 0 && now - t->started_at > Secs(opt_.run_timeout_s)) {
+      t->expired = "That took too long, so Max stopped.";
+      t->cancelled = true;
+      cancel = true;
+      cv_.notify_all();  // a waiting confirmation gives up at once
+    }
+  }
+  if (cancel) {
+    log_warn("phone", "a phone turn ran for over {:.0f} s: cancelled", opt_.run_timeout_s);
+    app_.cancel_remote_turn();
+  } else if (drop) {
+    log_warn("phone", "a phone request waited over {:.0f} s behind another conversation: given up", opt_.queue_timeout_s);
+    if (!app_.drop_queued_remote()) {  // it started in the meantime: it runs on
+      std::lock_guard lk(mu_);
+      if (!t->done && t->expired == kBusyAnswer) t->expired.clear();
+    }
+  }
+}
+
 ask::PhoneTurnView PhoneBridgeImpl::poll(const std::string& id, uint64_t since_version, int wait_ms, uint64_t& version) {
-  std::unique_lock lk(mu_);
-  auto t = find_locked(id);
+  std::shared_ptr<Turn> t;
+  {
+    std::lock_guard lk(mu_);
+    t = find_locked(id);
+  }
   if (!t) {
     version = 0;
     ask::PhoneTurnView v;
@@ -158,8 +197,18 @@ ask::PhoneTurnView PhoneBridgeImpl::poll(const std::string& id, uint64_t since_v
     v.state = "unknown";
     return v;
   }
-  if (wait_ms > 0)
-    cv_.wait_for(lk, std::chrono::milliseconds(std::min(wait_ms, kMaxWaitMs)), [&] { return t->version > since_version || closing_; });
+  expire_if_due(t);
+  std::unique_lock lk(mu_);
+  if (wait_ms > 0) {
+    // Wait in slices so that a turn that is due to be given up is noticed while the phone is parked here.
+    const auto end = Clock::now() + std::chrono::milliseconds(std::min(wait_ms, kMaxWaitMs));
+    while (!(t->version > since_version || closing_) && Clock::now() < end) {
+      cv_.wait_until(lk, std::min(end, Clock::now() + std::chrono::seconds(2)), [&] { return t->version > since_version || closing_; });
+      lk.unlock();
+      expire_if_due(t);
+      lk.lock();
+    }
+  }
   version = t->version;
   return t->v;
 }

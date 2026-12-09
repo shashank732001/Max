@@ -46,6 +46,9 @@ class IBrain {
   virtual brain::TurnResult ask(const std::string& text, const brain::SentenceCallback& on_sentence) = 0;
   virtual void interrupt() = 0;
   virtual void close() = 0;
+  /// A turn that does not answer to interrupt(): end it for good (the CLI is killed; ask() returns with a failure and is not retried).
+  /// The next ask() starts a fresh session.  Any thread.
+  virtual void kill() { close(); }
   /// Speculative turns: while held, tool requests wait before the risk gate (nothing runs, nothing is asked aloud);
   /// release lets them go on to the normal gate; deny answers them "denied" (the turn is being thrown away).
   virtual void hold_tools() {}

@@ -685,3 +685,120 @@ TEST_CASE("phone e2e: photos upload over TLS, are saved byte for byte, and \"ope
   CHECK(s.opened[0].first == "desktop_open_app");
   CHECK(fs::path(json::parse(s.opened[0].second)["target"].get<std::string>()) == s.up);
 }
+
+// ------------------------------------------------------------------------------------------ never stuck on "thinking"
+
+namespace {
+bool settles_idle(Rig& r, double timeout_s = 5.0) {
+  return wait_until(
+      [&] {
+        const auto s = r.state_names();
+        return !s.empty() && s.back() == "idle" && r.app->state() == State::Idle;
+      },
+      timeout_s);
+}
+}  // namespace
+
+TEST_CASE("phone: a hung model is killed by the watchdog; the phone gets an answer and Max is idle and usable again") {
+  PhoneRig p;
+  p.r.cfg["app"]["turn_watchdog_s"] = 0.4;
+  p.r.cfg["app"]["turn_kill_grace_s"] = 0.2;
+  p.r.brain->hang = true;
+  p.r.brain->hang_ignores_interrupt = true;  // the CLI does not even answer the interrupt: only killing it ends the turn
+  p.start();
+  const double t0 = monotonic_seconds();
+  const std::string id = p.submit("what is the weather");
+  const PhoneTurnView v = wait_state(*p.bridge, id, "done", 15.0);
+  CHECK(v.state == "done");
+  CHECK(v.answer.find("took too long") != std::string::npos);
+  CHECK(monotonic_seconds() - t0 < 10.0);
+  CHECK(p.r.brain->kill_calls >= 1);
+  CHECK(settles_idle(p.r));
+  p.r.brain->hang = false;  // the next request gets a fresh session and an answer
+  const std::string id2 = p.submit("and now");
+  const PhoneTurnView v2 = wait_state(*p.bridge, id2, "done");
+  CHECK(v2.answer == "Okay then.");
+  CHECK(settles_idle(p.r));
+}
+
+TEST_CASE("voice: a hung model is cancelled by the watchdog, the owner is told, and Max goes back to idle") {
+  Rig r;
+  r.cfg["app"]["turn_watchdog_s"] = 0.4;
+  r.cfg["app"]["turn_kill_grace_s"] = 0.2;
+  r.brain->hang = true;
+  r.brain->hang_ignores_interrupt = true;
+  r.ears->wakes = {"what is the weather"};
+  r.start();
+  REQUIRE(wait_until([&] { return !r.voice->texts().empty(); }, 15.0));
+  CHECK(r.voice->texts()[0].find("took too long") != std::string::npos);
+  CHECK(r.brain->kill_calls >= 1);
+  CHECK(settles_idle(r));
+}
+
+TEST_CASE("phone: cancelling a model that is thinking ends the turn and leaves Max idle") {
+  PhoneRig p;
+  p.r.brain->hang = true;  // answers the interrupt
+  p.start();
+  const std::string id = p.submit("think about it");
+  REQUIRE(wait_until([&] { return !p.r.brain->asked_copy().empty(); }));
+  sleep_ms(80);
+  p.bridge->cancel(id);
+  CHECK(wait_state(*p.bridge, id, "cancelled", 5.0).state == "cancelled");
+  CHECK(settles_idle(p.r));
+}
+
+TEST_CASE("phone: a model that throws ends the phone turn, and Max is idle") {
+  PhoneRig p;
+  p.r.brain->throw_in_ask = true;
+  p.start();
+  const std::string id = p.submit("this will fail");
+  const PhoneTurnView v = wait_state(*p.bridge, id, "done", 5.0);
+  CHECK((v.state == "done" || v.state == "error"));
+  CHECK_FALSE(v.answer.empty());
+  CHECK(settles_idle(p.r));
+}
+
+TEST_CASE("phone: a silent local command (\"stop\") does not leave the window on \"thinking\"") {
+  PhoneRig p;
+  p.start();
+  const std::string id = p.submit("stop");
+  CHECK(wait_state(*p.bridge, id, "done").state == "done");
+  CHECK(settles_idle(p.r));  // the answer showed "thinking" after it; nothing changed the state, so only the final idle clears it
+}
+
+TEST_CASE("phone: a phone request during a voice turn waits its turn; both are answered and Max ends idle") {
+  PhoneRig p;
+  p.r.brain->first_delay_ms = 400;
+  p.r.ears->wakes = {"what time is it"};
+  p.start();
+  REQUIRE(wait_until([&] { return p.r.brain->asked_copy().size() == 1; }));  // the voice turn is running
+  const std::string id = p.submit("and what is the date");
+  const PhoneTurnView v = wait_state(*p.bridge, id, "done", 15.0);
+  CHECK(v.state == "done");
+  CHECK(v.answer == "Okay then.");
+  REQUIRE(wait_until([&] { return !p.r.voice->texts().empty(); }));
+  CHECK(p.r.voice->texts()[0] == "Okay then.");  // the voice turn was answered aloud
+  CHECK(p.r.brain->asked_copy().size() == 2);
+  CHECK(settles_idle(p.r));
+  std::string why;
+  CHECK(p.bridge->submit("one more", "test phone", why).has_value());  // nothing is left busy
+}
+
+TEST_CASE("phone: a request that waits too long behind a voice conversation gets a clear busy answer, not endless Thinking") {
+  PhoneRig p;
+  p.bo.queue_timeout_s = 0.3;
+  p.r.brain->first_delay_ms = 2500;  // a slow voice turn
+  p.r.ears->wakes = {"tell me something long"};
+  p.start();
+  REQUIRE(wait_until([&] { return p.r.brain->asked_copy().size() == 1; }));
+  const std::string id = p.submit("hello from the phone");
+  const PhoneTurnView v = wait_state(*p.bridge, id, "error", 10.0);
+  CHECK(v.state == "error");
+  CHECK(v.error.find("busy") != std::string::npos);
+  REQUIRE(wait_until([&] { return !p.r.voice->texts().empty(); }, 15.0));  // the voice turn was not disturbed
+  p.r.brain->first_delay_ms = 0;
+  REQUIRE(settles_idle(p.r, 10.0));
+  const std::string id2 = p.submit("now it is free");
+  CHECK(wait_state(*p.bridge, id2, "done").state == "done");
+  CHECK(p.r.brain->asked_copy().size() == 2);  // the dropped request never reached the model
+}

@@ -90,6 +90,9 @@ class MaxApp {
   bool post_remote_turn(RemoteTurn t, std::string& why);
   /// Any thread: like saying "stop" for the remote turn (queued: dropped; running: the voice and the model are interrupted).
   void cancel_remote_turn();
+  /// Any thread: drop the remote turn only if it is still waiting in the queue (on_done(false) is called); false when it already started
+  /// or none is queued.  The phone bridge uses it to give up on a request that waited too long behind a voice conversation.
+  bool drop_queued_remote();
   bool remote_turn_running() const { return remote_running_.load(); }
   bool exit_requested() const { return exit_requested_.load(); }
 
@@ -173,6 +176,11 @@ class MaxApp {
   void set_early(bool on);
   void on_early(const std::string& text);
   void cancel_spec();
+  /// Interrupt the producer until it is done; a model that ignores the interrupt for kill_after_s is killed (brain.kill()).  Never waits for ever.
+  void stop_producer(Run& run, double kill_after_s);
+  /// Every way out of a conversation ends here: the speculative turn is dropped, the state is Idle and the observer was told so
+  /// (set_state alone says nothing when the state did not change, e.g. after a silent phone turn that showed "thinking").
+  void settle_idle();
   void cancel_run(Run& run);  // deny held tools, interrupt the model, join its producer, release the hold; marks the prompt superseded
   std::string wait_for_wake_early();
   std::optional<std::string> listen_early(double timeout_s);
@@ -191,6 +199,9 @@ class MaxApp {
 
   mutable std::mutex state_mu_;
   State state_ = State::Idle;
+  std::string last_emitted_ = "idle";  // the last state the observer was told (state_mu_)
+  double kill_grace_s_ = 5;            // [app] turn_kill_grace_s: how long a cancelled model gets to stop before its session is killed
+  double watchdog_s_ = 360;            // [app] turn_watchdog_s: a model turn that gives no sign of life for this long is killed (0 = off)
   std::atomic<bool> exit_requested_{false};
   std::atomic<bool> stop_{false};
   std::atomic<bool> shutdown_done_{false};

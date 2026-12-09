@@ -127,6 +127,9 @@ class Brain {
   void interrupt();
   /// Interrupt anything running and kill the CLI process tree.
   void close();
+  /// close() for a turn that stopped answering (the app's watchdog): the running ask() ends with a spoken failure and does NOT reconnect
+  /// and send the request again; the next ask() starts a fresh session.  Any thread.
+  void kill();
   /// Called (on the brain's thread) with a sentence that is complete in the stream but not yet known to be part of the final spoken
   /// answer (speak_progress = false: a tool call may still follow in its message and then it is never spoken).  Only for fetching
   /// audio ahead of time; nothing may be played from it.  `cancel` = the held sentences were dropped (a tool call came).
@@ -179,6 +182,7 @@ class Brain {
   TurnTiming last_timing_;
   bool broken_ = false;
   std::atomic<bool> turn_active_{false};
+  std::atomic<bool> killed_{false};  // kill(): the turn in flight must not be retried on a new session
   std::mutex turn_mu_;  // one turn at a time
   double last_stamp_ = 0;
 

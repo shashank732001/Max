@@ -479,6 +479,11 @@ void Brain::interrupt() {
   if (s && turn_active_) s->interrupt();
 }
 
+void Brain::kill() {
+  killed_ = true;
+  close();
+}
+
 std::string Brain::session_id() const {
   std::scoped_lock lk(mu_);
   return session_id_;
@@ -844,6 +849,7 @@ void Brain::run_turn(const std::string& text, const std::string& want_model, Tur
 TurnResult Brain::ask(const std::string& text_in, const SentenceCallback& on_sentence) {
   warm_abort_ = true;  // a request outranks the model warm-up
   std::scoped_lock turn_lock(turn_mu_);
+  killed_ = false;  // a kill() that landed before this turn began belongs to the turn before it
   TurnResult result;
   const std::string text = trim(text_in);
   if (text.empty()) return result;
@@ -935,6 +941,10 @@ TurnResult Brain::ask(const std::string& text_in, const SentenceCallback& on_sen
       {
         std::scoped_lock lk(mu_);
         broken_ = true;
+      }
+      if (killed_.load()) {  // the app's watchdog killed the session: no second attempt of a request that already hung
+        fail_with(kMsgTimeout);
+        break;
       }
       if (attempt == 0 && turn.spoken == 0) {
         ++attempt;

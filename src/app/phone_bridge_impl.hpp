@@ -6,6 +6,7 @@
 // gate's own, only the channel changes, and only an explicit Yes from the phone counts as the owner's yes.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -30,6 +31,11 @@ class PhoneBridgeImpl final : public ask::PhoneBridge, public std::enable_shared
     /// How long a risk-gate question waits for the phone's Yes / No (picking up a phone takes longer than answering aloud, which is why the
     /// gate's own 8 s per attempt is not used here).  No answer in this time is a No.  [phone] confirm_timeout_s.
     double confirm_timeout_s = 60.0;
+    /// A phone request waits behind the conversation in progress (a voice turn, a watch announcement); after this long it is given up with
+    /// a "Max is busy" answer instead of leaving the phone on "Thinking".  0 = wait for ever.  [phone] queue_timeout_s.
+    double queue_timeout_s = 90.0;
+    /// A phone turn that runs longer than this is cancelled (the app's own watchdog normally ends a hung model turn long before).  0 = off.
+    double run_timeout_s = 600.0;
     /// Max's TTS into a RIFF/PCM16 WAV in memory (never played here); empty = no audio for the phone.
     std::function<std::optional<std::vector<uint8_t>>(const std::string& text)> synthesize;
     /// The command speech model on 16 kHz mono samples; must serialise itself with the ears' own decodes.  Empty = nothing heard.
@@ -68,12 +74,17 @@ class PhoneBridgeImpl final : public ask::PhoneBridge, public std::enable_shared
     std::string timed_out_id;            // the confirm_id whose wait ran out: the gate's second attempt must not wait again
     bool audio_tried = false;
     std::optional<std::vector<uint8_t>> audio;
+    std::chrono::steady_clock::time_point queued_at = std::chrono::steady_clock::now(), started_at{};
+    std::string expired;  // set when the bridge gave the turn up (waited too long in the queue, ran too long): the error the phone shows
+    bool cap_cancelled = false;
   };
   PhoneBridgeImpl(MaxApp& app, Options opt) : app_(app), opt_(std::move(opt)) {}
   std::shared_ptr<Turn> find_locked(const std::string& id) const;
   void bump_locked(Turn& t);
   void append_locked(Turn& t, const std::string& s);
   void clear_confirm_locked(Turn& t);
+  /// Gives up on a turn that waited in the queue or ran for too long (see Options); no lock held while the app is told.
+  void expire_if_due(const std::shared_ptr<Turn>& t);
   void started(const std::shared_ptr<Turn>& t);
   void replied(const std::shared_ptr<Turn>& t, const std::string& s);
   void finished(const std::shared_ptr<Turn>& t, bool failed);

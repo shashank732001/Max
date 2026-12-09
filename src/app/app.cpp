@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <chrono>
+#include <exception>
 #include <iostream>
 #include <string_view>
 
@@ -133,6 +134,8 @@ MaxApp::MaxApp(Json cfg, std::shared_ptr<IEars> ears, std::shared_ptr<IVoice> vo
   names_ = phrase_list(section(cfg_, "wake"), "names", {"max", "maxx", "maks"});
   // Beeps are off by default: Max answers to his name with a spoken word.  The gate's "confirm" chime does not depend on it.
   chimes_ = acfg_.value("chimes", false);
+  watchdog_s_ = acfg_.value("turn_watchdog_s", 360.0);
+  kill_grace_s_ = acfg_.value("turn_kill_grace_s", 5.0);
   progress_after_s_ = text_mode_ ? 0.0 : acfg_.value("progress_after_s", 4.0);
   {
     const double early = acfg_.contains("early_think_ms") && acfg_["early_think_ms"].is_number() ? acfg_["early_think_ms"].get<double>()
@@ -163,6 +166,10 @@ MaxApp::~MaxApp() {
 // ------------------------------------------------------------------------------------------ primitives
 
 void MaxApp::emit(const std::string& state, const std::string& detail) {
+  {
+    std::lock_guard lk(state_mu_);
+    last_emitted_ = state;
+  }
   if (!opt_.on_state) return;
   try {
     opt_.on_state(state, detail);
@@ -185,6 +192,21 @@ void MaxApp::set_state(State s, bool announce) {
   opt_.status(std::string("[") + state_text(s) + "]");
   if (opt_.duck) opt_.duck->extend();  // the turn is alive: the media-ducking safety cap counts from now
   if (announce) emit(public_state(s));
+}
+
+void MaxApp::settle_idle() {
+  try {
+    cancel_spec();
+  } catch (const std::exception& e) {
+    log_debug("app", "dropping the speculative turn failed: {}", e.what());
+  }
+  set_state(State::Idle);
+  bool stale;
+  {
+    std::lock_guard lk(state_mu_);
+    stale = last_emitted_ != "idle";
+  }
+  if (stale) emit("idle");  // a silent phone turn emits "thinking" without a state change: the window must not keep showing it
 }
 
 std::shared_ptr<TurnTimer> MaxApp::timer() const {
@@ -440,6 +462,25 @@ void MaxApp::cancel_remote_turn() {
   turn_cv_.notify_all();
 }
 
+bool MaxApp::drop_queued_remote() {
+  std::optional<RemoteTurn> dropped;
+  {
+    std::lock_guard lk(remote_mu_);
+    if (!remote_queued_) return false;
+    dropped = std::move(remote_queued_);
+    remote_queued_.reset();
+    remote_busy_ = false;
+  }
+  if (dropped->on_done) {
+    try {
+      dropped->on_done(false);
+    } catch (const std::exception& e) {
+      log_warn("app", "remote turn callback failed: {}", e.what());
+    }
+  }
+  return true;
+}
+
 // A phone request, run like a conversation of one turn: the same local commands, local intents and model turn, no follow-up window.
 void MaxApp::run_remote_turn(RemoteTurn t) {
   remote_ = &t;
@@ -450,8 +491,9 @@ void MaxApp::run_remote_turn(RemoteTurn t) {
   struct End {
     MaxApp& a;
     RemoteTurn& t;
+    int exceptions = std::uncaught_exceptions();
     ~End() {
-      const bool failed = a.last_turn_failed_;
+      const bool failed = a.last_turn_failed_ || std::uncaught_exceptions() > exceptions;  // a throw is a failed turn, not an empty answer
       a.remote_ = nullptr;
       a.silent_turn_ = false;
       a.remote_running_ = false;
@@ -580,6 +622,11 @@ void MaxApp::cycle() {
     if (!ann) remote = take_remote();
   }
   DuckScope duck_scope(remote ? nullptr : opt_.duck.get());  // a phone/Siri turn never touches the owner's media; only the microphone does
+  // However the conversation ends (return, throw, cancel, watchdog) the state goes back to Idle and the window is told.
+  struct IdleGuard {
+    MaxApp& a;
+    ~IdleGuard() { a.settle_idle(); }
+  } idle_guard{*this};
   try {
     if (ann) run_announcement(*ann);
     else if (remote) run_remote_turn(std::move(*remote));
@@ -591,8 +638,6 @@ void MaxApp::cycle() {
     if (exit_requested_.load()) return;
     log_error("app", "conversation failed: {}", e.what());
   }
-  cancel_spec();
-  set_state(State::Idle);
 }
 
 void MaxApp::converse(const std::string& first_text, bool synthetic) {
@@ -891,16 +936,32 @@ void MaxApp::cancel_spec() {
   run.reset();
 }
 
-void MaxApp::cancel_run(Run& run) {
-  brain_->deny_held_tools();
+void MaxApp::stop_producer(Run& run, double kill_after_s) {
+  const auto kill_at = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, kill_after_s)));
+  bool killed = false;
   for (;;) {
     try {
       brain_->interrupt();
     } catch (const std::exception&) {
     }
+    if (!killed && Clock::now() >= kill_at) {
+      // The model ignores the interrupt (a CLI that hangs, a request waiting behind another): end the process, ask() then returns.
+      killed = true;
+      log_warn("app", "the model did not stop when interrupted; ending its session");
+      try {
+        brain_->kill();
+      } catch (const std::exception& e) {
+        log_debug("app", "brain.kill failed: {}", e.what());
+      }
+    }
     std::unique_lock lk(turn_mu_);
     if (turn_cv_.wait_for(lk, std::chrono::milliseconds(150), [&] { return run.producer_done; })) break;
   }
+}
+
+void MaxApp::cancel_run(Run& run) {
+  brain_->deny_held_tools();
+  stop_producer(run, kill_grace_s_);
   if (run.producer.joinable()) run.producer.join();
   discard_prefetch(run);
   brain_->release_tools();
@@ -1086,10 +1147,17 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
   struct Join {
     MaxApp& a;
     std::thread& t;
+    Run& run;
+    int exceptions = std::uncaught_exceptions();
     bool interrupt = false;
     ~Join() {
       if (!t.joinable()) return;
-      if (interrupt || a.stopping()) {
+      if (std::uncaught_exceptions() > exceptions) {  // the turn is unwinding: do not wait out the model's whole answer, with the state stuck on Thinking
+        try {
+          a.stop_producer(run, a.kill_grace_s_);
+        } catch (...) {
+        }
+      } else if (interrupt || a.stopping()) {
         try {
           a.brain_->interrupt();
         } catch (const std::exception&) {
@@ -1097,7 +1165,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       }
       t.join();
     }
-  } join{*this, R.producer};
+  } join{*this, R.producer, R};
   // Declared after `join`, so it runs first: nothing may stay held or watched when the turn ends, however it ends.
   struct WindowGuard {
     MaxApp& a;
@@ -1141,9 +1209,15 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
   // At most one progress line per turn, never repeated; none for a short "yes" to Max's own offer (the owner knows he is doing it).
   bool progress_pending = progress_after_s_ > 0 && !(followup_turn_ && ears::is_short_affirmative(text)) && !(remote_ && !remote_->speak);
   bool progress_fired = false;
+  // The watchdog: the model's own timeout (brain turn_timeout_s) ends a turn that hangs inside it; this ends one that hangs around it (a CLI
+  // that never answers the interrupt, a request stuck behind another, a reconnect that never returns).  It counts the time spent waiting
+  // for the next sentence, so a long answer being spoken never trips it.
+  const auto watchdog_for = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(watchdog_s_));
+  auto watchdog_deadline = Clock::now() + watchdog_for;
+  bool hung = false;
   for (;;) {
     std::optional<Item> item;
-    bool quit = false, fire_progress = false, barge = false, cont = false, tick = false;
+    bool quit = false, fire_progress = false, barge = false, cont = false, tick = false, dog = false;
     {
       std::unique_lock lk(turn_mu_);
       auto ready = [&] { return !R.queue.empty() || R.producer_done || stopping() || barge_flag_.load() || (watching && cont_flag_.load()); };
@@ -1152,13 +1226,15 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       if (progress_pending && !R.model_spoke) sooner(progress_deadline);
       if (tools_gated) sooner(grace_deadline);
       if (watching) sooner(Clock::now() + std::chrono::milliseconds(100));
+      if (watchdog_s_ > 0) sooner(watchdog_deadline);
       bool timed_out = false;
       if (until) timed_out = !turn_cv_.wait_until(lk, *until, ready);
       else turn_cv_.wait(lk, ready);
       if (barge_flag_.load()) {
         barge = true;
       } else if (timed_out) {
-        if (progress_pending && !R.model_spoke && Clock::now() >= progress_deadline) fire_progress = true;
+        if (watchdog_s_ > 0 && Clock::now() >= watchdog_deadline && !stopping()) dog = true;
+        else if (progress_pending && !R.model_spoke && Clock::now() >= progress_deadline) fire_progress = true;
         else tick = true;
       } else if (watching && cont_flag_.load()) {
         cont = true;
@@ -1170,6 +1246,15 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       } else {
         quit = true;  // the producer finished and everything it produced was spoken
       }
+    }
+    if (dog) {
+      if (dialog_locked()) {  // the owner is being asked something (a gate prompt): the wait is theirs, not the model's
+        watchdog_deadline = Clock::now() + std::chrono::seconds(5);
+        continue;
+      }
+      log_error("app", "the model gave no sign of life for {:.0f} s: the turn is cancelled", watchdog_s_);
+      hung = true;
+      break;
     }
     if (tick) {
       if (tools_gated && Clock::now() >= grace_deadline && !ears_->continuation_speaking()) {
@@ -1250,6 +1335,7 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
     if (R.first_at.load() >= 0) tm->mark("model_first", R.first_at.load());
     tm->note("say_start");
     interruption = say_out(item->sentence, item->prepared, item->filler);
+    watchdog_deadline = Clock::now() + watchdog_for;  // a sentence arrived and was handled: the model is alive
     if (interruption && (!interruption->text || (ears::is_side_talk(*interruption->text) && !ears::is_stop_word(*interruption->text)))) {
       // A cough, a stray word: not a request.  The cut sentence is dropped and Max goes on with the next one.
       log_info("app", "ignored a noise that interrupted a sentence");
@@ -1257,6 +1343,11 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       continue;
     }
     if (interruption) break;
+  }
+  if (hung) {
+    // Interrupt, give the model a moment, then kill the CLI: the producer is certain to end, so the join below cannot wait for ever.
+    stop_producer(R, kill_grace_s_);
+    brain_->release_tools();
   }
   if (interruption || stopping()) join.interrupt = true;
   join.interrupt = join.interrupt || interruption.has_value();
@@ -1272,6 +1363,10 @@ std::optional<Interruption> MaxApp::turn_once(const std::string& text, const std
       failed = true;
       chime_if_enabled("error");
       say_out("Sorry, something went wrong on my end.", nullptr);
+    } else if (hung) {
+      failed = true;
+      chime_if_enabled("error");
+      say_out("Sorry, that took too long, so I stopped. Please try again.", nullptr);
     } else if (failed) {
       chime_if_enabled("error");
     }

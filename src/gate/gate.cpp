@@ -65,6 +65,9 @@ void RiskGate::after_allowed(const std::string& tool, const Json& inp, const Jso
   py::ScopedBudget budget;
   RelaxState& st = state_;
   std::string low = py::lower(tool);
+  if ((low == "write" || low == "edit" || low == "multiedit" || low == "notebookedit") && inp.is_object()) {
+    if (auto raw = field(inp, {"file_path", "notebook_path"})) if (auto p = norm_path(*raw, ctx_).path) st.written.insert(*p);
+  }
   if (low == "write" && inp.is_object()) {
     if (auto raw = field(inp, {"file_path", "notebook_path"})) {
       if (auto p = norm_path(*raw, ctx_).path) {

@@ -26,6 +26,9 @@ class Authorizer {
   virtual AuthDecision authorize(const std::string& tool_name, const nlohmann::ordered_json& tool_input) = 0;
   /// Working directory the gate assumes every shell call starts in ("" = the brain's own cwd).  Used for pinning.
   virtual std::string home_dir() const { return {}; }
+  /// The session stopped waiting for the authorize() calls now running (timeout, cancelled request, closing): a spoken confirmation
+  /// in progress for them must end promptly, without ending a turn.  Any thread; default: nothing to cancel.
+  virtual void cancel_pending() {}
 };
 
 /// The default: nothing may run.

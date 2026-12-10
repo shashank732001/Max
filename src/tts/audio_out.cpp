@@ -13,6 +13,10 @@ namespace max::tts {
 
 audio::Playback& SharedPlayback::ensure_started() {
   std::lock_guard lk(mu_);
+  if (started_ && !pb_.alive()) {  // the render thread ended (headset connected / removed, default output switched): open the default again
+    pb_.close();
+    started_ = false;
+  }
   if (!started_) {
     std::string err;
     if (!pb_.start(device_, err)) throw AudioDeviceError("cannot open audio output: " + err);
@@ -33,12 +37,18 @@ class PlaybackOut final : public IAudioOut {
   void write(const int16_t* samples, size_t n) override {
     if (aborted_.load() || n == 0) return;
     audio::Playback& pb = dev_->ensure_started();
-    if (!resampler_) resampler_.emplace(static_cast<double>(rate_), static_cast<double>(pb.device_rate()));
+    if (!resampler_ || resampler_rate_ != pb.device_rate()) {  // (the device may have been opened again on another rate)
+      resampler_.emplace(static_cast<double>(rate_), static_cast<double>(pb.device_rate()));
+      resampler_rate_ = pb.device_rate();
+    }
     const size_t step = static_cast<size_t>(std::max(1, rate_ / 20));  // 50 ms slices
     for (size_t at = 0; at < n; at += step) {
       const size_t len = std::min(step, n - at);
       const size_t max_frames = static_cast<size_t>(kMaxQueuedS * pb.device_rate());
-      while (!aborted_.load() && pb.queued_frames() > max_frames) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+      while (!aborted_.load() && pb.queued_frames() > max_frames) {
+        if (!pb.alive()) throw AudioDeviceError("the audio output device was lost");  // nobody drains the queue: do not wait for it
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+      }
       if (aborted_.load()) return;
       if (ref_) {
         try {
@@ -78,6 +88,7 @@ class PlaybackOut final : public IAudioOut {
   int rate_;
   bargein::EchoReference* ref_;
   std::optional<audio::Resampler> resampler_;
+  int resampler_rate_ = 0;
   std::atomic<bool> aborted_{false}, finished_{false};
   std::atomic<uint64_t> written_{0};
 };

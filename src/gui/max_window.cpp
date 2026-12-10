@@ -12,6 +12,7 @@
 #include <optional>
 
 #include "app/phone_remote.hpp"
+#include "audio/duck.hpp"
 #include "app/setup.hpp"
 #include "core/log.hpp"
 #include "core/util.hpp"
@@ -398,10 +399,7 @@ LRESULT MaxWindow::handle(UINT msg, WPARAM wp, LPARAM lp) {
           if (runner_) runner_->phone_remote_stop_on_pc();
           poll_remote();
           break;
-        case kCmdAllowRemote:
-          if (runner_) runner_->phone_remote_allow_again();
-          poll_remote();
-          break;
+        // kCmdAllowRemote is not handled here: any process can post WM_COMMAND, and this one re-enables what the owner killed.
         case kCmdAutostart:
           toggle_autostart();
           break;
@@ -839,6 +837,7 @@ void MaxWindow::finish_quit() {
   running_ = false;
   log_info("gui", "Max quit");
   remove_tray();
+  audio::MediaDucker::restore_all_registered();  // a detached worker may have left the owner's media lowered or paused
   DestroyWindow(hwnd_);
 }
 
@@ -1155,7 +1154,12 @@ void MaxWindow::show_tray_menu() {
   SetForegroundWindow(hwnd_);  // the classic tray-menu fix: otherwise the menu does not go away
   const UINT cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_, nullptr);
   DestroyMenu(menu);
-  if (cmd != 0) PostMessageW(hwnd_, WM_COMMAND, cmd, 0);
+  if (cmd == kCmdAllowRemote) {  // dispatched directly: only a pick from this menu may re-enable phone control
+    if (runner_) runner_->phone_remote_allow_again();
+    poll_remote();
+  } else if (cmd != 0) {
+    PostMessageW(hwnd_, WM_COMMAND, cmd, 0);
+  }
   PostMessageW(hwnd_, WM_NULL, 0, 0);
 }
 

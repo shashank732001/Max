@@ -303,6 +303,62 @@ TEST_CASE("gate adapter: begin_turn, clear_grants and approved_hwnd are callable
   CHECK_FALSE(r.gate->approved_hwnd("mcp__max__desktop_click", json{{"x", 1}}).has_value());
 }
 
+namespace {
+/// Starts a confirmation that is slow to hear back (Glob asks in the strict profile) and waits until the gate is listening.
+std::thread start_slow_confirmation(Rig& r, std::atomic<bool>& allowed, std::atomic<bool>& finished) {
+  r.listen_delay_ms = 700;
+  std::thread t([&] {
+    allowed = r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow;
+    finished = true;
+  });
+  for (int i = 0; i < 400; ++i) {
+    {
+      std::lock_guard lk(r.mu);
+      if (!r.events.empty()) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return t;
+}
+}  // namespace
+
+TEST_CASE("gate adapter: a new turn never waits behind a running confirmation, and the stale one ends the turn of nobody") {
+  Rig r;
+  std::atomic<bool> allowed{true}, finished{false};
+  std::thread t = start_slow_confirmation(r, allowed, finished);
+  const auto t0 = std::chrono::steady_clock::now();
+  r.gate->begin_turn();  // the owner starts the next turn while the old question is still open
+  r.gate->clear_grants();
+  const auto waited = std::chrono::steady_clock::now() - t0;
+  CHECK(waited < std::chrono::milliseconds(300));  // returned at once, not after the 700 ms listen
+  CHECK_FALSE(finished.load());
+  t.join();
+  CHECK_FALSE(allowed.load());       // the stale confirmation is a denial
+  CHECK(r.unanswered.load() == 0);   // ... that did not say "I didn't catch that" nor end the (newer) turn
+  CHECK(r.said.size() == 1);         // only the question itself was spoken
+  CHECK(r.dialog.try_lock());        // the dialogue lock was given back
+  r.dialog.unlock();
+  // The next turn's call is judged normally and is not blocked.
+  CHECK(r.gate->authorize("Read", nlohmann::ordered_json::parse(kReadOk.dump())).allow);
+}
+
+TEST_CASE("gate adapter: cancel_pending ends a confirmation nobody waits for without ending a turn") {
+  Rig r;
+  std::atomic<bool> allowed{true}, finished{false};
+  std::thread t = start_slow_confirmation(r, allowed, finished);
+  r.gate->cancel_pending();
+  t.join();
+  CHECK_FALSE(allowed.load());
+  CHECK(r.unanswered.load() == 0);
+  CHECK(r.said.size() == 1);
+}
+
+TEST_CASE("gate adapter: an unanswered confirmation of the current turn still ends that turn") {
+  Rig r;  // nothing is heard: the gate asks twice and gives up
+  CHECK_FALSE(r.gate->authorize("Glob", nlohmann::ordered_json::parse(kGlob.dump())).allow);
+  CHECK(r.unanswered.load() == 1);
+}
+
 TEST_CASE("gate adapter: policy context comes from the config (profile, allow_security_changes, extra_confirm_tools)") {
   Json cfg = config_defaults();
   cfg["gate"]["profile"] = "strict";
@@ -852,7 +908,8 @@ TEST_CASE("confirmation: the log shows the question, what was heard and the deci
   log_close();
   std::ifstream in(lo.file, std::ios::binary);
   const std::string log((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  CHECK(log.find("confirmation: Max says \"Heads up,") != std::string::npos);
+  CHECK(log.find("confirmation: asked the owner a yes-or-no question") != std::string::npos);
+  CHECK(log.find("Heads up,") == std::string::npos);  // the question quotes paths and commands: never logged
   CHECK(log.find("confirmation: listening for the answer") != std::string::npos);
   CHECK(log.find("confirmation: heard \"Yeah, go ahead Max\" after") != std::string::npos);
   CHECK(log.find("confirmation: decision allowed for Glob") != std::string::npos);

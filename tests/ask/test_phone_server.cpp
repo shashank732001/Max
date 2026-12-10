@@ -1368,6 +1368,16 @@ TEST_CASE("phone remote: frames, input and clipboard") {
   CHECK(r.rcall("POST", "/api/remote/input", events_of(1), sess).j["code"] == "secure_desktop");
 }
 
+TEST_CASE("phone remote: deeply nested JSON bodies are refused, not a stack overflow") {
+  RemRig r;
+  const std::string sess = r.start();
+  const std::string deep = std::string(4000, '[') + std::string(4000, ']');
+  CHECK(r.rcall("POST", "/api/remote/input", deep, sess).status == 400);
+  CHECK(r.rcall("POST", "/api/remote/input", "{\"events\":" + deep + "}", sess).status < 500);
+  CHECK(r.rcall("POST", "/api/remote/clipboard", "{\"text\":\"a\",\"x\":" + deep + "}", sess).status < 500);
+  CHECK(r.rcall("GET", "/api/remote/status").status == 200);  // still alive
+}
+
 TEST_CASE("phone remote: the lock route ends a session") {
   RemRig r;
   const std::string sess = r.start();

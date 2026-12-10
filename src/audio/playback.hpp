@@ -36,6 +36,9 @@ class Playback {
     return device_channels_ > 0 ? pending_.size() / static_cast<size_t>(device_channels_) : 0;
   }
   bool wait_idle(double timeout_s);
+  /// False once the render thread has ended on its own (the output device was lost: headset connected or removed, default device
+  /// switched, driver reset).  Nothing is played or drained after that; close() and start() again to open the default output.
+  bool alive() const { return !dead_.load(); }
   int device_rate() const { return device_rate_; }
 
  private:
@@ -45,6 +48,7 @@ class Playback {
   std::atomic<bool> stop_{false};
   std::atomic<bool> flush_{false};
   std::atomic<bool> busy_{false};
+  std::atomic<bool> dead_{false};
   std::atomic<int> start_state_{0};
   std::atomic<void*> event_{nullptr};
   std::string device_, start_error_;

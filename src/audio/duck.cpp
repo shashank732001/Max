@@ -426,12 +426,22 @@ void MediaDucker::run() {
     if (eng) {
       try {
         const double now = duck_now_ms();
+        // One failing command must not abandon the rest: a Restore queued behind it would leave the owner's volume down.
+        // The restoring ones are tried again a couple of times.
         for (Cmd c : cmds) {
-          switch (c) {
-            case Cmd::Duck: eng->duck(now); break;
-            case Cmd::Restore: eng->restore(now); break;
-            case Cmd::Extend: eng->extend(now); break;
-            case Cmd::RestoreAll: eng->restore_all(); break;
+          const bool restoring = c == Cmd::Restore || c == Cmd::RestoreAll;
+          for (int attempt = 0; attempt < (restoring ? 3 : 1); ++attempt) {
+            try {
+              switch (c) {
+                case Cmd::Duck: eng->duck(now); break;
+                case Cmd::Restore: eng->restore(now); break;
+                case Cmd::Extend: eng->extend(now); break;
+                case Cmd::RestoreAll: eng->restore_all(); break;
+              }
+              break;
+            } catch (const std::exception& e) {
+              log_warn("audio", "media ducking command failed: {}", e.what());
+            }
           }
         }
         if (quit) eng->restore_all();

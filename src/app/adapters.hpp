@@ -106,6 +106,7 @@ class TextEars final : public IEars {
   std::optional<std::string> listen_interrupt(double) override { return std::nullopt; }
   /// A watch ended (MaxApp::post_announcement): wait_for_wake returns "" once, like the push-to-talk hotkey does.
   void request_listen() override;
+  void clear_listen_request() override;
 
  private:
   struct State {

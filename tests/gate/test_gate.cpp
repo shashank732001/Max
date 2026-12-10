@@ -538,3 +538,53 @@ TEST_CASE("allow_assistant_tools: exactly reminder_set/list/cancel and desktop_s
       for (const char* n : {"reminder_sets", "desktop_system_status_x"}) CHECK(assess(std::string("mcp__max__") + n, in, on).decision == Decision::Confirm);
   }
 }
+
+// ---------------------------------------------------------------- security review: write-then-execute, taint sources
+TEST_CASE("G1: running a script the model wrote or edited this session asks; a pre-existing script keeps its old decision") {
+  const PolicyContext ctx = relaxed_ctx(R"(C:\Users\u\sandbox)");
+  const char* kRun[] = {"powershell -File x.ps1", "Start-Process x.ps1", R"(.\x.ps1)", "cmd /c x.bat"};
+  for (const char* c : kRun) {
+    CAPTURE(std::string(c));
+    RelaxState fresh;
+    const Decision old = assess("PowerShell", Json::object({{"command", c}}), ctx, nullptr, &fresh).decision;
+    CHECK(old != Decision::Deny);
+    RelaxState st;
+    st.written.insert(R"(c:\users\u\sandbox\x.ps1)");
+    st.written.insert(R"(c:\users\u\sandbox\x.bat)");
+    CHECK(assess("PowerShell", Json::object({{"command", c}}), ctx, nullptr, &st).decision == Decision::Confirm);
+  }
+  RelaxState st;
+  st.written.insert(R"(c:\users\u\sandbox\x.ps1)");
+  CHECK(assess("PowerShell", Json::object({{"command", "powershell -File other.ps1"}}), ctx, nullptr, &st).decision ==
+        assess("PowerShell", Json::object({{"command", "powershell -File other.ps1"}}), ctx).decision);
+  CHECK(assess("mcp__max__desktop_open_app", Json::object({{"target", R"(C:\Users\u\sandbox\x.ps1)"}}), ctx, nullptr, &st).decision == Decision::Confirm);
+  // end to end through the gate: Write / Edit records the path, the run is then spoken-confirmed (no answer = refused)
+  for (const char* tool : {"Write", "Edit"}) {
+    Rig r;
+    RiskGate g(r.cb, ctx);
+    CHECK(g.authorize(tool, Json::object({{"file_path", R"(C:\Users\u\sandbox\x.ps1)"}, {"content", "calc"}, {"old_string", "a"}, {"new_string", "b"}})).first);
+    CHECK_FALSE(g.authorize("PowerShell", Json::object({{"command", "powershell -File x.ps1"}})).first);
+    CHECK_FALSE(r.said.empty());
+  }
+}
+
+TEST_CASE("G2/G3: clipboard / screen reads taint the turn (still allowed); reminder_set and watch_until then ask") {
+  PolicyContext ctx = relaxed_ctx(R"(C:\Users\u\sandbox)");
+  ctx.allow_watch_tools = true;
+  ctx.allow_assistant_tools = true;
+  const Json in = Json::object({{"seconds", 5}});
+  CHECK(assess("mcp__max__reminder_set", in, ctx).decision == Decision::Allow);
+  CHECK(assess("mcp__max__watch_until", in, ctx).decision == Decision::Allow);
+  for (const char* n : {"desktop_clipboard", "desktop_screenshot", "desktop_ui_read", "desktop_ui_tree", "desktop_ui_find"}) {
+    CAPTURE(n);
+    Rig r;
+    RiskGate g(r.cb, ctx);
+    CHECK(g.authorize(std::string("mcp__max__") + n, Json::object()).first);
+    CHECK(g.state().tainted);
+  }
+  RelaxState st;
+  st.tainted = true;
+  CHECK(assess("mcp__max__reminder_set", in, ctx, nullptr, &st).decision == Decision::Confirm);
+  CHECK(assess("mcp__max__watch_until", in, ctx, nullptr, &st).decision == Decision::Confirm);
+  CHECK(assess("mcp__max__reminder_list", in, ctx, nullptr, &st).decision == Decision::Allow);
+}

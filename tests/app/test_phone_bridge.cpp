@@ -141,6 +141,46 @@ TEST_CASE("phone: local commands work: \"stop\" is answered without the model") 
   CHECK(p.r.brain->asked_copy().empty());
 }
 
+TEST_CASE("phone: a silent local-command turn ends with the window back on idle, not stuck on thinking") {
+  PhoneRig p;
+  p.start();
+  const std::string id = p.submit("stop");
+  CHECK(wait_state(*p.bridge, id, "done").state == "done");
+  // the last state the window is told about, once the app loop has settled
+  REQUIRE(wait_until([&] {
+    const auto n = p.r.state_names();
+    return !n.empty() && n.back() == "idle";
+  }));
+}
+
+TEST_CASE("phone: a wake request nobody took is dropped when the next conversation starts (no phantom \"Yeah?\" listen)") {
+  PhoneRig p;
+  p.r.cfg["app"]["followup_window_s"] = 0.4;
+  p.r.cfg["app"]["listen_timeout_s"] = 0.7;  // only a wake-without-words listens this long; the follow-up window is 0.4
+  p.r.brain->reply = [](const std::string&) { return std::vector<std::string>{"It is noon."}; };
+  p.r.ears->wakes = {"what time is it", ""};  // a stale request (a post's wake, an early hotkey press) queued behind the real wake
+  p.start();
+  sleep_ms(1500);
+  std::lock_guard lk(p.r.ears->mu);
+  for (double t : p.r.ears->listen_timeouts) CHECK(t != doctest::Approx(0.7));
+}
+
+TEST_CASE("phone: a hotkey press and a queued phone turn are both served") {
+  PhoneRig p;
+  p.r.cfg["app"]["followup_window_s"] = 0.4;
+  p.r.cfg["app"]["listen_timeout_s"] = 0.7;
+  p.start();
+  const std::string id = p.submit("stop");
+  p.r.app->request_listen();  // the push-to-talk hotkey, right behind the phone request
+  CHECK(wait_state(*p.bridge, id, "done").state == "done");
+  REQUIRE(wait_until([&] {
+    std::lock_guard lk(p.r.ears->mu);
+    for (double t : p.r.ears->listen_timeouts)
+      if (t == doctest::Approx(0.7)) return true;
+    return false;
+  }));  // the press was not eaten by the phone turn: Max listened for a request
+}
+
 TEST_CASE("phone: one phone turn at a time; a new one is accepted once it is done") {
   PhoneRig p;
   p.r.brain->first_delay_ms = 400;

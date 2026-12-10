@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -23,6 +24,7 @@ struct LanServerOptions {
   std::vector<Cidr> allow;       // explicit allowlist; empty = the same /24 as this PC's active Wi-Fi / Ethernet address
   bool loopback_ok = false;      // tests only: also admit 127.0.0.0/8 when listed
   int max_connections = 4;       // more are closed at once
+  int max_per_peer = 3;          // simultaneous connections from one address
   double handshake_timeout_s = 10;
   double idle_timeout_s = 15;     // longest silence while the request is being received
   double request_timeout_s = 30;  // longest the whole request may take to arrive
@@ -62,6 +64,7 @@ class LanServer {
   std::mutex mu_;
   std::condition_variable cv_;
   int active_ = 0;
+  std::map<uint32_t, int> per_ip_;  // guarded by mu_
   bool wsa_ = false;
   std::vector<Cidr> default_allow_;
   double default_allow_at_ = -1e9;

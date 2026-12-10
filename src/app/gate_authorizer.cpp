@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <random>
+#include <stdexcept>
 
 #include "brain/messages.hpp"
 #include "core/log.hpp"
@@ -17,6 +18,12 @@ namespace max::app {
 namespace fs = std::filesystem;
 
 namespace {
+/// Thrown by the gate's say / listen / chime callbacks when the confirmation they belong to was cancelled (its turn ended, a new turn
+/// began, the request timed out).  Not a DialogTimeout: the gate denies the call, and nothing is said or ended on behalf of it.
+struct DialogCancelled : std::runtime_error {
+  DialogCancelled() : std::runtime_error("confirmation cancelled") {}
+};
+
 const char* const kEnvKeys[] = {"USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES",
                                 "PROGRAMFILES(X86)", "WINDIR", "SYSTEMROOT", "SYSTEMDRIVE", "HOMEDRIVE", "HOMEPATH",
                                 "ONEDRIVE", "PUBLIC"};
@@ -209,15 +216,17 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
   gate::GateCallbacks cb;
   cb.lenient_answers = true;  // "yeah, go ahead Max" is a yes; a misspelt challenge word still counts (the Python gate was stricter)
   cb.say = [this](const std::string& t) {
+    if (dialog_cancelled()) throw DialogCancelled();
     ensure_dialog();
     const bool challenge = t.find("say: ") != std::string::npos || t.find("repeat: ") != std::string::npos;
     if (t.find("Yes or no?") != std::string::npos || challenge) repeat_question_ = challenge;
     // A REPEAT challenge is a one-time secret between Max and the owner: like the audit trail, the log keeps its words out.
     if (challenge) log_info("gate", "confirmation: asked the owner to repeat a two-word challenge (words not logged)");
-    else log_info("gate", "confirmation: Max says \"{}\"", clean_spoken(user_text(t), 160));
+    else log_info("gate", "confirmation: asked the owner a yes-or-no question (text not logged)");  // it quotes paths and commands
     if (deps_.say) deps_.say(user_text(t));
   };
   cb.listen = [this](double timeout) -> std::optional<std::string> {
+    if (dialog_cancelled()) throw DialogCancelled();
     ensure_dialog();
     const double t0 = deps_.clock ? deps_.clock() : monotonic_seconds();
     double wait = timeout;
@@ -242,6 +251,7 @@ GateAuthorizer::GateAuthorizer(gate::PolicyContext ctx, GateDeps deps, double co
   };
   if (deps_.chime)
     cb.chime = [this](const std::string& k) {
+      if (dialog_cancelled()) throw DialogCancelled();
       ensure_dialog();
       deps_.chime(k);
     };
@@ -289,6 +299,10 @@ void GateAuthorizer::release_dialog() {
 /// Nothing usable was heard in time: Max says so in one line (the dialogue lock is still held, so nothing else talks) and the app ends the
 /// turn, so the owner is not left waiting for a model that was told "not done" and has nothing to add.
 void GateAuthorizer::say_unanswered() {
+  if (dialog_cancelled()) {  // a stale confirmation (its turn is over): it must neither speak nor end the turn that runs now
+    log_info("gate", "confirmation: cancelled, so nothing is said and no turn is ended");
+    return;
+  }
   log_info("gate", "confirmation: no usable answer in time; the action is not carried out and the turn ends");
   try {
     ensure_dialog();
@@ -308,12 +322,22 @@ std::pair<bool, std::string> GateAuthorizer::run_gate(const std::string& tool, c
 }
 
 brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, const nlohmann::ordered_json& tool_input) {
+  const uint64_t asked_gen = turn_gen_.load();  // before waiting for the gate: a call overtaken by a new turn while it waited is stale
   std::lock_guard lk(mu_);
+  dialog_gen_ = asked_gen;
   struct Release {
     GateAuthorizer& g;
-    ~Release() { g.release_dialog(); }
+    ~Release() {
+      g.release_dialog();
+      try {
+        g.apply_pending_locked();
+      } catch (...) {
+      }
+    }
   } release{*this};
   try {
+    apply_pending_locked();
+    if (dialog_cancelled()) return brain::AuthDecision{false, brain::kMsgGateError, std::nullopt};
     const gate::Json& input = tool_input;  // same type (ordered_json): the key order is kept as the CLI sent it
     // UI-Automation pre-check (C++ only; can only add strictness).  The control is resolved first, without acting.
     UiCheckResult ui;
@@ -359,19 +383,35 @@ brain::AuthDecision GateAuthorizer::authorize(const std::string& tool_name, cons
   }
 }
 
+void GateAuthorizer::apply_pending_locked() {
+  if (pending_begin_.exchange(false)) gate_->begin_turn();
+  if (pending_clear_.exchange(false)) gate_->clear_grants();
+}
+
+void GateAuthorizer::cancel_pending() { turn_gen_.fetch_add(1); }
+
+// begin_turn / clear_grants must never wait for a confirmation (mu_ is held for the whole dialogue): they cancel it and, when the gate
+// is busy, leave the work to the authorize() that holds it (it applies it when it ends) or to the next one.
 void GateAuthorizer::begin_turn() {
-  std::lock_guard lk(mu_);
-  gate_->begin_turn();
+  turn_gen_.fetch_add(1);
+  pending_begin_ = true;
+  if (!mu_.try_lock()) return;
+  std::lock_guard lk(mu_, std::adopt_lock);
+  apply_pending_locked();
 }
 
 void GateAuthorizer::clear_grants() {
-  std::lock_guard lk(mu_);
-  gate_->clear_grants();
+  turn_gen_.fetch_add(1);
+  pending_clear_ = true;
+  if (!mu_.try_lock()) return;
+  std::lock_guard lk(mu_, std::adopt_lock);
+  apply_pending_locked();
 }
 
 std::optional<int64_t> GateAuthorizer::approved_hwnd(const std::string& tool, const nlohmann::ordered_json& tool_input) {
   std::lock_guard lk(mu_);
   try {
+    apply_pending_locked();
     return gate_->approved_hwnd(tool, tool_input);
   } catch (const std::exception&) {
     return std::nullopt;

@@ -92,17 +92,23 @@ TEST_CASE("phone pair: single use, token returned once, only its SHA-256 on disk
   CHECK(!again.verify(r.token.substr(1)));
 }
 
-TEST_CASE("phone pair: five wrong tries kill the code, even for the right one afterwards") {
+TEST_CASE("phone pair: five wrong tries lock out that peer only; 20 overall kill the code") {
   TmpDir d;
   PhonePairing p(d.p);
   const std::string code = p.new_code();
   const std::string wrong = code == "000000" ? "000001" : "000000";
-  for (int i = 0; i < 4; ++i) CHECK(!p.redeem(wrong, "x").ok);
-  CHECK(p.code_expires_at() != 0);  // 4 wrong: still alive
-  CHECK(!p.redeem(wrong, "x").ok);  // the 5th
+  for (int i = 0; i < 5; ++i) CHECK(!p.redeem(wrong, "x", 1).ok);
+  CHECK(p.code_expires_at() != 0);        // one noisy host cannot burn the code
+  CHECK(!p.redeem(code, "x", 1).ok);      // but it is locked out, even with the right code
+  for (uint32_t ip = 2; ip <= 4; ++ip)    // 5 + 15 = 20 wrong overall: the backstop kills it
+    for (int i = 0; i < 5; ++i) CHECK(!p.redeem(wrong, "x", ip).ok);
   CHECK(p.code_expires_at() == 0);
-  CHECK(!p.redeem(code, "x").ok);
+  CHECK(!p.redeem(code, "x", 9).ok);
   CHECK(p.device_count() == 0);
+  const std::string c1 = p.new_code();    // a legitimate phone on another address still pairs
+  for (int i = 0; i < 5; ++i) CHECK(!p.redeem(c1 == wrong ? "999999" : wrong, "x", 1).ok);
+  CHECK(p.redeem(c1, "x", 2).ok);
+  p.forget_all();
   // a fresh code starts clean
   const std::string c2 = p.new_code();
   CHECK(!p.redeem(wrong == c2 ? "999999" : wrong, "x").ok);
